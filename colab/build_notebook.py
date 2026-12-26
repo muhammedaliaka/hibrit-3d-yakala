@@ -65,14 +65,14 @@ print(f"Çıkış klasörü : {DRIVE_OUT}")
 print("👉 Telefondan oluşturduğun yakala3d_*.zip dosyasını Drive'daki '3d_yakala' klasörüne yükle.")"""
     ),
     code(
-        """#@title 2) Gerekli Kütüphaneleri Kur (~2-3 dk)
-!pip install -q --upgrade pycolmap kornia scipy einops safetensors huggingface_hub tqdm plyfile opencv-python-headless
+        """#@title 2) Tek Repo ve Gerekli Kütüphaneleri Kur (~2 dk)
+# Tüm yamalanmış modüller (hybrid/, enhancers/, vendor/) tek repoda — PUBLIC, token gerekmez!
+!git clone --depth 1 https://github.com/muhammedaliaka/hibrit-3d-yakala.git /content/hibrit || (cd /content/hibrit && git pull)
+!pip install -q --upgrade pycolmap kornia scipy einops safetensors huggingface_hub tqdm plyfile opencv-python-headless gsplat
 !pip install -q git+https://github.com/cvg/LightGlue.git
-# Opsiyonel: 3D Gaussian Splatting eğitimi için gsplat
-!pip install -q gsplat || echo "ℹ️ gsplat kurulamadı; nokta bulutu + COLMAP sparse/0 çıktısı yine üretilecek."
 
 import pycolmap, cv2, lightglue
-print("✅ pycolmap:", pycolmap.__version__, "| OpenCV:", cv2.__version__)"""
+print("✅ pycolmap:", pycolmap.__version__, "| OpenCV:", cv2.__version__, "| Tek repo hazır!")"""
     ),
     code(
         """#@title 3) Oturum ZIP Dosyasını Seç, Aç ve Sağlık Raporunu Gör
@@ -457,24 +457,34 @@ print(f"   📦 ZIP    : {zip_out}")
 print("\\n👉 Bu 'sparse/0 + images' klasörünü doğrudan LichtFeld Studio, Postshot, Brush veya Nerfstudio'ya atıp 3DGS render alabilirsin!")"""
     ),
     code(
-        """#@title 7) (Opsiyonel) Hızlı 3D Gaussian Splatting Eğitim İskeleti (gsplat)
-RUN_GSPLAT = False #@param {type:"boolean"}
-if not RUN_GSPLAT:
-    print("Atlandı (RUN_GSPLAT=False). İstersen açıp gsplat ile doğrudan .ply 3DGS eğitebilirsin.")
+        """#@title 7) Fotogerçekçi 3D Gaussian Splatting (Kendi Motorumuz + Opsiyonel AI Netleştirme)
+RUN_3DGS = True #@param {type:"boolean"}
+USE_DEBLUR = False #@param {type:"boolean"}
+USE_SR_2X = False #@param {type:"boolean"}
+MAX_STEPS = 7000 #@param {type:"integer"}
+
+if not RUN_3DGS:
+    print("Atlandı (RUN_3DGS=False). COLMAP_FUSED çıktın Drive'da güvenle hazır.")
 else:
-    print("ℹ️ gsplat kurulumu hazırsa resmi simple_trainer COLMAP komutu çalıştırılır...")
-    !git clone --depth 1 https://github.com/nerfstudio-project/gsplat.git /content/gsplat_repo || true
-    !python /content/gsplat_repo/examples/simple_trainer.py default \\
-        --data_dir "{out_bundle}" \\
-        --result_dir /content/gsplat_out \\
-        --data_factor 1 \\
-        --max_steps 7000 \\
-        --save_ply || echo "gsplat eğitimi tamamlanamadı; COLMAP_FUSED ZIP çıktın Drive'da güvenle hazır."
-    plys = sorted(glob.glob('/content/gsplat_out/ply/*.ply'))
-    if plys:
+    # Eski gsplat/examples bağımlılığı YOK (fused-bilagrid, viser, datasets çakışması yaşanmaz!)
+    TRAIN_SRC = out_bundle
+    if USE_DEBLUR or USE_SR_2X:
+        !python /content/hibrit/hybrid/train_3dgs.py --data "{out_bundle}" --out /content/gsplat_out --dry-run
+        flags = ("--deblur " if USE_DEBLUR else "") + ("--sr2x" if USE_SR_2X else "")
+        !python /content/hibrit/enhancers/ai_restore.py /content/gsplat_out/undistorted/images /content/gsplat_restored/images {flags}
+        !rm -rf /content/gsplat_restored/sparse && cp -r /content/gsplat_out/undistorted/sparse /content/gsplat_restored/sparse
+        TRAIN_SRC = Path('/content/gsplat_restored')
+    !python /content/hibrit/hybrid/train_3dgs.py \\
+        --data "{TRAIN_SRC}" \\
+        --out /content/gsplat_out \\
+        --steps {MAX_STEPS} \\
+        --max-side 1600
+    ply_src = Path('/content/gsplat_out/ODA_3DGS_MODELI.ply')
+    if ply_src.exists():
         dest = Path(DRIVE_OUT) / f"{SESSION_NAME}_3DGS.ply"
-        shutil.copy2(plys[-1], dest)
-        print(f"✅ 3DGS .ply Drive'a kaydedildi: {dest}")"""
+        shutil.copy2(ply_src, dest)
+        print(f"✅ 3DGS .ply Drive'a kaydedildi: {dest}")
+        print("👉 https://superspl.at/editor veya LichtFeld Studio / Brush içine sürükleyip gez!")"""
     ),
 ]
 

@@ -1,5 +1,8 @@
 # Hibrit 3D Yakala
 
+[![ODA 3DGS L4](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/muhammedaliaka/hibrit-3d-yakala/blob/main/colab/ODA_3DGS_L4.ipynb) **Hazır `sparse/0` → 3DGS (`ODA_3DGS_L4.ipynb`)**  
+[![Hibrit 3D L4](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/muhammedaliaka/hibrit-3d-yakala/blob/main/colab/Hibrit_3D_L4.ipynb) **Uçtan uca ZIP → COLMAP FUSED → 3DGS (`Hibrit_3D_L4.ipynb`)**
+
 Uçtan uca **mobil 3D çekim → Wi-Fi PC alıcı → `FUSED` hibrit 3D rekonstrüksiyon → Google Colab `L4` 3DGS** sistemi.
 Tek repoda toplanmış, **Python 3.12 / PyTorch 2.6–2.11 / torchvision 0.18–0.26 / NumPy 2.x / pycolmap 4.2.1** uyumluluk yamaları uygulanmış ve gerçek cihazda (**Redmi Note 13 Pro+ 5G `Camera2 LEVEL_3`** + **RTX 3070 Ti 8 GB**) doğrulanmıştır.
 
