@@ -35,14 +35,18 @@ if torch.cuda.is_available():
     print(f"GPU: {p.name} | VRAM: {p.total_memory/1024**3:.1f} GB")
 
 # Tüm yamalanmış modüller (hybrid/, enhancers/, vendor/) tek repoda!
-!git clone --depth 1 https://github.com/muhammedaliaka/hibrit-3d-yakala.git /content/hibrit || (cd /content/hibrit && git pull)
+!git clone --depth 1 https://github.com/muhammedaliaka/hibrit-3d-yakala.git /content/hibrit || (cd /content/hibrit && git pull) || true
 !pip install -q gsplat plyfile imageio imageio-ffmpeg tyro pycolmap opencv-python-headless
+# fused-bilagrid PyTorch 2.14/cu130 üzerinde derlenmiyor ve default eğitimde GEREKMİYOR!
+# Sadece simple_trainer.py için gereken paketleri doğrudan kuruyoruz:
+!pip install -q viser nerfview torchmetrics splines scikit-learn tensorboard matplotlib pyyaml fused-ssim || pip install -q viser nerfview torchmetrics splines scikit-learn tensorboard matplotlib pyyaml
 !git clone --depth 1 https://github.com/nerfstudio-project/gsplat.git /content/gsplat_repo || true
-!pip install -q -r /content/gsplat_repo/examples/requirements.txt || true
 import sys
-sys.path.insert(0, '/content/hibrit/enhancers')
-from compat_patch import apply_all_patches
-print("✅ Uygulanan yamalar:", apply_all_patches())"""
+if os.path.isdir('/content/hibrit/enhancers'):
+    sys.path.insert(0, '/content/hibrit/enhancers')
+    from compat_patch import apply_all_patches
+    print("✅ Uygulanan yamalar:", apply_all_patches())
+print("✅ gsplat + viser hazır!")"""
     ),
     code(
         """#@title 2) ODA_COLMAP_GSPLAT_HAZIR.zip Dosyasını Yükle ve Aç
