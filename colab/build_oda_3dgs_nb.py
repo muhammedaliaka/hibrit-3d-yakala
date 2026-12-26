@@ -77,7 +77,8 @@ print(f"✅ Açıldı: {len(imgs)} görsel | sparse/0 hazır:", (DATA / 'sparse'
     code(
         """#@title 3) Fotogerçekçi 3D Gaussian Splatting Eğit (L4 GPU, ~2-4 dk)
 MAX_STEPS = 7000 #@param {type:"integer"}
-!python /content/gsplat_repo/examples/simple_trainer.py default \\
+# Colab'da yüklü HuggingFace 'datasets' paketiyle çakışmaması için doğrudan examples/ içinden çalıştır!
+!cd /content/gsplat_repo/examples && PYTHONPATH=/content/gsplat_repo/examples python simple_trainer.py default \\
     --data_dir /content/oda_data \\
     --result_dir /content/oda_3dgs_out \\
     --data_factor 1 \\
