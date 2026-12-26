@@ -41,6 +41,12 @@ if torch.cuda.is_available():
 # Sadece simple_trainer.py için gereken paketleri doğrudan kuruyoruz:
 !pip install -q viser nerfview torchmetrics splines scikit-learn tensorboard matplotlib pyyaml fused-ssim || pip install -q viser nerfview torchmetrics splines scikit-learn tensorboard matplotlib pyyaml
 !git clone --depth 1 https://github.com/nerfstudio-project/gsplat.git /content/gsplat_repo || true
+# pip'ten kurulan gsplat sürümüyle examples/simple_trainer.py sürümünü eşle (sıfır CUDA yeniden derleme!)
+import gsplat as _gs, subprocess
+_ver = getattr(_gs, '__version__', '')
+print("Kurulu gsplat sürümü:", _ver)
+if _ver:
+    subprocess.run(f"cd /content/gsplat_repo && git fetch --depth 1 origin tag v{_ver} && git checkout v{_ver}", shell=True)
 import sys
 if os.path.isdir('/content/hibrit/enhancers'):
     sys.path.insert(0, '/content/hibrit/enhancers')
