@@ -1,0 +1,14 @@
+# Core 3D reconstruction (tested on Python 3.12 + PyTorch 2.11 + CUDA 12.8 + pycolmap 4.2.1)
+numpy>=1.26
+scipy>=1.13
+opencv-python-headless>=4.10
+pycolmap>=4.0
+einops>=0.8
+safetensors>=0.4
+huggingface-hub>=0.25
+kornia>=0.7
+tqdm>=4.66
+plyfile>=1.0
+cryptography>=42.0
+# Optional GPU matcher (install from git in Colab / venv):
+# git+https://github.com/cvg/LightGlue.git

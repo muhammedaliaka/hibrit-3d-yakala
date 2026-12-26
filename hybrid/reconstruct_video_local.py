@@ -1,0 +1,449 @@
+"""End-to-end local GPU 3D room reconstruction from a Native Camera2 MP4 session.
+
+Steps:
+1. Reads session_manifest.json (exact Camera2 focal length prior, e.g. f=863.2 px for 0.6x ultra-wide).
+2. Uses FFmpeg (auto-handles rotation=-90!) + adaptive sharpness & parallax sampling to pick ~96 razor-sharp frames.
+3. Extracts full-res GPU ALIKED keypoints and matches sequential + dense loop-closure pairs via LightGlue.
+4. Verifies geometry with pycolmap 4.2.1 (verify_matches) and reconstructs with shared lens (OPENCV/SIMPLE_RADIAL).
+5. Runs FUSED Stage-C robust pruning (>2.0 px outliers) + Cauchy Bundle Adjustment polish.
+6. Exports COLMAP sparse/0, room_points.ply, and a self-contained WebGL 3D viewer (ODA_3D_ONIZLEME.html).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pycolmap as pc
+import torch
+from lightglue import ALIKED, LightGlue
+
+
+def extract_adaptive_keyframes(video_path: Path, out_dir: Path, target_frames: int = 96, max_side: int = 1600) -> list[Path]:
+    tmp_dir = out_dir.parent / "_raw_pool"
+    if tmp_dir.exists():
+        shutil.rmtree(tmp_dir)
+    if out_dir.exists():
+        shutil.rmtree(out_dir)
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    # Extract 6 fps pool with FFmpeg so rotation=-90 displaymatrix is always applied cleanly!
+    print("[1/5] FFmpeg ile dik/temiz kare havuzu çıkarılıyor (6 fps)...")
+    cmd = [
+        "ffmpeg", "-y", "-i", str(video_path),
+        "-vf", f"fps=6,scale='if(gt(iw,ih),min({max_side},iw),-2)':'if(gt(ih,iw),min({max_side},ih),-2)'",
+        "-q:v", "2",
+        str(tmp_dir / "pool_%04d.jpg"),
+        "-loglevel", "error",
+    ]
+    subprocess.run(cmd, check=True)
+    pool = sorted(tmp_dir.glob("pool_*.jpg"))
+    print(f"      Havuz: {len(pool)} kare")
+    if not pool:
+        raise RuntimeError("Videodan hiç kare çıkarılamadı!")
+
+    # Measure sharpness for every frame in pool
+    scores = []
+    for p in pool:
+        g = cv2.imread(str(p), cv2.IMREAD_GRAYSCALE)
+        if g is None:
+            continue
+        sh = float(cv2.Laplacian(g, cv2.CV_64F).var())
+        scores.append((p, sh))
+
+    # Bucket into `target_frames` uniform time buckets and pick the SHARPEST frame per bucket
+    # (automatically skips motion-blur frames from whip-pans while preserving continuous overlap!)
+    n_buckets = min(target_frames, len(scores))
+    buckets = np.array_split(np.arange(len(scores)), n_buckets)
+    selected: list[Path] = []
+    sharp_kept = []
+    for b in buckets:
+        if len(b) == 0:
+            continue
+        best_i = max(b, key=lambda k: scores[k][1])
+        src_p, sh = scores[best_i]
+        dst_p = out_dir / f"frame_{len(selected):04d}.jpg"
+        shutil.copy2(src_p, dst_p)
+        selected.append(dst_p)
+        sharp_kept.append(sh)
+
+    shutil.rmtree(tmp_dir, ignore_errors=True)
+    # Drop extreme motion-blur frames (e.g. from >150 deg/s whip-pans)
+    if sharp_kept:
+        floor = max(4.0, float(np.percentile(sharp_kept, 12)))
+        clean_sel = []
+        clean_sh = []
+        for p, sh in zip(selected, sharp_kept):
+            if sh >= floor or len(selected) <= 24:
+                clean_sel.append(p)
+                clean_sh.append(sh)
+            else:
+                p.unlink(missing_ok=True)
+        selected = clean_sel
+        sharp_kept = clean_sh
+    print(
+        f"      Seçilen keskin kare: {len(selected)} | "
+        f"Medyan netlik: {np.median(sharp_kept):.1f} (min {min(sharp_kept):.1f}, max {max(sharp_kept):.1f})"
+    )
+    return selected
+
+
+def build_html_viewer(rec: pc.Reconstruction, out_html: Path, title: str) -> None:
+    pts = []
+    cols = []
+    for p3d in rec.points3D.values():
+        if p3d.error > 2.5 or p3d.track.length() < 2:
+            continue
+        xyz = p3d.xyz
+        rgb = p3d.color
+        pts.append([round(float(xyz[0]), 4), round(float(xyz[1]), 4), round(float(xyz[2]), 4)])
+        cols.append([round(float(rgb[0]) / 255.0, 3), round(float(rgb[1]) / 255.0, 3), round(float(rgb[2]) / 255.0, 3)])
+
+    cams = []
+    for iid in sorted(rec.reg_image_ids()):
+        im = rec.image(iid)
+        c = im.projection_center()
+        cams.append([round(float(c[0]), 4), round(float(c[1]), 4), round(float(c[2]), 4)])
+
+    # Robust center & scale around point cloud median
+    arr = np.array(pts, dtype=np.float64)
+    center = np.median(arr, axis=0)
+    dists = np.linalg.norm(arr - center, axis=1)
+    # Trim extreme outliers for clean framing
+    keep_mask = dists <= np.percentile(dists, 96)
+    arr_k = arr[keep_mask]
+    cols_k = [cols[i] for i, ok in enumerate(keep_mask) if ok]
+    radius = float(np.percentile(np.linalg.norm(arr_k - center, axis=1), 90)) or 1.0
+
+    # Flip Y/Z for intuitive upright WebGL preview
+    norm_pts = ((arr_k - center) / radius).round(4).tolist()
+    norm_cams = (((np.array(cams) - center) / radius)).round(4).tolist()
+
+    data_json = json.dumps({"pts": norm_pts, "cols": cols_k, "cams": norm_cams})
+    html = f"""<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>{title}</title>
+<style>
+  html,body{{margin:0;width:100%;height:100%;overflow:hidden;background:#070a10;color:#e2e8f0;font-family:system-ui,sans-serif;}}
+  canvas{{display:block;width:100%;height:100%;cursor:grab;}}
+  canvas:active{{cursor:grabbing;}}
+  .hud{{position:fixed;top:14px;left:14px;background:rgba(11,16,28,.82);border:1px solid rgba(34,211,238,.35);border-radius:12px;padding:10px 14px;backdrop-filter:blur(8px);font-size:13px;line-height:1.45;}}
+  .hud b{{color:#67e8f9;}}
+  .btns{{position:fixed;bottom:14px;left:50%;transform:translateX(-50%);display:flex;gap:8px;}}
+  button{{background:#132036;color:#e2e8f0;border:1px solid rgba(34,211,238,.4);border-radius:999px;padding:8px 14px;font-size:12px;font-weight:700;cursor:pointer;}}
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div class="hud">
+  <b>{title}</b><br/>
+  3D Nokta: {len(norm_pts):,} • Kamera Pozu: {len(norm_cams)}<br/>
+  Sürükle: döndür • Tekerlek: yakınlaş • Sağ tık: kaydır
+</div>
+<div class="btns">
+  <button onclick="resetView()">↺ Sıfırla</button>
+  <button onclick="toggleCams()">📷 Kameralar</button>
+  <button onclick="ptSize = ptSize===3?5:ptSize===5?2:3">● Nokta Boyutu</button>
+</div>
+<script>
+const D = {data_json};
+const c = document.getElementById('gl');
+const gl = c.getContext('webgl');
+let showCams = true, ptSize = 3;
+let yaw = 0.4, pitch = -0.25, dist = 2.6, panX = 0, panY = 0;
+function resize(){{ c.width = innerWidth * devicePixelRatio; c.height = innerHeight * devicePixelRatio; gl.viewport(0,0,c.width,c.height); }}
+resize(); addEventListener('resize', resize);
+function resetView(){{ yaw=0.4; pitch=-0.25; dist=2.6; panX=0; panY=0; }}
+function toggleCams(){{ showCams=!showCams; }}
+
+const vs = `attribute vec3 aPos; attribute vec3 aCol; uniform mat4 uMVP; uniform float uSize; varying vec3 vCol;
+void main(){{ gl_Position = uMVP * vec4(aPos, 1.0); gl_PointSize = uSize; vCol = aCol; }}`;
+const fs = `precision mediump float; varying vec3 vCol;
+void main(){{ vec2 d = gl_PointCoord - 0.5; if(dot(d,d)>0.25) discard; gl_FragColor = vec4(vCol, 1.0); }}`;
+function sh(t, s){{ const x=gl.createShader(t); gl.shaderSource(x,s); gl.compileShader(x); return x; }}
+const prog = gl.createProgram();
+gl.attachShader(prog, sh(gl.VERTEX_SHADER, vs)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, fs));
+gl.linkProgram(prog); gl.useProgram(prog);
+
+const pArr = new Float32Array(D.pts.flat());
+const cArr = new Float32Array(D.cols.flat());
+const camArr = new Float32Array(D.cams.flat());
+const camColArr = new Float32Array(D.cams.flatMap(()=>[0.13,0.83,0.93]));
+
+const pBuf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, pBuf); gl.bufferData(gl.ARRAY_BUFFER, pArr, gl.STATIC_DRAW);
+const cBuf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, cBuf); gl.bufferData(gl.ARRAY_BUFFER, cArr, gl.STATIC_DRAW);
+const camBuf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, camBuf); gl.bufferData(gl.ARRAY_BUFFER, camArr, gl.STATIC_DRAW);
+const camCBuf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, camCBuf); gl.bufferData(gl.ARRAY_BUFFER, camColArr, gl.STATIC_DRAW);
+
+const aPos = gl.getAttribLocation(prog, 'aPos'), aCol = gl.getAttribLocation(prog, 'aCol');
+const uMVP = gl.getUniformLocation(prog, 'uMVP'), uSize = gl.getUniformLocation(prog, 'uSize');
+gl.enableVertexAttribArray(aPos); gl.enableVertexAttribArray(aCol);
+gl.enable(gl.DEPTH_TEST); gl.clearColor(0.027, 0.039, 0.063, 1);
+
+function mul(a,b){{ const o=new Float32Array(16); for(let i=0;i<4;i++) for(let j=0;j<4;j++){{ let s=0; for(let k=0;k<4;k++) s+=a[i+k*4]*b[k+j*4]; o[i+j*4]=s; }} return o; }}
+function makeMVP(){{
+  const asp = c.width / c.height, f = 1/Math.tan(0.6), n=0.05, fa=50;
+  const P = new Float32Array([f/asp,0,0,0, 0,f,0,0, 0,0,(fa+n)/(n-fa),-1, 0,0,2*fa*n/(n-fa),0]);
+  const T = new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, panX,panY,-dist,1]);
+  const cx=Math.cos(pitch), sx=Math.sin(pitch), cy=Math.cos(yaw), sy=Math.sin(yaw);
+  const RX = new Float32Array([1,0,0,0, 0,cx,sx,0, 0,-sx,cx,0, 0,0,0,1]);
+  const RY = new Float32Array([cy,0,-sy,0, 0,1,0,0, sy,0,cy,0, 0,0,0,1]);
+  const Flip = new Float32Array([1,0,0,0, 0,-1,0,0, 0,0,-1,0, 0,0,0,1]);
+  return mul(P, mul(T, mul(RX, mul(RY, Flip))));
+}}
+
+let drag=false, mode=0, lx=0, ly=0;
+c.oncontextmenu = e => e.preventDefault();
+c.onmousedown = e => {{ drag=true; mode=e.button; lx=e.clientX; ly=e.clientY; }};
+addEventListener('mouseup', ()=> drag=false);
+addEventListener('mousemove', e => {{
+  if(!drag) return;
+  const dx=e.clientX-lx, dy=e.clientY-ly; lx=e.clientX; ly=e.clientY;
+  if(mode===2){{ panX += dx*0.003*dist; panY -= dy*0.003*dist; }}
+  else {{ yaw += dx*0.006; pitch += dy*0.006; pitch = Math.max(-1.5, Math.min(1.5, pitch)); }}
+}});
+c.onwheel = e => {{ dist *= (1 + e.deltaY*0.001); dist = Math.max(0.25, Math.min(15, dist)); }};
+
+function draw(){{
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.uniformMatrix4fv(uMVP, false, makeMVP());
+  gl.uniform1f(uSize, ptSize * devicePixelRatio);
+  gl.bindBuffer(gl.ARRAY_BUFFER, pBuf); gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, cBuf); gl.vertexAttribPointer(aCol, 3, gl.FLOAT, false, 0, 0);
+  gl.drawArrays(gl.POINTS, 0, D.pts.length);
+  if(showCams && D.cams.length){{
+    gl.uniform1f(uSize, 8.0 * devicePixelRatio);
+    gl.bindBuffer(gl.ARRAY_BUFFER, camBuf); gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, camCBuf); gl.vertexAttribPointer(aCol, 3, gl.FLOAT, false, 0, 0);
+    gl.drawArrays(gl.POINTS, 0, D.cams.length);
+  }}
+  requestAnimationFrame(draw);
+}}
+draw();
+</script>
+</body>
+</html>"""
+    out_html.write_text(html, encoding="utf-8")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("session_dir", type=Path)
+    parser.add_argument("--frames", type=int, default=96)
+    parser.add_argument("--max-side", type=int, default=1600)
+    args = parser.parse_args()
+
+    t_all = time.perf_counter()
+    sdir = args.session_dir.resolve()
+    manifest = json.loads((sdir / "session_manifest.json").read_text(encoding="utf-8"))
+    vid_meta = manifest["videos"][0]
+    video_path = sdir / vid_meta["path"]
+    intr = vid_meta.get("intrinsics") or {}
+
+    work = sdir / "recon_3d"
+    img_dir = work / "images"
+    sparse_raw = work / "sparse_raw"
+    sparse_fused = work / "sparse" / "0"
+    db_path = work / "hybrid.db"
+    work.mkdir(parents=True, exist_ok=True)
+    if db_path.exists():
+        db_path.unlink()
+    if sparse_raw.exists():
+        shutil.rmtree(sparse_raw)
+    sparse_raw.mkdir(parents=True, exist_ok=True)
+    sparse_fused.mkdir(parents=True, exist_ok=True)
+
+    # 1) Reuse already extracted keyframes if present, else run FFmpeg
+    existing_frames = sorted(img_dir.glob("frame_*.jpg")) if img_dir.exists() else []
+    if len(existing_frames) >= 24:
+        print(f"[1/5] Mevcut {len(existing_frames)} keskin kare yeniden kullanılıyor (bulanık olanlar eleniyor)...")
+        kept = []
+        shs = []
+        for p in existing_frames:
+            g = cv2.imread(str(p), cv2.IMREAD_GRAYSCALE)
+            if g is None:
+                continue
+            sh = float(cv2.Laplacian(g, cv2.CV_64F).var())
+            if sh >= 5.0:
+                kept.append(p)
+                shs.append(sh)
+        frames = kept
+        print(f"      Temiz kare: {len(frames)}/{len(existing_frames)} | Medyan netlik: {np.median(shs):.1f} (min {min(shs):.1f}, max {max(shs):.1f})")
+    else:
+        frames = extract_adaptive_keyframes(video_path, img_dir, target_frames=args.frames, max_side=args.max_side)
+    sample_im = cv2.imread(str(frames[0]))
+    H, W = sample_im.shape[:2]
+
+    # Exact square-pixel focal length prior scaled to extracted keyframe size!
+    orig_max = max(vid_meta.get("width", W), vid_meta.get("height", H))
+    f_prior = float(intr.get("fxPx") or 0.0)
+    if f_prior > 0 and orig_max > 0:
+        f_init = f_prior * (max(W, H) / orig_max)
+    else:
+        f_init = 0.85 * max(W, H)
+    print(f"[2/5] Kare boyutu: {W}×{H} | Camera2 focal prior: {f_init:.1f} px (lens={intr.get('lens')}, locked={intr.get('locked')})")
+
+    # 2) Pre-create SQLite DB (required by pycolmap 4.2.1!) and import images with shared OPENCV lens
+    db_init = pc.Database.open(str(db_path))
+    db_init.close()
+    cam_opts = pc.ImageReaderOptions()
+    cam_opts.camera_model = "OPENCV"
+    pc.import_images(str(db_path), str(img_dir), camera_mode=pc.CameraMode.SINGLE, image_names=[p.name for p in frames], options=cam_opts)
+
+    db = pc.Database.open(str(db_path))
+    cam = db.read_camera(1)
+    cam.params = np.array([f_init, f_init, W * 0.5, H * 0.5, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
+    db.write_camera(cam)
+    name_to_id = {im.name: im.image_id for im in db.read_all_images()}
+
+    # 3) Full-res GPU ALIKED + LightGlue
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    print(f"[3/5] GPU ALIKED + LightGlue ({device})...")
+    torch.cuda.reset_peak_memory_stats() if device.type == "cuda" else None
+    extractor = ALIKED(max_num_keypoints=2048).eval().to(device)
+    matcher = LightGlue(features="aliked").eval().to(device)
+
+    names = [p.name for p in frames]
+    feats = {}
+    with torch.inference_mode():
+        for idx, p in enumerate(frames):
+            rgb = cv2.cvtColor(cv2.imread(str(p)), cv2.COLOR_BGR2RGB)
+            t = torch.from_numpy(rgb).permute(2, 0, 1).float().to(device) / 255.0
+            f = extractor.extract(t, resize=None)
+            feats[p.name] = f
+            kpts = f["keypoints"][0].detach().cpu().numpy().astype(np.float32) + 0.5
+            db.write_keypoints(name_to_id[p.name], kpts)
+            if (idx + 1) % 24 == 0:
+                print(f"      ALIKED: {idx+1}/{len(frames)}")
+
+    # Smart pairs: dense sequential window (±10) + loop closure stride across whole room
+    N = len(names)
+    pair_set = set()
+    for i in range(N):
+        for j in range(i + 1, min(N, i + 11)):
+            pair_set.add((i, j))
+        # Loop closure candidates across entire video (dense enough to close 360° room sweep!)
+        for j in range(i + 11, N, 3):
+            if i % 2 == 0:
+                pair_set.add((i, j))
+    pairs = sorted(pair_set)
+    print(f"      Eşleştirilecek çift: {len(pairs)}")
+
+    verified_lines = []
+    matched = 0
+    with torch.inference_mode():
+        for pi, (i, j) in enumerate(pairs):
+            ni, nj = names[i], names[j]
+            out = matcher({"image0": feats[ni], "image1": feats[nj]})
+            m = out["matches"][0].detach().cpu().numpy().astype(np.uint32)
+            if len(m) < 20:
+                continue
+            k0 = feats[ni]["keypoints"][0].detach().cpu().numpy()[m[:, 0]]
+            k1 = feats[nj]["keypoints"][0].detach().cpu().numpy()[m[:, 1]]
+            _, inl = cv2.findFundamentalMat(k0, k1, cv2.FM_RANSAC, 2.0, 0.995)
+            if inl is None:
+                continue
+            m_in = m[inl.ravel().astype(bool)]
+            if len(m_in) < 16:
+                continue
+            db.write_matches(name_to_id[ni], name_to_id[nj], m_in)
+            verified_lines.append(f"{ni} {nj}")
+            matched += 1
+            if (pi + 1) % 250 == 0:
+                print(f"      LightGlue: {pi+1}/{len(pairs)} (eşleşen: {matched})")
+    db.close()
+
+    peak_vram = torch.cuda.max_memory_allocated() / (1024**3) if device.type == "cuda" else 0.0
+    pairs_txt = work / "pairs.txt"
+    pairs_txt.write_text("\n".join(verified_lines) + "\n", encoding="utf-8")
+    print(f"      Doğrulanan çift: {matched}/{len(pairs)} | Peak VRAM: {peak_vram:.3f} GiB")
+
+    # 4) COLMAP TwoViewGeometry + Incremental Mapping + FUSED Stage-C BA
+    print("[4/5] pycolmap verify_matches + incremental_mapping...")
+    pc.verify_matches(str(db_path), str(pairs_txt))
+    maps = pc.incremental_mapping(str(db_path), str(img_dir), str(sparse_raw))
+    if not maps:
+        raise RuntimeError("Kamera hizalama başarısız oldu!")
+    best_id = max(maps, key=lambda k: maps[k].num_reg_images())
+    rec = maps[best_id]
+    err_before = float(rec.compute_mean_reprojection_error())
+    pts_before = int(rec.num_points3D())
+    print(f"      Ana model: {rec.num_reg_images()}/{N} kare | {pts_before} 3D nokta | err={err_before:.3f} px | toplam {len(maps)} alt-harita")
+
+    # FUSED Stage C: prune > 2.0 px outliers + Cauchy BA polish
+    dropped = [pid for pid, p3d in rec.points3D.items() if p3d.error > 2.0]
+    for pid in dropped:
+        rec.delete_point3D(pid)
+
+    opts = pc.BundleAdjustmentOptions()
+    opts.refine_focal_length = True
+    opts.refine_principal_point = False
+    opts.refine_extra_params = True
+    opts.refine_sensor_from_rig = False
+    opts.print_summary = False
+    ceres = opts.ceres if hasattr(opts, "ceres") else opts
+    ceres.loss_function_type = pc.LossFunctionType.CAUCHY
+    ceres.loss_function_scale = 1.0
+    ceres.solver_options.max_num_iterations = 60
+
+    cfg = pc.BundleAdjustmentConfig()
+    reg_ids = sorted(rec.reg_image_ids())
+    for idx, iid in enumerate(reg_ids):
+        cfg.add_image(iid)
+        if idx == 0:
+            cfg.set_constant_rig_from_world_pose(rec.image(iid).frame_id)
+    pc.create_default_bundle_adjuster(opts, cfg, rec).solve()
+    rec.update_point_3d_errors()
+    errs = np.array([p.error for p in rec.points3D.values()])
+
+    rec.write(str(sparse_fused))
+    rec.write_text(str(sparse_fused))
+    ply_path = work / "room_points.ply"
+    rec.export_PLY(str(ply_path))
+
+    # 5) Standalone WebGL 3D viewer
+    viewer_path = work / "ODA_3D_ONIZLEME.html"
+    build_html_viewer(rec, viewer_path, f"3D Oda Modeli — {sdir.name}")
+
+    report = {
+        "session_id": sdir.name,
+        "frames_extracted": N,
+        "registered_frames": int(rec.num_reg_images()),
+        "submaps_count": len(maps),
+        "pairs_tested": len(pairs),
+        "pairs_matched": matched,
+        "peak_vram_gib": round(peak_vram, 3),
+        "points3d_before_prune": pts_before,
+        "dropped_gt_2px": len(dropped),
+        "final_points3d": int(rec.num_points3D()),
+        "reproj_before_px": round(err_before, 4),
+        "reproj_mean_px": round(float(errs.mean()), 4),
+        "reproj_median_px": round(float(np.median(errs)), 4),
+        "reproj_p95_px": round(float(np.percentile(errs, 95)), 4),
+        "camera_model": "OPENCV",
+        "camera_params": [round(float(x), 5) for x in rec.camera(1).params.tolist()],
+        "total_sec": round(time.perf_counter() - t_all, 1),
+        "outputs": {
+            "sparse": str(sparse_fused),
+            "ply": str(ply_path),
+            "viewer_html": str(viewer_path),
+        },
+    }
+    (work / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    print("\n=== 3D ODA REKONSTRÜKSİYON TAMAMLANDI ===")
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()

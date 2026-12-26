@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#090c12" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="icon.svg" />
+  <title>Hibrit 3D Yakala — Kamera, Kümeleme &amp; Aktarım</title>
+  <link rel="stylesheet" href="styles.css?v=3" />
+</head>
+<body>
+  <!-- Üst Kontrol Çubuğu -->
+  <header class="topbar">
+    <div class="brand">
+      <img src="icon.svg" alt="3D" class="brand-icon" />
+      <span class="brand-name">3D Yakala</span>
+    </div>
+
+    <div class="mode-switch" role="tablist">
+      <button type="button" class="mode-btn active" id="modePhotoBtn">📸 Fotoğraf</button>
+      <button type="button" class="mode-btn" id="modeVideoBtn">🎥 Video</button>
+    </div>
+
+    <button type="button" class="share-pill" id="openShareBtn">
+      <span>📤 Paylaş</span>
+      <span class="badge-count" id="totalCountBadge">0</span>
+    </button>
+  </header>
+
+  <!-- Canlı Uyarı Şeridi (Hız / Eğiklik / Küme Bağıntısı / Bulanıklık) -->
+  <div class="alert-banner hidden" id="alertBanner"></div>
+
+  <!-- Ana Kamera Sahnesi -->
+  <main class="viewfinder-wrap">
+    <video id="cameraVideo" autoplay playsinline muted></video>
+    <img id="ghostOverlay" class="ghost-overlay hidden" alt="" />
+
+    <!-- Kamera İzni / Fallback Ekranı -->
+    <div id="cameraFallback" class="camera-fallback">
+      <div class="fallback-card">
+        <div class="fallback-title">Kamerayı Başlat veya Dosya Ekle</div>
+        <p class="fallback-sub">Canlı çekim için kamera ve hareket sensörü izni ver; istersen telefon galerisinden de fotoğraf/video ekleyip kümeleyebilirsin.</p>
+        <div class="fallback-actions">
+          <button type="button" class="btn-primary" id="startCameraBtn">📷 Kamerayı ve Sensörleri Aç</button>
+          <label class="btn-secondary">
+            🖼️ Galeriden Fotoğraf/Video Seç
+            <input type="file" id="fallbackFileInput" accept="image/*,video/*" multiple hidden />
+          </label>
+        </div>
+      </div>
+    </div>
+
+    <!-- Ufuk Çizgisi / Tutuş Dengesi Göstergesi -->
+    <div class="horizon-wrap" id="horizonWrap" title="Telefon Tutuş & Denge">
+      <div class="horizon-center-dot"></div>
+      <div class="horizon-bar" id="horizonBar"></div>
+    </div>
+
+    <!-- 360° Halka Kapsama Göstergesi (Aç/Kapat) -->
+    <div class="ring-360 hidden" id="ring360"></div>
+
+    <!-- Sol Üst Canlı Kalite Rozetleri -->
+    <div class="hud-left">
+      <div class="hud-chip" id="camModeChip">📷 Hazır</div>
+      <div class="hud-chip" id="sharpChip">Netlik: —</div>
+      <div class="hud-chip" id="speedChip">Hız: 0°/s</div>
+      <div class="hud-chip" id="overlapChip">Bağıntı: Hazır</div>
+    </div>
+
+    <!-- Sağ Üst Hızlı Araçlar -->
+    <div class="hud-right">
+      <button type="button" class="mini-tool hidden" id="lensToggleBtn" title="Ana (1x) / Ultra-Geniş (0.6x) Lens">1x</button>
+      <button type="button" class="mini-tool hidden" id="lockToggleBtn" title="Odak + Işık + Beyaz Dengesi Kilidi (3D için Sabit Lens)">🔓</button>
+      <button type="button" class="mini-tool active" id="ghostToggleBtn" title="Hayalet Hizalama (Önceki Kare)">👻</button>
+      <button type="button" class="mini-tool" id="ringToggleBtn" title="360° Halka Rehberi">360°</button>
+      <button type="button" class="mini-tool" id="switchCamBtn" title="Ön / Arka Kamera">🔄</button>
+      <label class="mini-tool" title="Galeriden Ekle">
+        ＋<input type="file" id="quickImportInput" accept="image/*,video/*" multiple hidden />
+      </label>
+    </div>
+
+    <!-- Kayıt Göstergesi (Video Modunda) -->
+    <div class="rec-indicator hidden" id="recIndicator">
+      <span class="rec-dot"></span>
+      <span id="recTimer">00:00</span>
+    </div>
+
+    <!-- Son Çekim Anlık Toast -->
+    <div class="shot-toast hidden" id="shotToast"></div>
+  </main>
+
+  <!-- Alt Panel: Fotoğraf Kümeleme Şeridi veya Video Bilgi Şeridi -->
+  <section class="bottom-dock">
+    <!-- Fotoğraf Modu: Küme Seçici -->
+    <div id="photoClusterPanel" class="cluster-panel">
+      <div class="cluster-head">
+        <div class="cluster-tabs" id="clusterTabs"></div>
+        <button type="button" class="add-cluster-btn" id="addClusterBtn">＋ Küme</button>
+      </div>
+      <div class="cluster-health" id="clusterHealth">
+        <span class="health-dot root"></span>
+        <span id="clusterHealthText">Aktif kümede ilk fotoğrafı çek (net ve yavaş tut).</span>
+      </div>
+    </div>
+
+    <!-- Video Modu: Kayıt & Gelecek Kümeleme Notu -->
+    <div id="videoInfoPanel" class="video-panel hidden">
+      <div class="video-note">
+        <strong>🎥 Video Modu:</strong> Yavaş ve düz hareket et; hız/eğim sensörü seni canlı uyarır.
+        <span class="soon-tag">Otomatik video kümeleme: Colab/PC’de aktif • uygulama eklentisi yakında</span>
+      </div>
+      <div class="video-list-mini" id="videoListMini"></div>
+    </div>
+
+    <!-- Ana Deklanşör Satırı -->
+    <div class="shutter-row">
+      <button type="button" class="thumb-btn" id="openGalleryBtn" title="Çekilenler & Küme Kontrolü">
+        <img id="lastThumbImg" class="hidden" alt="Son" />
+        <span id="lastThumbFallback">🗂️</span>
+      </button>
+
+      <button type="button" class="shutter-btn" id="shutterBtn" aria-label="Çek">
+        <span class="shutter-inner" id="shutterInner"></span>
+      </button>
+
+      <button type="button" class="side-btn" id="sensorPermBtn" title="Hareket & Tutuş Sensörünü Aç">
+        <span>🧭</span>
+        <small id="sensorBtnLbl">Sensör</small>
+      </button>
+    </div>
+  </section>
+
+  <!-- Çekilenler & Küme Sağlık Modalı -->
+  <div class="modal hidden" id="galleryModal">
+    <div class="modal-sheet">
+      <div class="modal-head">
+        <h3>Kümeler ve Çekim Sağlığı</h3>
+        <button type="button" class="close-btn" data-close="galleryModal">✕</button>
+      </div>
+      <div id="galleryBody" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Sisteme Paylaş / PC / Google Drive Modalı -->
+  <div class="modal hidden" id="shareModal">
+    <div class="modal-sheet">
+      <div class="modal-head">
+        <h3>Sisteme Paylaş &amp; Aktar</h3>
+        <button type="button" class="close-btn" data-close="shareModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="summary-grid" id="shareSummaryGrid"></div>
+        <div id="shareWarningsBox" class="warnings-box hidden"></div>
+
+        <div class="transfer-card">
+          <div class="transfer-title">1. Bilgisayara Doğrudan Gönder (Wi-Fi)</div>
+          <div class="pc-row">
+            <input type="url" id="pcUrlInput" class="text-input" placeholder="https://192.168.1.248:8443" />
+            <button type="button" class="btn-secondary" id="discoverPcBtn" title="Aynı Wi-Fi'daki PC'yi otomatik bul">🔍 Bul</button>
+            <button type="button" class="btn-primary" id="sendPcBtn">🚀 Gönder</button>
+          </div>
+          <div class="transfer-status" id="pcStatus">Aynı Wi-Fi'da PC açıksa "🔍 Bul" ile adresi otomatik bulup tek tıkla gönder.</div>
+        </div>
+
+        <div class="transfer-card">
+          <div class="transfer-title">2. Google Drive / WhatsApp / Dosyalar (.ZIP)</div>
+          <button type="button" class="btn-cyan" id="shareZipBtn">📦 ZIP Oluştur ve Paylaş (Drive’a At)</button>
+          <div class="transfer-status" id="zipStatus">Tüm fotoğraflar, kümeler, videolar ve sensör kayıtları tek ZIP’te toplanır.</div>
+        </div>
+
+        <div class="transfer-card danger-zone">
+          <button type="button" class="btn-danger" id="clearSessionBtn">🗑️ Yeni Oturum (Tümünü Temizle)</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Hidden high-res capture canvas -->
+  <canvas id="captureCanvas" hidden></canvas>
+
+  <script src="vision.js"></script>
+  <script src="zip.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

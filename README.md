@@ -1,0 +1,42 @@
+# Hibrit 3D Yakala
+
+Uçtan uca **mobil 3D çekim → Wi-Fi PC alıcı → `FUSED` hibrit 3D rekonstrüksiyon → Google Colab `L4` 3DGS** sistemi.
+Tek repoda toplanmış, **Python 3.12 / PyTorch 2.6–2.11 / torchvision 0.18–0.26 / NumPy 2.x / pycolmap 4.2.1** uyumluluk yamaları uygulanmış ve gerçek cihazda (**Redmi Note 13 Pro+ 5G `Camera2 LEVEL_3`** + **RTX 3070 Ti 8 GB**) doğrulanmıştır.
+
+## Bileşenler
+
+| Klasör | Açıklama |
+|---|---|
+| `yakala_app/` | Mobil çekim arayüzü (fotoğraf kümeleme, köprü/bulanıklık/düz duvar kontrolü, hayalet hizalama, 360° halka, video modu, paylaşım modalı) |
+| `android_apk/` | Bağımsız **Native `Camera2`** Android APK kaynağı (`build_apk.ps1`, Gradle gerekmez): **`1x` (`4080×3060`, `f=6.14 mm`) + gizli `0.6x` ultra-geniş (`3264×2448`, `f=1.65 mm`)**, **`AF/AE/AWB` kilidi**, **EIS kapalı**, **`20 Mbps / 30 FPS` H.264 MP4**, **`400 Hz` jiroskop**, **UDP `8444` + LAN taramalı otomatik PC bulma**, sıfır-RAM diskten ZIP aktarımı |
+| `pc_alici/` | Yerel **HTTPS (`8443`) + UDP keşif (`8444`)** alıcı sunucusu (`server.py` / `BASLAT_PC_ALICI.bat`), zip-slip koruması, OpenCV `RootSIFT` küme-arası köprü doğrulama paneli (`/pc`) |
+| `hybrid/` | Kanıtlanmış **`FUSED` rekonstrüksiyon** modülleri: `reconstruct_video_local.py`, `hybrid_fused.py`, `hybrid_gpu_lightglue.py`, `hybrid_refine.py`, `adaptive_keyframes.py`, `submap_sim3.py`, `diagnose.py` |
+| `enhancers/` | `COLMAP` **sonrası** güvenli netleştirme / büyütme sarmalayıcısı (`enhance_frames.py`) + **`compat_patch.py`** (`torchvision.transforms.functional_tensor`, `torch.load(weights_only=False)`, NumPy 2.x yamaları) |
+| `vendor/` | Yamalanmış açık kaynak restorasyon kodları (**orijinal `LICENSE` dosyaları korunmuştur**): `NAFNet`, `Real-ESRGAN`, `Restormer` |
+| `colab/` | Tek tıkla hazır **Google Colab `L4`** notebook'ları: `ODA_3DGS_L4.ipynb` (hazır `sparse/0` → `.ply`) ve `Hibrit_3D_L4.ipynb` (uçtan uca) |
+
+## Uygulanan Uyumluluk Düzeltmeleri
+1. **`pycolmap 4.2.1` API:** `BundleAdjustmentOptions.ceres.*`, `is_solution_usable()`, `pc.Database.open(...).close()` ön-oluşturma ve `pc.verify_matches()` entegrasyonu.
+2. **Çakışma-duyarlı Union-Find:** İki farklı kümenin ortak kare üzerinden yanlış birleşmesini ve track kaybını önler.
+3. **Kare-piksel (`fx = fy`) ultra-geniş ön-kalibrasyon:** `4:3` sensörden `16:9` kırpılmış videoda doğru `OPENCV` odak uzunluğu (`f=1.65 mm → 719.3 px` öncülü; COLMAP çözümü `731.2 / 729.0 px`).
+4. **Restorasyon kütüphane yamaları:** `NumPy 2.x` takma adları (3 dosya düzeltildi), `torchvision >= 0.18` `functional_tensor` köprüsü ve `PyTorch 2.6+` `torch.load(weights_only=False)` (`17` çağrı noktası koruma altında).
+5. **Android 15 `edge-to-edge` + `127.0.0.1` loopback aktarımı:** `WindowInsets` güvenli boşluğu, `z-index` düzeltmesi, kendi kendine yükleme kilidi ve otomatik PC bulma.
+
+## Hızlı Başlangıç
+1. **PC Alıcı:** `pc_alici/BASLAT_PC_ALICI.bat`
+2. **Android APK Derle:** `android_apk/build_apk.ps1` (`Android SDK 35` + `JDK 21`)
+3. **Yerel GPU 3D Oda Çıkar:**
+   ```bash
+   python hybrid/reconstruct_video_local.py gelen_oturumlar/<oturum_klasoru> --frames 96 --max-side 1600
+   ```
+4. **Çekim Sonrası Güvenli Netleştirme (yalnızca `sparse/0` çözüldükten sonra!):**
+   ```bash
+   python enhancers/enhance_frames.py <girdi_images> <cikti_images> --mode unsharp
+   ```
+
+## Ölçülen Gerçek Sonuçlar
+- **`Office-Library` (72 kare, `RTX 3070 Ti`):** Ham `VGGT-Omega` `3.321 px` → **`FUSED`** **`0.698 px`** medyan `0.588 px`, **`4,861` temiz 3D nokta**, **`249` loop track**, `0.977 GiB` VRAM.
+- **Gerçek Oda Videosu (`Redmi Note 13 Pro+ 5G`, `0.6x` ultra-geniş `20 Mbps` H.264):** **`75/77` (%97.4) kare hizalandı**, **`6,481` temiz 3D nokta**, **`1.013 px`** (`0.983 px` medyan), `2.31 GiB` VRAM, `155.9 sn`.
+
+## Lisans Notları
+Bu repodaki `vendor/` altındaki üçüncü taraf projeler kendi orijinal lisanslarıyla (`NAFNet/LICENSE`, `Real-ESRGAN/LICENSE`, `Restormer/LICENSE.md`) yer almaktadır.

@@ -1,0 +1,19 @@
+{
+  "name": "Hibrit 3D Yakala — Akıllı 360° & Kümeleme Kamerası",
+  "short_name": "3D Yakala",
+  "description": "Fotoğraf kümeleme, video çekimi, canlı kayma/hız uyarısı ve PC / Google Drive aktarımı.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#090c12",
+  "theme_color": "#090c12",
+  "lang": "tr",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -1,0 +1,710 @@
+"""PC LAN HTTPS Receiver & Control Panel for Hibrit 3D Yakala.
+
+Features:
+- Auto-generates a self-signed TLS certificate (with LAN IP + localhost SAN)
+  so Android/iOS Chrome allows camera + gyro + motion sensors on the PWA.
+- Serves yakala_app/ directly at `/` so the phone opens & installs it in 1 tap.
+- Receives uploaded session `.zip` archives at `POST /api/upload?filename=...`
+  with zip-slip protection, safe extraction into `gelen_oturumlar/<id>/`,
+  and automatic RootSIFT cluster connectivity & blur validation.
+- Provides a clean Turkish dashboard at `/pc` to inspect received sessions,
+  run re-analysis, and download ZIPs for Google Colab L4.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import ipaddress
+import json
+import mimetypes
+import re
+import socket
+import ssl
+import sys
+import threading
+import urllib.parse
+import zipfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parent.parent
+APP_DIR = ROOT / "yakala_app"
+SESSIONS_DIR = ROOT / "gelen_oturumlar"
+CERTS_DIR = Path(__file__).resolve().parent / "certs"
+MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB safety limit
+
+mimetypes.add_type("application/manifest+json", ".webmanifest")
+mimetypes.add_type("application/javascript", ".js")
+mimetypes.add_type("image/svg+xml", ".svg")
+
+
+def detect_lan_ip() -> str:
+    """Best-effort LAN IP detection without sending any real traffic."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.connect(("8.8.8.8", 80))
+        ip = sock.getsockname()[0]
+        if ip and not ip.startswith("127."):
+            return ip
+    except OSError:
+        pass
+    finally:
+        sock.close()
+    try:
+        host_ip = socket.gethostbyname(socket.gethostname())
+        if host_ip:
+            return host_ip
+    except OSError:
+        pass
+    return "127.0.0.1"
+
+
+def ensure_tls_cert(lan_ip: str) -> tuple[Path, Path]:
+    """Create or refresh a self-signed TLS cert with SAN matching lan_ip."""
+    CERTS_DIR.mkdir(parents=True, exist_ok=True)
+    cert_path = CERTS_DIR / "cert.pem"
+    key_path = CERTS_DIR / "key.pem"
+    meta_path = CERTS_DIR / "meta.json"
+
+    if cert_path.exists() and key_path.exists() and meta_path.exists():
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            if meta.get("lan_ip") == lan_ip:
+                return cert_path, key_path
+        except Exception:
+            pass
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    subject = issuer = x509.Name(
+        [
+            x509.NameAttribute(NameOID.COMMON_NAME, "Hibrit 3D Yakala LAN"),
+            x509.NameAttribute(NameOID.ORGANIZATION_NAME, "Local 3D Capture"),
+        ]
+    )
+    now = datetime.datetime.now(datetime.timezone.utc)
+    san_entries: list[x509.GeneralName] = [
+        x509.DNSName("localhost"),
+        x509.IPAddress(ipaddress.IPv4Address("127.0.0.1")),
+    ]
+    try:
+        ip_obj = ipaddress.ip_address(lan_ip)
+        if str(ip_obj) != "127.0.0.1":
+            san_entries.append(x509.IPAddress(ip_obj))
+    except ValueError:
+        pass
+
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(issuer)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(days=1))
+        .not_valid_after(now + datetime.timedelta(days=365))
+        .add_extension(x509.SubjectAlternativeName(san_entries), critical=False)
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(key, hashes.SHA256())
+    )
+
+    key_path.write_bytes(
+        key.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.TraditionalOpenSSL,
+            encryption_algorithm=serialization.NoEncryption(),
+        )
+    )
+    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    meta_path.write_text(
+        json.dumps({"lan_ip": lan_ip, "created_at": now.isoformat()}, indent=2),
+        encoding="utf-8",
+    )
+    return cert_path, key_path
+
+
+def safe_filename(name: str) -> str:
+    clean = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(name).name).strip("._")
+    return clean or f"oturum_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.zip"
+
+
+def safe_extract_zip(zip_path: Path, dest_dir: Path) -> None:
+    """Extract ZIP archive strictly inside dest_dir (blocks zip-slip paths)."""
+    dest_resolved = dest_dir.resolve()
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        for member in zf.infolist():
+            member_path = (dest_dir / member.filename).resolve()
+            if not str(member_path).startswith(str(dest_resolved) + "\\") and not str(
+                member_path
+            ).startswith(str(dest_resolved) + "/") and member_path != dest_resolved:
+                raise ValueError(f"Güvenli olmayan ZIP yolu engellendi: {member.filename}")
+            if member.is_dir():
+                member_path.mkdir(parents=True, exist_ok=True)
+            else:
+                member_path.parent.mkdir(parents=True, exist_ok=True)
+                with zf.open(member, "r") as src, open(member_path, "wb") as dst:
+                    while True:
+                        chunk = src.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        dst.write(chunk)
+
+
+def analyze_session(session_dir: Path) -> dict[str, Any]:
+    """Validate blur & cross-cluster visual overlap using OpenCV RootSIFT."""
+    manifest_path = session_dir / "session_manifest.json"
+    manifest: dict[str, Any] = {}
+    if manifest_path.exists():
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except Exception:
+            manifest = {}
+
+    clusters_meta = manifest.get("clusters", [])
+    videos_meta = manifest.get("videos", [])
+
+    # Fallback discovery if manifest is missing
+    if not clusters_meta and (session_dir / "clusters").exists():
+        for cdir in sorted((session_dir / "clusters").iterdir()):
+            if cdir.is_dir():
+                imgs = [
+                    {"path": f"clusters/{cdir.name}/{p.name}", "warnings": []}
+                    for p in sorted(cdir.iterdir())
+                    if p.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"}
+                ]
+                if imgs:
+                    clusters_meta.append({"id": cdir.name, "name": cdir.name, "photos": imgs})
+
+    report: dict[str, Any] = {
+        "session_id": session_dir.name,
+        "analyzed_at": datetime.datetime.now().isoformat(timespec="seconds"),
+        "photos": 0,
+        "videos": len(videos_meta),
+        "clusters": len(clusters_meta),
+        "blurry": 0,
+        "weak_clusters": [],
+        "cluster_details": [],
+        "cross_cluster_bridges": [],
+        "ready_for_colab": False,
+        "engine": "manifest-only",
+    }
+
+    total_photos = 0
+    blurry_count = 0
+    for c in clusters_meta:
+        photos = c.get("photos", [])
+        total_photos += len(photos)
+        for p in photos:
+            if "bulanık" in (p.get("warnings") or []):
+                blurry_count += 1
+        lvl = (c.get("health") or {}).get("level", "")
+        if lvl in ("warn", "danger"):
+            report["weak_clusters"].append(c.get("name") or c.get("id"))
+
+    report["photos"] = total_photos
+    report["blurry"] = blurry_count
+
+    # Run real OpenCV RootSIFT sharpness + cross-cluster bridge check if available
+    try:
+        import cv2
+        import numpy as np
+
+        report["engine"] = "opencv-rootsift"
+        sift = cv2.SIFT_create(nfeatures=1200)
+        bf = cv2.BFMatcher(cv2.NORM_L2, crossCheck=False)
+
+        def load_desc(img_path: Path):
+            img = cv2.imread(str(img_path), cv2.IMREAD_GRAYSCALE)
+            if img is None:
+                return None, 0.0
+            h, w = img.shape[:2]
+            scale = min(1.0, 800.0 / max(h, w))
+            if scale < 1.0:
+                img = cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
+            sharp = float(cv2.Laplacian(img, cv2.CV_64F).var())
+            kp, desc = sift.detectAndCompute(img, None)
+            if desc is not None and len(desc) > 0:
+                desc /= desc.sum(axis=1, keepdims=True) + 1e-7
+                desc = np.sqrt(desc).astype(np.float32)
+            return desc, sharp
+
+        def match_score(d1, d2) -> int:
+            if d1 is None or d2 is None or len(d1) < 10 or len(d2) < 10:
+                return 0
+            pairs = bf.knnMatch(d1, d2, k=2)
+            good = 0
+            for pair in pairs:
+                if len(pair) == 2 and pair[0].distance < 0.78 * pair[1].distance:
+                    good += 1
+            return good
+
+        # Sample up to 6 images per cluster to keep analysis fast (~1-4s)
+        cluster_descs: dict[str, list[Any]] = {}
+        cv_blurry = 0
+        for c in clusters_meta:
+            cid = c.get("id", "c")
+            cname = c.get("name", cid)
+            photos = c.get("photos", [])
+            descs = []
+            sharp_vals = []
+            for p in photos:
+                p_path = session_dir / p.get("path", "")
+                if not p_path.exists():
+                    continue
+                d, s = load_desc(p_path)
+                sharp_vals.append(s)
+                if s < 45.0:
+                    cv_blurry += 1
+                if len(descs) < 6 and d is not None:
+                    descs.append(d)
+            cluster_descs[cid] = descs
+            # Quick sequential intra-cluster match count
+            intra_scores = [
+                match_score(descs[i], descs[i + 1]) for i in range(max(0, len(descs) - 1))
+            ]
+            report["cluster_details"].append(
+                {
+                    "id": cid,
+                    "name": cname,
+                    "count": len(photos),
+                    "median_sharpness": round(float(np.median(sharp_vals)), 1) if sharp_vals else 0.0,
+                    "min_intra_matches": min(intra_scores) if intra_scores else None,
+                    "avg_intra_matches": round(float(np.mean(intra_scores)), 1) if intra_scores else None,
+                }
+            )
+
+        report["blurry"] = max(blurry_count, cv_blurry)
+
+        # Cross-cluster bridge check
+        cids = list(cluster_descs.keys())
+        weak_set = set(report["weak_clusters"])
+        for i in range(len(cids)):
+            for j in range(i + 1, len(cids)):
+                a, b = cids[i], cids[j]
+                best = 0
+                for da in cluster_descs[a]:
+                    for db in cluster_descs[b]:
+                        sc = match_score(da, db)
+                        if sc > best:
+                            best = sc
+                status = "strong" if best >= 35 else "weak" if best >= 15 else "disconnected"
+                report["cross_cluster_bridges"].append(
+                    {"from": a, "to": b, "best_matches": best, "status": status}
+                )
+                if status == "disconnected":
+                    weak_set.add(f"{a} ↔ {b} (kopuk: {best} eşleşme)")
+                elif status == "weak":
+                    weak_set.add(f"{a} ↔ {b} (zayıf: {best} eşleşme)")
+        report["weak_clusters"] = sorted(weak_set)
+    except Exception as exc:
+        report["analysis_warning"] = str(exc)
+
+    report["ready_for_colab"] = (report["photos"] >= 2) or (report["videos"] >= 1)
+    (session_dir / "cluster_report.json").write_text(
+        json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    return report
+
+
+def list_sessions() -> list[dict[str, Any]]:
+    SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
+    items: list[dict[str, Any]] = []
+    for d in sorted(SESSIONS_DIR.iterdir(), reverse=True):
+        if not d.is_dir():
+            continue
+        rep_path = d / "cluster_report.json"
+        zip_path = d / "session.zip"
+        size_mb = round(zip_path.stat().st_size / 1048576, 2) if zip_path.exists() else 0.0
+        if rep_path.exists():
+            try:
+                data = json.loads(rep_path.read_text(encoding="utf-8"))
+                data["zip_mb"] = size_mb
+                items.append(data)
+                continue
+            except Exception:
+                pass
+        items.append(
+            {
+                "session_id": d.name,
+                "analyzed_at": None,
+                "photos": 0,
+                "videos": 0,
+                "clusters": 0,
+                "blurry": 0,
+                "weak_clusters": [],
+                "cross_cluster_bridges": [],
+                "zip_mb": size_mb,
+                "ready_for_colab": False,
+            }
+        )
+    return items
+
+
+def build_dashboard_html(app_url: str, https_enabled: bool) -> str:
+    tls_note = (
+        "Android Chrome ilk açılışta <b>\"Bağlantınız gizli değil\"</b> uyarısı gösterebilir: "
+        "<b>Gelişmiş → Devam et</b> de. Bu yerel sertifika kamera ve jiroskop sensörleri için şarttır."
+        if https_enabled
+        else "⚠️ HTTP modunda çalışıyor. Telefonda canlı kamera/jiroskop için HTTPS önerilir."
+    )
+    return f"""<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Hibrit 3D Yakala — PC Alıcı Paneli</title>
+<style>
+  :root {{ --bg:#0b0f17; --card:#131b2b; --line:#24324a; --txt:#e2e8f0; --muted:#94a3b8; --acc:#38bdf8; --ok:#10b981; --warn:#f59e0b; --bad:#ef4444; }}
+  * {{ box-sizing:border-box; }}
+  body {{ margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--txt); padding:20px; }}
+  .wrap {{ max-width:960px; margin:0 auto; }}
+  .top {{ display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:12px; margin-bottom:18px; }}
+  h1 {{ font-size:22px; margin:0; }}
+  .sub {{ color:var(--muted); font-size:13px; margin-top:4px; }}
+  .card {{ background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px; margin-bottom:16px; }}
+  .url-box {{ display:flex; flex-wrap:wrap; align-items:center; gap:10px; background:#09101c; border:1px solid var(--line); padding:10px 14px; border-radius:10px; margin-top:10px; }}
+  .url-box code {{ color:#7dd3fc; font-size:15px; flex:1; word-break:break-all; }}
+  button, a.btn {{ background:#1e293b; color:var(--txt); border:1px solid var(--line); padding:8px 13px; border-radius:9px; font-size:13px; font-weight:600; cursor:pointer; text-decoration:none; display:inline-flex; align-items:center; gap:6px; }}
+  button.primary, a.btn.primary {{ background:#0284c7; border-color:#0284c7; color:#fff; }}
+  .note {{ margin-top:10px; font-size:12px; color:#cbd5e1; line-height:1.45; }}
+  .sess {{ border-top:1px solid var(--line); padding-top:14px; margin-top:14px; }}
+  .sess:first-child {{ border-top:none; padding-top:0; margin-top:0; }}
+  .row {{ display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:10px; }}
+  .badges {{ display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; }}
+  .b {{ font-size:12px; padding:4px 9px; border-radius:999px; background:#0f172a; border:1px solid var(--line); }}
+  .b.ok {{ color:#6ee7b7; border-color:#065f46; }}
+  .b.warn {{ color:#fde68a; border-color:#92400e; }}
+  .b.bad {{ color:#fca5a5; border-color:#991b1b; }}
+  .bridge-list {{ font-size:12px; color:var(--muted); margin-top:8px; line-height:1.5; }}
+  .empty {{ color:var(--muted); font-size:14px; text-align:center; padding:26px 10px; }}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <div>
+      <h1>Hibrit 3D Yakala — PC Alıcı Paneli</h1>
+      <div class="sub">Telefonla aynı Wi-Fi ağındayken gelen oturumları anında doğrular ve Colab L4 için hazırlar.</div>
+    </div>
+    <div style="display:flex;gap:8px;">
+      <a class="btn" href="/">📱 Uygulamayı Aç</a>
+      <button onclick="loadSessions()">↻ Yenile</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div style="font-weight:700;font-size:15px;">1) Telefonunu Bağla</div>
+    <div class="url-box">
+      <code id="phoneUrl">{app_url}</code>
+      <button class="primary" onclick="copyUrl()">Adresi Kopyala</button>
+    </div>
+    <div class="note">{tls_note}</div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <div style="font-weight:700;font-size:15px;">2) Gelen Oturumlar (gelen_oturumlar/)</div>
+      <span class="sub" id="countLbl">Yükleniyor...</span>
+    </div>
+    <div id="sessionsWrap" class="empty">Henüz oturum yok.</div>
+  </div>
+</div>
+
+<script>
+async function copyUrl() {{
+  const t = document.getElementById('phoneUrl').textContent.trim();
+  try {{ await navigator.clipboard.writeText(t); alert('Kopyalandı: ' + t); }} catch {{ prompt('Adresi kopyala:', t); }}
+}}
+
+async function runAnalyze(id, btn) {{
+  btn.disabled = true; btn.textContent = 'Analiz ediliyor...';
+  try {{
+    const r = await fetch('/api/analyze/' + encodeURIComponent(id), {{ method: 'POST' }});
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    await loadSessions();
+  }} catch (e) {{
+    alert('Hata: ' + e.message);
+    btn.disabled = false; btn.textContent = 'Küme Analizi';
+  }}
+}}
+
+function esc(s) {{
+  return String(s ?? '').replace(/[&<>"']/g, c => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}}[c]));
+}}
+
+async function loadSessions() {{
+  const r = await fetch('/api/sessions');
+  const list = await r.json();
+  document.getElementById('countLbl').textContent = list.length + ' oturum';
+  const wrap = document.getElementById('sessionsWrap');
+  if (!list.length) {{
+    wrap.className = 'empty';
+    wrap.textContent = 'Henüz telefondan gönderilen bir oturum yok.';
+    return;
+  }}
+  wrap.className = '';
+  wrap.innerHTML = list.map(s => {{
+    const weak = s.weak_clusters || [];
+    const bridges = (s.cross_cluster_bridges || []).map(br => {{
+      const ico = br.status === 'strong' ? '🟢' : br.status === 'weak' ? '🟡' : '🔴';
+      return `${{ico}} ${{esc(br.from)}} ↔ ${{esc(br.to)}}: ${{br.best_matches}} RootSIFT eşleşmesi (${{esc(br.status)}})`;
+    }}).join(' • ');
+    return `<div class="sess">
+      <div class="row">
+        <div>
+          <strong style="font-size:15px;">${{esc(s.session_id)}}</strong>
+          <span class="sub" style="margin-left:8px;">${{esc(s.zip_mb || 0)}} MB • ${{esc(s.engine || 'hazır')}}</span>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button onclick="runAnalyze('${{esc(s.session_id)}}', this)">🔍 Küme Analizi</button>
+          <a class="btn primary" href="/api/download/${{encodeURIComponent(s.session_id)}}">⬇ ZIP İndir (Colab'a At)</a>
+        </div>
+      </div>
+      <div class="badges">
+        <span class="b ok">📷 ${{s.photos}} foto</span>
+        <span class="b">🎥 ${{s.videos}} video</span>
+        <span class="b">🗂 ${{s.clusters}} küme</span>
+        <span class="b ${{s.blurry ? 'warn' : 'ok'}}">Bulanık: ${{s.blurry}}</span>
+        <span class="b ${{weak.length ? 'bad' : 'ok'}}">${{weak.length ? '⚠️ ' + weak.length + ' zayıf/kopuk uyarı' : '✅ Bağlantılar sağlam'}}</span>
+      </div>
+      ${{weak.length ? `<div class="bridge-list" style="color:#fca5a5;">Uyarı: ${{weak.map(esc).join(' | ')}}</div>` : ''}}
+      ${{bridges ? `<div class="bridge-list">${{bridges}}</div>` : ''}}
+    </div>`;
+  }}).join('');
+}}
+
+loadSessions();
+setInterval(loadSessions, 8000);
+</script>
+</body>
+</html>"""
+
+
+class YakalaHandler(BaseHTTPRequestHandler):
+    server_version = "Hibrit3DYakala/1.0"
+    app_url = "http://127.0.0.1:8443"
+    https_enabled = False
+
+    def log_message(self, fmt: str, *args) -> None:
+        print(f"[{datetime.datetime.now().strftime('%H:%M:%S')}] {fmt % args}")
+
+    def _cors(self) -> None:
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+
+    def _send_json(self, code: int, payload: dict[str, Any] | list[Any]) -> None:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self._cors()
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _send_bytes(self, code: int, data: bytes, content_type: str, extra: dict[str, str] | None = None) -> None:
+        self.send_response(code)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self._cors()
+        if extra:
+            for k, v in extra.items():
+                self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_OPTIONS(self) -> None:
+        self.send_response(204)
+        self._cors()
+        self.end_headers()
+
+    def do_GET(self) -> None:
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+
+        if path == "/api/health":
+            self._send_json(200, {"ok": True, "app": "Hibrit3DYakala", "url": self.app_url, "https": self.https_enabled})
+            return
+
+        if path == "/api/sessions":
+            self._send_json(200, list_sessions())
+            return
+
+        if path.startswith("/api/download/"):
+            sid = safe_filename(urllib.parse.unquote(path.removeprefix("/api/download/")))
+            zpath = (SESSIONS_DIR / sid / "session.zip").resolve()
+            if not zpath.exists() or SESSIONS_DIR.resolve() not in zpath.parents:
+                self._send_json(404, {"error": "ZIP bulunamadı"})
+                return
+            data = zpath.read_bytes()
+            self._send_bytes(
+                200,
+                data,
+                "application/zip",
+                {"Content-Disposition": f'attachment; filename="{sid}.zip"'},
+            )
+            return
+
+        if path in ("/pc", "/pc/"):
+            html = build_dashboard_html(self.app_url, self.https_enabled).encode("utf-8")
+            self._send_bytes(200, html, "text/html; charset=utf-8")
+            return
+
+        # Serve static PWA files from yakala_app/
+        rel = "index.html" if path in ("/", "") else path.lstrip("/")
+        file_path = (APP_DIR / rel).resolve()
+        if APP_DIR.resolve() not in file_path.parents or not file_path.is_file():
+            self._send_json(404, {"error": "Dosya bulunamadı"})
+            return
+        ctype, _ = mimetypes.guess_type(str(file_path))
+        if not ctype:
+            ctype = "application/octet-stream"
+        if ctype.startswith(("text/", "application/javascript", "application/json", "application/manifest")):
+            ctype += "; charset=utf-8"
+        self._send_bytes(200, file_path.read_bytes(), ctype)
+
+    def do_POST(self) -> None:
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+
+        if path.startswith("/api/analyze/"):
+            sid = safe_filename(urllib.parse.unquote(path.removeprefix("/api/analyze/")))
+            sdir = (SESSIONS_DIR / sid).resolve()
+            if not sdir.is_dir() or SESSIONS_DIR.resolve() not in sdir.parents:
+                self._send_json(404, {"error": "Oturum bulunamadı"})
+                return
+            report = analyze_session(sdir)
+            self._send_json(200, report)
+            return
+
+        if path != "/api/upload":
+            self._send_json(404, {"error": "Bilinmeyen endpoint"})
+            return
+
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            self._send_json(400, {"error": "Geçersiz Content-Length"})
+            return
+
+        if length <= 0 or length > MAX_UPLOAD_BYTES:
+            self._send_json(413, {"error": f"Geçersiz boyut: {length} bayt"})
+            return
+
+        qs = urllib.parse.parse_qs(parsed.query)
+        raw_name = qs.get("filename", ["yakala3d.zip"])[0]
+        stem = Path(safe_filename(raw_name)).stem
+        stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        session_id = f"{stamp}_{stem[:40]}"
+        session_dir = SESSIONS_DIR / session_id
+        session_dir.mkdir(parents=True, exist_ok=True)
+        zip_path = session_dir / "session.zip"
+
+        remaining = length
+        with open(zip_path, "wb") as out:
+            while remaining > 0:
+                chunk = self.rfile.read(min(1024 * 1024, remaining))
+                if not chunk:
+                    break
+                out.write(chunk)
+                remaining -= len(chunk)
+
+        if remaining != 0:
+            self._send_json(400, {"error": "Yükleme yarıda kesildi"})
+            return
+
+        try:
+            safe_extract_zip(zip_path, session_dir)
+        except (zipfile.BadZipFile, ValueError) as exc:
+            self._send_json(400, {"error": f"Geçersiz ZIP: {exc}"})
+            return
+
+        report = analyze_session(session_dir)
+        print(
+            f"✅ Oturum alındı: {session_id} | "
+            f"{report['photos']} foto, {report['videos']} video, "
+            f"{report['clusters']} küme, {len(report['weak_clusters'])} uyarı"
+        )
+        self._send_json(200, {"ok": True, **report})
+
+
+def start_udp_discovery(app_url: str, port: int, https_enabled: bool, udp_port: int = 8444) -> None:
+    """Reply to LAN UDP broadcast beacons so the phone APK auto-discovers this PC in <1s."""
+    def loop() -> None:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.bind(("0.0.0.0", udp_port))
+        except OSError as exc:
+            print(f"ℹ️ UDP keşif portu açılamadı ({exc})")
+            sock.close()
+            return
+        reply = json.dumps(
+            {"ok": True, "app": "Hibrit3DYakala", "url": app_url, "port": port, "https": https_enabled}
+        ).encode("utf-8")
+        while True:
+            try:
+                data, addr = sock.recvfrom(512)
+                if data.startswith(b"YAKALA3D_DISCOVER"):
+                    sock.sendto(reply, addr)
+            except OSError:
+                break
+
+    t = threading.Thread(target=loop, daemon=True)
+    t.start()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Hibrit 3D Yakala PC Alıcı Sunucusu")
+    parser.add_argument("--host", default="0.0.0.0")
+    parser.add_argument("--port", type=int, default=8443)
+    parser.add_argument("--http-only", action="store_true", help="HTTPS kapalı başlat (test için)")
+    args = parser.parse_args()
+
+    SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
+    lan_ip = detect_lan_ip()
+    use_https = not args.http_only
+
+    httpd = ThreadingHTTPServer((args.host, args.port), YakalaHandler)
+
+    if use_https:
+        try:
+            cert_path, key_path = ensure_tls_cert(lan_ip)
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))
+            httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
+        except Exception as exc:
+            print(f"⚠️ TLS sertifikası oluşturulamadı ({exc}); HTTP moduna geçiliyor.")
+            use_https = False
+
+    proto = "https" if use_https else "http"
+    app_url = f"{proto}://{lan_ip}:{args.port}"
+    YakalaHandler.app_url = app_url
+    YakalaHandler.https_enabled = use_https
+    start_udp_discovery(app_url, args.port, use_https)
+
+    print("=" * 64)
+    print("  HIBRIT 3D YAKALA — PC ALICI SUNUCUSU HAZIR")
+    print("=" * 64)
+    print(f"  📱 Telefon uygulaması : {app_url}/")
+    print(f"  💻 PC Kontrol Paneli  : {proto}://127.0.0.1:{args.port}/pc")
+    print(f"  📂 Gelen oturumlar    : {SESSIONS_DIR}")
+    if use_https:
+        print("  ℹ️  Telefonda uyarı çıkarsa: Gelişmiş → Devam et")
+    print("  Durdurmak için: Ctrl + C")
+    print("=" * 64)
+
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        print("\nSunucu kapatılıyor...")
+        httpd.server_close()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,37 @@
+# Python / venv
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Local private data & heavy captures (NEVER commit personal videos or large zips!)
+gelen_oturumlar/
+samples/
+FeedForward-for-LichtFeld-Studio/
+*.mp4
+*.webm
+*.mov
+*.mkv
+*.zip
+*.ply
+*.pth
+*.ckpt
+*.safetensors
+*.bin
+*.db
+
+# Secrets, TLS keys, Android signing keystores & build outputs
+pc_alici/certs/
+android_apk/build/
+android_apk/*.keystore
+android_apk/*.apk
+android_apk/*.idsig
+*.pem
+*.key
+.env
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
