@@ -39,8 +39,18 @@ Tek repoda toplanmış, **Python 3.12 / PyTorch 2.6–2.11 / torchvision 0.18–
    ```
 
 ## Ölçülen Gerçek Sonuçlar
-- **`Office-Library` (72 kare, `RTX 3070 Ti`):** Ham `VGGT-Omega` `3.321 px` → **`FUSED`** **`0.698 px`** medyan `0.588 px`, **`4,861` temiz 3D nokta**, **`249` loop track**, `0.977 GiB` VRAM.
-- **Gerçek Oda Videosu (`Redmi Note 13 Pro+ 5G`, `0.6x` ultra-geniş `20 Mbps` H.264):** **`75/77` (%97.4) kare hizalandı**, **`6,481` temiz 3D nokta**, **`1.013 px`** (`0.983 px` medyan), `2.31 GiB` VRAM, `155.9 sn`.
+- **`Office-Library` (72 kare, `RTX 3070 Ti`):** Ham `VGGT-Omega` `3.321 px` → **`FUSED`** **`0.698 px`** (medyan `0.588 px`), **`4,861` temiz 3D nokta**, **`249` loop track**, `0.977 GiB` VRAM.
+- **Gerçek Oda Videosu (`Redmi Note 13 Pro+ 5G`, `0.6x` ultra-geniş `20 Mbps` H.264, `47.6 sn`):**
+  - `v1` (`6 fps` örnekleme): `75/96` kare, `6,481` nokta, `1.013 px`, skor **`89.6 / 100`**.
+  - `v2` (**tam `30 fps` tarama + 2-anchor `OPENCV` BA**): **`78/96` kare**, **`6,711` nokta**, **`0.962 px` alt-piksel** (medyan `0.933 px`, `CHOLMOD` uyarısı `0`!), skor **`90.8 / 100`**.
+  - **`3DGS` (`TEK_TIK_3DGS.ipynb`, `NVIDIA L4 22 GB`):** `609,476` Gaussian, **`29.88 dB PSNR`** (tepe `33.66 dB`), `144.15 MB` → **`prune_ply.py`** ile **`115.56 MB`** (`-28.59 MB` / `120,866` hayalet temizlendi).
+  - **`v2` Ultra+Maskeli Paket (`19.95 MB`):** `enhance_frames.py` ile **`2.12×` keskinlik / `-20%` gürültü** + `mask_occluders.py` ile **`78/78`** otomatik el/parmak maskesi (`0%` koltuk/duvar kaybı, `frame_0038`'de dev kolu %18 hassas maskeledi!).
+
+## Eklenen Yeni Mimari Araçları
+- `hybrid/mask_occluders.py` — `0.6x` lens kenarına giren el/parmak/kılıf engellerini bulanıklık + ten tonu + alt-kenar bağlantısıyla otomatik maskeler (`occlusion_preview.jpg` görsel kanıtıyla).
+- `hybrid/analyze_completeness.py` — `360°` açısal kapsama (`12×30°`), dikey (zemin/duvar/tavan), kamera yörüngesi/döngü kapanışı ve `.ply` sağlığı analizi (`EKSIKLIK_ANALIZ_RAPORU.html`).
+- `hybrid/prune_ply.py` — `NaN/Inf`, görünmez hayalet (`opacity < 0.05`) ve aşırı şişmiş bulut temizleyici.
+- `hybrid/train_3dgs.py` — Sıfır `gsplat/examples` bağımlılığı; `PINHOLE`-duyarlı (kullanılmayan `OPENCV` kamera girdilerini atlar), maske destekli (`--mask-dir`), ölçek-bağımsız `--scale-reg` ve otomatik temizleme + `clean_psnr_db` raporlama.
 
 ## Lisans Notları
 Bu repodaki `vendor/` altındaki üçüncü taraf projeler kendi orijinal lisanslarıyla (`NAFNet/LICENSE`, `Real-ESRGAN/LICENSE`, `Restormer/LICENSE.md`) yer almaktadır.

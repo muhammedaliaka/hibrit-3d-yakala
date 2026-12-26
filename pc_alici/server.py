@@ -21,6 +21,7 @@ import mimetypes
 import re
 import socket
 import ssl
+import subprocess
 import sys
 import threading
 import urllib.parse
@@ -61,17 +62,36 @@ def detect_lan_ip() -> str:
     return "127.0.0.1"
 
 
+def detect_all_lan_ips() -> list[str]:
+    ips: list[str] = []
+    primary = detect_lan_ip()
+    if primary:
+        ips.append(primary)
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = info[4][0]
+            if ip and not ip.startswith("127.") and not ip.startswith("169.254.") and ip not in ips:
+                ips.append(ip)
+    except OSError:
+        pass
+    return ips or ["127.0.0.1"]
+
+
 def ensure_tls_cert(lan_ip: str) -> tuple[Path, Path]:
-    """Create or refresh a self-signed TLS cert with SAN matching lan_ip."""
+    """Create or refresh a self-signed TLS cert with SAN matching ALL active LAN IPv4 addresses."""
     CERTS_DIR.mkdir(parents=True, exist_ok=True)
     cert_path = CERTS_DIR / "cert.pem"
     key_path = CERTS_DIR / "key.pem"
     meta_path = CERTS_DIR / "meta.json"
+    all_ips = detect_all_lan_ips()
+    if lan_ip and lan_ip not in all_ips:
+        all_ips.insert(0, lan_ip)
+    ip_sig = ",".join(sorted(set(all_ips)))
 
     if cert_path.exists() and key_path.exists() and meta_path.exists():
         try:
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
-            if meta.get("lan_ip") == lan_ip:
+            if meta.get("ip_sig") == ip_sig:
                 return cert_path, key_path
         except Exception:
             pass
@@ -93,12 +113,13 @@ def ensure_tls_cert(lan_ip: str) -> tuple[Path, Path]:
         x509.DNSName("localhost"),
         x509.IPAddress(ipaddress.IPv4Address("127.0.0.1")),
     ]
-    try:
-        ip_obj = ipaddress.ip_address(lan_ip)
-        if str(ip_obj) != "127.0.0.1":
-            san_entries.append(x509.IPAddress(ip_obj))
-    except ValueError:
-        pass
+    for ip_str in sorted(set(all_ips)):
+        try:
+            ip_obj = ipaddress.ip_address(ip_str)
+            if str(ip_obj) != "127.0.0.1":
+                san_entries.append(x509.IPAddress(ip_obj))
+        except ValueError:
+            pass
 
     cert = (
         x509.CertificateBuilder()
@@ -122,7 +143,7 @@ def ensure_tls_cert(lan_ip: str) -> tuple[Path, Path]:
     )
     cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
     meta_path.write_text(
-        json.dumps({"lan_ip": lan_ip, "created_at": now.isoformat()}, indent=2),
+        json.dumps({"lan_ip": lan_ip, "ip_sig": ip_sig, "created_at": now.isoformat()}, indent=2),
         encoding="utf-8",
     )
     return cert_path, key_path
@@ -311,6 +332,43 @@ def analyze_session(session_dir: Path) -> dict[str, Any]:
     return report
 
 
+# Lightweight background reconstruction job tracker for /pc 1-click button
+RECON_JOBS: dict[str, dict[str, Any]] = {}
+RECON_LOCK = threading.Lock()
+
+
+def start_recon_job(session_dir: Path) -> dict[str, Any]:
+    sid = session_dir.name
+    with RECON_LOCK:
+        cur = RECON_JOBS.get(sid)
+        if cur and cur.get("status") == "running":
+            return cur
+        job = {"session_id": sid, "status": "running", "started_at": datetime.datetime.now().isoformat(timespec="seconds"), "message": "GPU 3D rekonstrüksiyon çalışıyor..."}
+        RECON_JOBS[sid] = job
+
+    def worker() -> None:
+        py = str(ROOT / ".venv" / "Scripts" / "python.exe")
+        if not Path(py).exists():
+            py = sys.executable
+        try:
+            r1 = subprocess.run(
+                [py, "-u", str(ROOT / "hybrid" / "reconstruct_video_local.py"), str(session_dir), "--frames", "96", "--max-side", "1600"],
+                capture_output=True, text=True, timeout=900,
+            )
+            if r1.returncode != 0:
+                raise RuntimeError((r1.stderr or r1.stdout)[-400:])
+            recon_dir = session_dir / "recon_3d"
+            subprocess.run([py, str(ROOT / "hybrid" / "analyze_completeness.py"), str(recon_dir)], capture_output=True, text=True, timeout=120)
+            with RECON_LOCK:
+                RECON_JOBS[sid] = {**job, "status": "done", "message": "3D oda + eksiklik raporu hazır!"}
+        except Exception as exc:
+            with RECON_LOCK:
+                RECON_JOBS[sid] = {**job, "status": "error", "message": str(exc)[:300]}
+
+    threading.Thread(target=worker, daemon=True).start()
+    return job
+
+
 def best_recon_dir(session_dir: Path) -> Path:
     """Pick the highest-scoring recon_3d* directory (e.g. recon_3d_v2 90.8 > recon_3d 89.6)."""
     candidates = [p for p in session_dir.iterdir() if p.is_dir() and p.name.startswith("recon_3d")]
@@ -346,7 +404,10 @@ def list_sessions() -> list[dict[str, Any]]:
         has_viewer = (recon_dir / "ODA_3D_ONIZLEME.html").is_file()
         has_comp = (recon_dir / "EKSIKLIK_ANALIZ_RAPORU.html").is_file()
         has_clean_ply = (recon_dir / "ODA_3DGS_TEMIZ.ply").is_file() or (d / "recon_3d" / "ODA_3DGS_TEMIZ.ply").is_file()
+        has_masked_zip = (recon_dir / "ODA_V2_ULTRA_MASKELI_HAZIR.zip").is_file()
         has_v2_zip = any(recon_dir.glob("ODA_COLMAP_GSPLAT*.zip"))
+        with RECON_LOCK:
+            job = RECON_JOBS.get(d.name)
         comp_score = None
         if comp_json.is_file():
             try:
@@ -360,8 +421,10 @@ def list_sessions() -> list[dict[str, Any]]:
             "has_viewer": has_viewer,
             "has_comp_report": has_comp,
             "has_clean_ply": has_clean_ply,
+            "has_masked_zip": has_masked_zip,
             "has_colmap_zip": has_v2_zip,
             "comp_score": comp_score,
+            "recon_job": job,
         }
         if rep_path.exists():
             try:
@@ -464,6 +527,19 @@ async function copyUrl() {{
   try {{ await navigator.clipboard.writeText(t); alert('Kopyalandı: ' + t); }} catch {{ prompt('Adresi kopyala:', t); }}
 }}
 
+async function runRecon(id, btn) {{
+  btn.disabled = true; btn.textContent = 'Başlatılıyor...';
+  try {{
+    const r = await fetch('/api/reconstruct/' + encodeURIComponent(id), {{ method: 'POST' }});
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+    await loadSessions();
+  }} catch (e) {{
+    alert('3D başlatma hatası: ' + e.message);
+    btn.disabled = false; btn.textContent = '🧠 Yerel 3D Çıkar';
+  }}
+}}
+
 async function runAnalyze(id, btn) {{
   btn.disabled = true; btn.textContent = 'Analiz ediliyor...';
   try {{
@@ -507,8 +583,11 @@ async function loadSessions() {{
           ${{s.has_viewer ? `<a class="btn" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_3D_ONIZLEME.html" target="_blank">🧊 3D Önizle</a>` : ''}}
           ${{s.has_comp_report ? `<a class="btn" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/EKSIKLIK_ANALIZ_RAPORU.html" target="_blank">📊 Eksiklik Raporu${{s.comp_score != null ? ' ('+s.comp_score+')' : ''}}</a>` : ''}}
           ${{s.has_clean_ply ? `<a class="btn" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_3DGS_TEMIZ.ply">⬇ Temiz 3DGS .ply</a>` : ''}}
+          ${{s.has_masked_zip ? `<a class="btn primary" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_V2_ULTRA_MASKELI_HAZIR.zip">⬇ Ultra+Maskeli ZIP</a>` : ''}}
+          ${{s.videos > 0 && !(s.recon_job && s.recon_job.status === 'running') ? `<button onclick="runRecon('${{esc(s.session_id)}}', this)">🧠 Yerel 3D Çıkar</button>` : ''}}
+          ${{s.recon_job && s.recon_job.status === 'running' ? `<span class="b warn">⏳ 3D çalışıyor...</span>` : ''}}
           <button onclick="runAnalyze('${{esc(s.session_id)}}', this)">🔍 Küme Analizi</button>
-          <a class="btn primary" href="/api/download/${{encodeURIComponent(s.session_id)}}">⬇ ZIP İndir</a>
+          <a class="btn" href="/api/download/${{encodeURIComponent(s.session_id)}}">⬇ Ham ZIP</a>
         </div>
       </div>
       <div class="badges">
@@ -577,6 +656,11 @@ class YakalaHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True, "app": "Hibrit3DYakala", "url": self.app_url, "https": self.https_enabled})
             return
 
+        if path == "/api/jobs":
+            with RECON_LOCK:
+                self._send_json(200, list(RECON_JOBS.values()))
+            return
+
         if path == "/api/sessions":
             self._send_json(200, list_sessions())
             return
@@ -591,7 +675,8 @@ class YakalaHandler(BaseHTTPRequestHandler):
             allowed = {
                 "ODA_3D_ONIZLEME.html", "EKSIKLIK_ANALIZ_RAPORU.html", "ODA_3DGS_TEMIZ.ply",
                 "ODA_3DGS_MODELI.ply", "room_points.ply", "ODA_COLMAP_GSPLAT_HAZIR.zip",
-                "ODA_COLMAP_GSPLAT_V2_HAZIR.zip", "completeness_report.json", "report.json",
+                "ODA_COLMAP_GSPLAT_V2_HAZIR.zip", "ODA_V2_ULTRA_HAZIR.zip", "ODA_V2_ULTRA_MASKELI_HAZIR.zip", "ODA_V3_FUSED_HAZIR.zip",
+                "completeness_report.json", "report.json", "occlusion_preview.jpg", "occlusion_report.json",
             }
             if fname not in allowed:
                 self._send_json(403, {"error": "Bu dosya paylaşıma kapalı"})
@@ -645,6 +730,16 @@ class YakalaHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
+
+        if path.startswith("/api/reconstruct/"):
+            sid = safe_filename(urllib.parse.unquote(path.removeprefix("/api/reconstruct/")))
+            sdir = (SESSIONS_DIR / sid).resolve()
+            if not sdir.is_dir() or SESSIONS_DIR.resolve() not in sdir.parents:
+                self._send_json(404, {"error": "Oturum bulunamadı"})
+                return
+            job = start_recon_job(sdir)
+            self._send_json(202, job)
+            return
 
         if path.startswith("/api/analyze/"):
             sid = safe_filename(urllib.parse.unquote(path.removeprefix("/api/analyze/")))

@@ -48,7 +48,8 @@ def undistort_to_pinhole(data: Path, work: Path) -> Path:
 
     sparse = find_sparse_dir(data)
     rec = pc.Reconstruction(str(sparse))
-    models = {str(c.model).split(".")[-1] for c in rec.cameras.values()}
+    # Check ONLY cameras actually used by registered images (pycolmap 4.x may leave an unused OPENCV camera entry!)
+    models = {str(rec.camera(rec.image(i).camera_id).model).split(".")[-1] for i in rec.reg_image_ids()}
     if models <= {"PINHOLE", "SIMPLE_PINHOLE"}:
         print(f"[data] Kamera zaten pinhole ({models}), undistort atlandi.")
         return data
@@ -68,14 +69,15 @@ def undistort_to_pinhole(data: Path, work: Path) -> Path:
     return out
 
 
-def load_scene(root: Path, max_side: int):
+def load_scene(root: Path, max_side: int, mask_dir: Path | None = None):
     import pycolmap as pc
 
     sparse = find_sparse_dir(root)
     rec = pc.Reconstruction(str(sparse))
     img_dir = root / "images"
+    auto_mask_dir = mask_dir if mask_dir is not None else (root / "masks" if (root / "masks").is_dir() else None)
 
-    images, viewmats, Ks, names = [], [], [], []
+    images, masks, viewmats, Ks, names = [], [], [], [], []
     for iid in sorted(rec.reg_image_ids()):
         im = rec.image(iid)
         cam = rec.camera(im.camera_id)
@@ -94,10 +96,20 @@ def load_scene(root: Path, max_side: int):
         if s < 1.0:
             bgr = cv2.resize(bgr, (round(w * s), round(h * s)), interpolation=cv2.INTER_AREA)
             K[:2, :] *= s
+        # Optional static binary mask (255=keep room, 0=ignore finger/arm occluder!)
+        m_arr = None
+        if auto_mask_dir is not None:
+            mp = auto_mask_dir / f"{Path(im.name).stem}.png"
+            if mp.is_file():
+                m_raw = cv2.imread(str(mp), cv2.IMREAD_GRAYSCALE)
+                if m_raw is not None:
+                    m_arr = cv2.resize(m_raw, (bgr.shape[1], bgr.shape[0]), interpolation=cv2.INTER_NEAREST)
+                    m_arr = (m_arr > 127).astype(np.uint8)
         cfw = im.cam_from_world() if callable(im.cam_from_world) else im.cam_from_world
         M = np.eye(4)
         M[:3, :4] = cfw.matrix()
         images.append(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
+        masks.append(m_arr)
         viewmats.append(M)
         Ks.append(K)
         names.append(im.name)
@@ -112,7 +124,7 @@ def load_scene(root: Path, max_side: int):
 
     centers = np.array([-(M[:3, :3].T @ M[:3, 3]) for M in viewmats])
     scene_scale = float(np.linalg.norm(centers - centers.mean(0), axis=1).max() * 1.1) or 1.0
-    return images, np.stack(viewmats), np.stack(Ks), names, pts, cols, scene_scale
+    return images, masks, np.stack(viewmats), np.stack(Ks), names, pts, cols, scene_scale
 
 
 # ---------------------------------------------------------------------------
@@ -183,12 +195,15 @@ def train(args) -> None:
     out.mkdir(parents=True, exist_ok=True)
 
     root = undistort_to_pinhole(data, out)
-    images, viewmats, Ks, names, pts, cols, scene_scale = load_scene(root, args.max_side)
+    mask_dir = Path(args.mask_dir).resolve() if args.mask_dir else (data / "masks" if (data / "masks").is_dir() else None)
+    images, masks, viewmats, Ks, names, pts, cols, scene_scale = load_scene(root, args.max_side, mask_dir)
     n_img = len(images)
+    n_masked = sum(1 for m in masks if m is not None)
     H, W = images[0].shape[:2]
-    print(f"[data] {n_img} kare | {W}x{H} | {len(pts)} baslangic noktasi | scene_scale={scene_scale:.3f}")
+    print(f"[data] {n_img} kare ({n_masked} maskeli) | {W}x{H} | {len(pts)} baslangic noktasi | scene_scale={scene_scale:.3f}")
 
     gt_all = [torch.from_numpy(im).to(device) for im in images]  # uint8 on GPU
+    mask_all = [torch.from_numpy(m).to(device) if m is not None else None for m in masks]
     viewmats_t = torch.from_numpy(viewmats).float().to(device)
     Ks_t = torch.from_numpy(Ks).float().to(device)
 
@@ -267,8 +282,14 @@ def train(args) -> None:
         strategy.step_pre_backward(params, optimizers, state, step, info)
 
         pred = renders[..., :3]
-        l1 = torch.abs(pred - gt).mean()
-        ssim_v = ssim(pred.permute(0, 3, 1, 2), gt.permute(0, 3, 1, 2))
+        m_t = mask_all[idx]
+        if m_t is not None:
+            mf = m_t.float()[None, ..., None]
+            l1 = (torch.abs(pred - gt) * mf).sum() / (mf.sum() * 3.0).clamp_min(1.0)
+            ssim_v = ssim((pred * mf).permute(0, 3, 1, 2), (gt * mf).permute(0, 3, 1, 2))
+        else:
+            l1 = torch.abs(pred - gt).mean()
+            ssim_v = ssim(pred.permute(0, 3, 1, 2), gt.permute(0, 3, 1, 2))
         loss = (1 - args.ssim_lambda) * l1 + args.ssim_lambda * (1 - ssim_v)
         # Scale-invariant max-scale regularization (works equally well on macro objects, rooms, and buildings!)
         if args.scale_reg > 0:
@@ -365,6 +386,7 @@ def main() -> None:
     ap.add_argument("--ssim-lambda", type=float, default=0.2)
     ap.add_argument("--scale-reg", type=float, default=0.01, help="Sivri igne ve sismis bulut azaltma katsayisi")
     ap.add_argument("--no-prune", action="store_true", help="Otomatik hayalet Gaussian temizligini kapat")
+    ap.add_argument("--mask-dir", default="", help="Opsiyonel ikili maske klasoru (255=oda, 0=el/parmak engeli)")
     ap.add_argument("--init-scale", type=float, default=1.0)
     ap.add_argument("--init-opacity", type=float, default=0.1)
     ap.add_argument("--dry-run", action="store_true", help="Sadece veri/undistort kontrolu (GPU gerekmez)")
@@ -375,9 +397,11 @@ def main() -> None:
         out = Path(args.out).resolve()
         out.mkdir(parents=True, exist_ok=True)
         root = undistort_to_pinhole(data, out)
-        images, viewmats, Ks, names, pts, cols, scale = load_scene(root, args.max_side)
+        mask_dir = Path(args.mask_dir).resolve() if args.mask_dir else (data / "masks" if (data / "masks").is_dir() else None)
+        images, masks, viewmats, Ks, names, pts, cols, scale = load_scene(root, args.max_side, mask_dir)
         print(json.dumps({
-            "frames": len(images), "size": list(images[0].shape[:2][::-1]), "points": int(len(pts)),
+            "frames": len(images), "masked_frames": sum(1 for m in masks if m is not None),
+            "size": list(images[0].shape[:2][::-1]), "points": int(len(pts)),
             "scene_scale": round(scale, 4), "K0": np.round(Ks[0], 2).tolist(),
         }, indent=2))
         return

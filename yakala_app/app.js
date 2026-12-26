@@ -354,6 +354,7 @@
         $('camModeChip').className = 'hud-chip ' + (st.locked ? 'good' : 'warn');
         $('lensToggleBtn').textContent = st.lens === 'ultra' ? '0.6x' : st.lens === 'front' ? 'Ön' : '1x';
         $('lensToggleBtn').classList.toggle('active', st.lens === 'ultra');
+        $('fingerGuard')?.classList.toggle('hidden', st.lens !== 'ultra');
         $('lockToggleBtn').textContent = st.locked ? '🔒' : '🔓';
         $('lockToggleBtn').classList.toggle('active', Boolean(st.locked));
 

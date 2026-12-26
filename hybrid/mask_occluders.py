@@ -1,0 +1,154 @@
+"""Persistent Lens-Occluder (Finger / Arm / Case Edge) Detector & Mask Generator.
+
+Physics insight (verified on real Redmi Note 13 Pro+ 5G 0.6x ultra-wide footage):
+  A finger/arm resting near the edge of a 0.6x lens appears across many frames as a
+  LOW-VARIANCE (temporally persistent in the image corner!), OUT-OF-FOCUS, warm/skin-toned band.
+  Using temporal persistence + low spatial gradient avoids falsely masking static room objects
+  like beige sofas or floors (which move rapidly across the frame as the camera pans!).
+
+Outputs:
+  - <out_dir>/<stem>.png   (uint8 binary mask: 255 = keep room, 0 = ignore occluder)
+  - <out_dir>/occlusion_preview.jpg (visual red-overlay contact sheet)
+  - <out_dir>/occlusion_report.json
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+
+def detect_persistent_bottom_band(imgs_bgr: list[np.ndarray], max_pct: float = 0.20) -> tuple[int, np.ndarray]:
+    """Detect a persistent blurry finger/case edge band along the bottom of the frame.
+    Returns (bottom_crop_px, temporal_std_map)."""
+    h, w = imgs_bgr[0].shape[:2]
+    # Work at compact resolution for speed
+    sw, sh = 180, int(180 * h / w)
+    stack = np.stack([cv2.resize(im, (sw, sh), interpolation=cv2.INTER_AREA).astype(np.float32) for im in imgs_bgr], axis=0)
+    # Compute pixel-wise temporal std (low std = stuck on the lens across the whole video!)
+    t_std = np.std(stack, axis=0).mean(axis=2)
+    # Per-row median temporal std & sharpness
+    row_std = np.median(t_std, axis=1)
+    # Look for bottom rows that are BOTH temporally stuck (low std) AND in warm/skin or dark band
+    # Compare against middle room rows (rows 30%-65%) which always pan rapidly!
+    room_ref = float(np.median(row_std[int(sh * 0.25) : int(sh * 0.65)]))
+    max_row_check = int(sh * max_pct)
+    stuck_rows = 0
+    for r in range(sh - 1, sh - max_row_check - 1, -1):
+        # Also check warm/skin hue or dark corner consistency
+        row_bgr = np.median(stack[:, r, :, :], axis=0)  # (sw, 3)
+        b_m, g_m, r_m = float(row_bgr[:, 0].mean()), float(row_bgr[:, 1].mean()), float(row_bgr[:, 2].mean())
+        is_warm_or_dark = (r_m > b_m + 6.0) or ((r_m + g_m + b_m) / 3.0 < 45.0)
+        if row_std[r] < max(26.0, room_ref * 0.62) and is_warm_or_dark:
+            stuck_rows += 1
+        elif stuck_rows > 0:
+            break
+    # Convert back to full-res pixels with a small +2% safety feather
+    band_pct = (stuck_rows / sh)
+    if band_pct < 0.025:
+        return 0, t_std
+    safe_px = min(int(h * max_pct), int(h * (band_pct + 0.015)))
+    return safe_px, t_std
+
+
+def build_per_frame_mask(bgr: np.ndarray, bottom_band_px: int, skin_blur_guard: bool = True) -> np.ndarray:
+    """Returns uint8 mask (255=keep, 0=mask out) for one frame."""
+    h, w = bgr.shape[:2]
+    mask = np.full((h, w), 255, dtype=np.uint8)
+    if bottom_band_px > 0:
+        mask[h - bottom_band_px :, :] = 0
+
+    # Extra guard for transient huge close-to-lens arm intrusions (like frame_0038!):
+    # Must be simultaneously: in bottom 38% + skin-toned + OUT-OF-FOCUS (low local gradient) + large blob connected to bottom edge!
+    if skin_blur_guard:
+        y0 = int(h * 0.58)
+        roi = bgr[y0:, :]
+        ycrcb = cv2.cvtColor(roi, cv2.COLOR_BGR2YCrCb)
+        # Catches both brightly lit (arm) AND shaded (finger near lens edge) warm skin hues;
+        # keeps sofa/floor untouched via strict blur (grad < 26) + bottom-edge connectivity + Cr>=133!
+        skin = cv2.inRange(ycrcb, np.array([90, 133, 77]), np.array([255, 175, 128]))
+        gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
+        gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
+        gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
+        grad = cv2.GaussianBlur(np.hypot(gx, gy), (25, 25), 0)
+        blurry = (grad < 26.0).astype(np.uint8) * 255
+        cand = cv2.bitwise_and(skin, blurry)
+        # Keep only blobs touching the bottom edge and covering >= 4% of ROI
+        cand = cv2.morphologyEx(cand, cv2.MORPH_CLOSE, np.ones((15, 15), np.uint8))
+        n_lbl, labels, stats, _ = cv2.connectedComponentsWithStats(cand)
+        roi_area = roi.shape[0] * roi.shape[1]
+        for lbl in range(1, n_lbl):
+            x, y, bw, bh, area = stats[lbl]
+            touches_bottom = (y + bh) >= (roi.shape[0] - 4)
+            if touches_bottom and area >= roi_area * 0.04:
+                arm = (labels == lbl).astype(np.uint8) * 255
+                arm = cv2.dilate(arm, np.ones((13, 13), np.uint8))
+                mask[y0:, :][arm > 0] = 0
+    return mask
+
+
+def generate_masks(img_dir: Path, out_dir: Path, force_bottom_pct: float = 0.0) -> dict:
+    paths = sorted(p for p in img_dir.iterdir() if p.suffix.lower() in {".jpg", ".jpeg", ".png"})
+    if not paths:
+        raise FileNotFoundError(f"Gorsel bulunamadi: {img_dir}")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    imgs = [cv2.imread(str(p)) for p in paths]
+    h, w = imgs[0].shape[:2]
+
+    if force_bottom_pct > 0:
+        band_px = int(h * min(0.30, force_bottom_pct / 100.0))
+        method = "manual_bottom_pct"
+    else:
+        band_px, _ = detect_persistent_bottom_band(imgs, max_pct=0.20)
+        method = "temporal_persistence_auto"
+
+    masked_pcts = []
+    preview_tiles = []
+    pick = set(np.linspace(0, len(paths) - 1, min(6, len(paths)), dtype=int).tolist())
+    for i, (p, im) in enumerate(zip(paths, imgs)):
+        m = build_per_frame_mask(im, band_px, skin_blur_guard=True)
+        cv2.imwrite(str(out_dir / f"{p.stem}.png"), m)
+        mp = 100.0 * (1.0 - float((m > 0).mean()))
+        masked_pcts.append(mp)
+        if i in pick:
+            vis = im.copy()
+            red = np.zeros_like(vis)
+            red[:, :, 2] = 255
+            inv = m == 0
+            vis[inv] = (vis[inv] * 0.45 + red[inv] * 0.55).astype(np.uint8)
+            tile = cv2.resize(vis, (240, int(240 * h / w)))
+            cv2.putText(tile, f"{p.stem} ({mp:.0f}%)", (6, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (255, 255, 0), 2)
+            preview_tiles.append(tile)
+
+    if preview_tiles:
+        cv2.imwrite(str(out_dir / "occlusion_preview.jpg"), np.hstack(preview_tiles), [cv2.IMWRITE_JPEG_QUALITY, 90])
+
+    rep = {
+        "frames": len(paths),
+        "image_size": [w, h],
+        "method": method,
+        "persistent_bottom_band_px": band_px,
+        "persistent_bottom_band_pct": round(100.0 * band_px / h, 2),
+        "avg_masked_pct": round(float(np.mean(masked_pcts)), 2),
+        "max_masked_pct": round(float(np.max(masked_pcts)), 2),
+        "preview": str(out_dir / "occlusion_preview.jpg"),
+    }
+    (out_dir / "occlusion_report.json").write_text(json.dumps(rep, indent=2), encoding="utf-8")
+    return rep
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("img_dir", type=Path)
+    ap.add_argument("out_dir", type=Path)
+    ap.add_argument("--bottom-pct", type=float, default=0.0, help="Sabit alt kenar maske yuzdesi (0=otomatik)")
+    args = ap.parse_args()
+    print(json.dumps(generate_masks(args.img_dir.resolve(), args.out_dir.resolve(), args.bottom_pct), indent=2))
+
+
+if __name__ == "__main__":
+    main()

@@ -209,21 +209,41 @@ else:
         print(f"✅ Fotoğraf kümeleri hizalandı: {rec.num_reg_images()}/{N} kare | {rec.num_points3D()} nokta")"""
     ),
     code(
-        """#@title 4) (Opsiyonel) AI Netleştirme: Restormer Deblur + Real-ESRGAN 2x
+        """#@title 4) (Opsiyonel) AI Netleştirme + Otomatik Parmak/Kol Maskeleme
+AUTO_MASK_HAND = True #@param {type:"boolean"}
 USE_DEBLUR = False #@param {type:"boolean"}
 USE_SR_2X = False #@param {type:"boolean"}
 
 OUT_3DGS = Path('/content/oda_3dgs_out')
 TRAIN_DATA = RECON_DIR
+MASK_ARG = ""
+
+# ZIP içinde zaten masks/ varsa doğrudan kullan; yoksa ve AUTO_MASK_HAND açıksa otomatik üret!
+if (RECON_DIR / 'masks').is_dir() and any((RECON_DIR / 'masks').glob('*.png')):
+    MASK_ARG = f'--mask-dir "{RECON_DIR}/masks"'
+    print(f"✅ ZIP içinde hazır el/parmak maskeleri bulundu ({len(list((RECON_DIR/'masks').glob('*.png')))} kare)!")
+elif AUTO_MASK_HAND:
+    !python /content/hibrit/hybrid/train_3dgs.py --data "{RECON_DIR}" --out "{OUT_3DGS}" --dry-run
+    src_imgs = OUT_3DGS / 'undistorted' / 'images'
+    if not src_imgs.is_dir():
+        src_imgs = RECON_DIR / 'images'
+    !python /content/hibrit/hybrid/mask_occluders.py "{src_imgs}" /content/oda_masks
+    MASK_ARG = '--mask-dir /content/oda_masks'
+    print("✅ Otomatik el/parmak maskeleri hazır (3DGS'te hayalet bulutlar engellenecek)!")
+
 if USE_DEBLUR or USE_SR_2X:
     !python /content/hibrit/hybrid/train_3dgs.py --data "{RECON_DIR}" --out "{OUT_3DGS}" --dry-run
+    src_imgs = OUT_3DGS / 'undistorted' / 'images'
+    src_sparse = OUT_3DGS / 'undistorted' / 'sparse'
+    if not src_imgs.is_dir():
+        src_imgs, src_sparse = RECON_DIR / 'images', RECON_DIR / 'sparse' / '0'
     flags = ("--deblur " if USE_DEBLUR else "") + ("--sr2x" if USE_SR_2X else "")
-    !python /content/hibrit/enhancers/ai_restore.py "{OUT_3DGS}/undistorted/images" /content/oda_restored/images {flags}
-    !rm -rf /content/oda_restored/sparse && cp -r "{OUT_3DGS}/undistorted/sparse" /content/oda_restored/sparse
+    !python /content/hibrit/enhancers/ai_restore.py "{src_imgs}" /content/oda_restored/images {flags}
+    !rm -rf /content/oda_restored/sparse && cp -r "{src_sparse}" /content/oda_restored/sparse
     TRAIN_DATA = Path('/content/oda_restored')
     print("✅ Netleştirilmiş kareler hazır!")
 else:
-    print("ℹ️ Orijinal keskin karelerle hızlı eğitim yapılacak (en hızlı ve en doğal mod).")"""
+    print("ℹ️ Kareler hazır — Hücre 5 doğrudan eğitime geçebilir.")"""
     ),
     code(
         """#@title 5) Fotogerçekçi 3D Gaussian Splatting Eğit (~3 dk, L4 GPU)
@@ -233,7 +253,8 @@ MAX_SIDE = 1600 #@param {type:"integer"}
     --data "{TRAIN_DATA}" \\
     --out "{OUT_3DGS}" \\
     --steps {MAX_STEPS} \\
-    --max-side {MAX_SIDE}"""
+    --max-side {MAX_SIDE} \\
+    {MASK_ARG}"""
     ),
     code(
         """#@title 6) Eksiklik Analizi, Önizleme ve Temiz .ply İndir
