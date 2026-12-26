@@ -240,7 +240,14 @@ if USE_DEBLUR or SELECTIVE_DEBLUR or USE_SR_2X:
     src_sparse = OUT_3DGS / 'undistorted' / 'sparse'
     if not src_imgs.is_dir():
         src_imgs, src_sparse = RECON_DIR / 'images', RECON_DIR / 'sparse' / '0'
-    flags = ("--deblur " if (USE_DEBLUR or SELECTIVE_DEBLUR) else "") + ("--only-blurry-below 80 " if (SELECTIVE_DEBLUR and not USE_DEBLUR) else "") + ("--sr2x" if USE_SR_2X else "")
+    blur_flag = ""
+    if SELECTIVE_DEBLUR and not USE_DEBLUR:
+        import numpy as np
+        _vals = [float(cv2.Laplacian(cv2.imread(str(_p), cv2.IMREAD_GRAYSCALE), cv2.CV_64F).var()) for _p in sorted(src_imgs.glob('*')) if _p.suffix.lower() in {'.jpg', '.jpeg', '.png'}]
+        _thr = float(np.percentile(_vals, 25)) if _vals else 40.0
+        blur_flag = f"--only-blurry-below {_thr:.1f} "
+        print(f"🔎 Otomatik seçici eşik (p25): {_thr:.1f} (net kareler bit-exact kopyalanacak!)")
+    flags = ("--deblur " if (USE_DEBLUR or SELECTIVE_DEBLUR) else "") + blur_flag + ("--sr2x" if USE_SR_2X else "")
     !python /content/hibrit/enhancers/ai_restore.py "{src_imgs}" /content/oda_restored/images {flags}
     !rm -rf /content/oda_restored/sparse && cp -r "{src_sparse}" /content/oda_restored/sparse
     TRAIN_DATA = Path('/content/oda_restored')
@@ -304,7 +311,7 @@ if scale_m > 0:
     metric_ply = OUT_3DGS / 'ODA_3DGS_METRIK.ply'
     sp_dir = RECON_DIR / 'sparse' / '0'
     sp_arg = f'--sparse-in "{sp_dir}" --sparse-out "{OUT_3DGS}/sparse_metric"' if sp_dir.is_dir() else ''
-    !python /content/hibrit/hybrid/metric_scale.py {sp_arg} --ply-in "{ply}" --ply-out "{metric_ply}" --floor-to-ceiling-m {scale_m} --report "{OUT_3DGS}/metric_scale_report.json"
+    !python /content/hibrit/hybrid/metric_scale.py {sp_arg} --ply-in "{ply}" --ply-out "{metric_ply}" --floor-to-ceiling-m {scale_m} --level-gravity --report "{OUT_3DGS}/metric_scale_report.json"
     if metric_ply.exists():
         ply = metric_ply
         print(f"✅ Gerçek metre ölçeğine kalibre edildi: {ply.name}")

@@ -101,27 +101,93 @@ def compute_scale_from_points(
     raise ValueError("--floor-to-ceiling-m, --known-span-m veya --scale-factor belirtilmeli.")
 
 
-def scale_ply(ply_in: Path, ply_out: Path, s: float) -> dict:
+def rodrigues_align(src_vec: np.ndarray, dst_vec: np.ndarray) -> np.ndarray:
+    """Compute minimal proper 3x3 rotation matrix R such that R @ src_vec == dst_vec."""
+    a = src_vec / max(float(np.linalg.norm(src_vec)), 1e-12)
+    b = dst_vec / max(float(np.linalg.norm(dst_vec)), 1e-12)
+    v = np.cross(a, b)
+    c = float(np.dot(a, b))
+    if c > 1.0 - 1e-10:
+        return np.eye(3, dtype=np.float64)
+    if c < -1.0 + 1e-10:
+        # 180-degree flip around any orthogonal axis
+        ortho = np.array([1.0, 0.0, 0.0], dtype=np.float64) if abs(a[0]) < 0.9 else np.array([0.0, 0.0, 1.0], dtype=np.float64)
+        axis = np.cross(a, ortho)
+        axis /= np.linalg.norm(axis)
+        return 2.0 * np.outer(axis, axis) - np.eye(3, dtype=np.float64)
+    vx = np.array([[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]], dtype=np.float64)
+    return np.eye(3, dtype=np.float64) + vx + (vx @ vx) / (1.0 + c)
+
+
+def rotmat_to_quat_wxyz(R: np.ndarray) -> np.ndarray:
+    """Convert 3x3 proper rotation matrix to unit quaternion [w, x, y, z]."""
+    tr = float(np.trace(R))
+    if tr > 0:
+        s = math.sqrt(tr + 1.0) * 2.0
+        q = np.array([0.25 * s, (R[2, 1] - R[1, 2]) / s, (R[0, 2] - R[2, 0]) / s, (R[1, 0] - R[0, 1]) / s], dtype=np.float64)
+    elif R[0, 0] > R[1, 1] and R[0, 0] > R[2, 2]:
+        s = math.sqrt(1.0 + R[0, 0] - R[1, 1] - R[2, 2]) * 2.0
+        q = np.array([(R[2, 1] - R[1, 2]) / s, 0.25 * s, (R[0, 1] + R[1, 0]) / s, (R[0, 2] + R[2, 0]) / s], dtype=np.float64)
+    elif R[1, 1] > R[2, 2]:
+        s = math.sqrt(1.0 + R[1, 1] - R[0, 0] - R[2, 2]) * 2.0
+        q = np.array([(R[0, 2] - R[2, 0]) / s, (R[0, 1] + R[1, 0]) / s, 0.25 * s, (R[1, 2] + R[2, 1]) / s], dtype=np.float64)
+    else:
+        s = math.sqrt(1.0 + R[2, 2] - R[0, 0] - R[1, 1]) * 2.0
+        q = np.array([(R[1, 0] - R[0, 1]) / s, (R[0, 2] + R[2, 0]) / s, (R[1, 2] + R[2, 1]) / s, 0.25 * s], dtype=np.float64)
+    return q / np.linalg.norm(q)
+
+
+def quat_left_mul_wxyz(q_rot: np.ndarray, q_batch: np.ndarray) -> np.ndarray:
+    """Left-multiply an (N, 4) array of [w,x,y,z] quaternions by a single unit [w,x,y,z] quaternion."""
+    w0, x0, y0, z0 = q_rot
+    w1, x1, y1, z1 = q_batch[:, 0], q_batch[:, 1], q_batch[:, 2], q_batch[:, 3]
+    out = np.stack([
+        w0 * w1 - x0 * x1 - y0 * y1 - z0 * z1,
+        w0 * x1 + x0 * w1 + y0 * z1 - z0 * y1,
+        w0 * y1 - x0 * z1 + y0 * w1 + z0 * x1,
+        w0 * z1 + x0 * y1 - y0 * x1 + z0 * w1,
+    ], axis=1)
+    norms = np.linalg.norm(out, axis=1, keepdims=True)
+    return (out / np.maximum(norms, 1e-12)).astype(np.float32)
+
+
+def scale_ply(ply_in: Path, ply_out: Path, s: float, R: np.ndarray | None = None, shift: np.ndarray | None = None) -> dict:
     if s <= 0 or not math.isfinite(s):
         raise ValueError(f"Gecersiz olcek katsayisi: {s}")
     prop_names, n_verts, arr = _read_ply_vertices(ply_in)
     idx_map = {nm: i for i, nm in enumerate(prop_names)}
-    for axis in ("x", "y", "z"):
-        if axis in idx_map:
-            arr[:, idx_map[axis]] *= s
+    ix = [idx_map["x"], idx_map["y"], idx_map["z"]]
+    xyz = arr[:, ix].astype(np.float64) * s
+    if R is not None:
+        xyz = xyz @ R.T
+        q_cols = [idx_map.get(k) for k in ("rot_0", "rot_1", "rot_2", "rot_3")]
+        if all(c is not None for c in q_cols):
+            q_batch = arr[:, q_cols].astype(np.float64)
+            q_rot = rotmat_to_quat_wxyz(R)
+            arr[:, q_cols] = quat_left_mul_wxyz(q_rot, q_batch)
+    if shift is not None:
+        xyz = xyz + shift.reshape(1, 3)
+    arr[:, ix] = xyz.astype(np.float32)
     log_s = math.log(s)
     for sc in ("scale_0", "scale_1", "scale_2"):
         if sc in idx_map:
             arr[:, idx_map[sc]] += log_s
     _write_ply_vertices(ply_out, prop_names, arr)
-    return {"vertices": n_verts, "ply_out": str(ply_out), "log_scale_shift": round(log_s, 6)}
+    return {
+        "vertices": n_verts,
+        "ply_out": str(ply_out),
+        "log_scale_shift": round(log_s, 6),
+        "leveled": bool(R is not None),
+    }
 
 
-def scale_colmap(sparse_in: Path, sparse_out: Path, s: float) -> tuple[np.ndarray, np.ndarray]:
+def scale_colmap(sparse_in: Path, sparse_out: Path, s: float, R: np.ndarray | None = None, shift: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
     import pycolmap as pc
 
     rec = pc.Reconstruction(str(sparse_in))
-    rec.transform(pc.Sim3d(float(s), pc.Rotation3d(), np.zeros(3, dtype=np.float64)))
+    rot = pc.Rotation3d(np.asarray(R, dtype=np.float64)) if R is not None else pc.Rotation3d()
+    tr = np.asarray(shift, dtype=np.float64) if shift is not None else np.zeros(3, dtype=np.float64)
+    rec.transform(pc.Sim3d(float(s), rot, tr))
     sparse_out.mkdir(parents=True, exist_ok=True)
     rec.write(str(sparse_out))
     pts = np.array([p.xyz for p in rec.points3D.values()], dtype=np.float64)
@@ -141,6 +207,7 @@ def main() -> None:
     ap.add_argument("--floor-to-ceiling-m", type=float, default=0.0)
     ap.add_argument("--known-span-m", type=float, default=0.0)
     ap.add_argument("--scale-factor", type=float, default=0.0)
+    ap.add_argument("--level-gravity", action="store_true", help="Odayi yatay duzleme hizala (up_vec -> [0,-1,0]) ve tabani Y=0'a oturt")
     ap.add_argument("--report", type=Path, default=None)
     args = ap.parse_args()
 
@@ -168,20 +235,37 @@ def main() -> None:
         scale_factor=args.scale_factor,
     )
 
+    R_lvl = None
+    shift = None
+    tilt_deg = 0.0
+    if args.level_gravity and len(cam_mats) > 0:
+        target_up = np.array([0.0, -1.0, 0.0], dtype=np.float64)
+        tilt_deg = math.degrees(math.acos(max(-1.0, min(1.0, float(np.dot(up, target_up))))))
+        R_lvl = rodrigues_align(up, target_up)
+        pts_lvl = (pts * s) @ R_lvl.T
+        # OpenCV Y-down: floor is at max Y (p98), center horizontally around median X/Z
+        shift = np.array([
+            -float(np.median(pts_lvl[:, 0])),
+            -float(np.percentile(pts_lvl[:, 1], 98)),
+            -float(np.median(pts_lvl[:, 2])),
+        ], dtype=np.float64)
+
     rep: dict = {
         "scale_factor": round(s, 6),
         "up_vec": [round(float(x), 4) for x in up],
+        "tilt_corrected_deg": round(tilt_deg, 2),
+        "leveled": bool(R_lvl is not None),
         "span_before": round(span_before, 4),
         "floor_to_ceiling_m": args.floor_to_ceiling_m or None,
         "known_span_m": args.known_span_m or None,
     }
     if args.sparse_in is not None:
         sout = args.sparse_out or (args.sparse_in.parent / f"{args.sparse_in.name}_metric")
-        scale_colmap(args.sparse_in, sout, s)
+        scale_colmap(args.sparse_in, sout, s, R_lvl, shift)
         rep["sparse_out"] = str(sout)
     if args.ply_in is not None:
         pout = args.ply_out or args.ply_in.with_name(f"{args.ply_in.stem}_METRIK.ply")
-        rep["ply"] = scale_ply(args.ply_in, pout, s)
+        rep["ply"] = scale_ply(args.ply_in, pout, s, R_lvl, shift)
 
     if args.report is not None:
         args.report.parent.mkdir(parents=True, exist_ok=True)

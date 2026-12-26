@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import sys
 import time
 import urllib.request
@@ -198,9 +199,9 @@ def main() -> None:
         sh_before = lap(bgr)
         before.append(sh_before)
 
-        # Selective deblur fast-path: keep crisp real frames 100% authentic when SR is off
+        # Selective deblur fast-path: bit-exact lossless copy keeps crisp real frames untouched
         if args.only_blurry_below > 0 and not args.sr2x and sh_before >= args.only_blurry_below:
-            cv2.imwrite(str(args.output_dir / p.name), bgr, [cv2.IMWRITE_JPEG_QUALITY, 95])
+            shutil.copy2(p, args.output_dir / p.name)
             after.append(sh_before)
             skipped_sharp_count += 1
             continue

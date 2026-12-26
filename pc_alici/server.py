@@ -419,7 +419,7 @@ def calibrate_session_metric(session_dir: Path, floor_to_ceiling_m: float) -> di
     py = str(ROOT / ".venv" / "Scripts" / "python.exe")
     if not Path(py).exists():
         py = sys.executable
-    cmd = [py, str(ROOT / "hybrid" / "metric_scale.py"), "--ply-in", str(ply_in), "--ply-out", str(ply_out), "--floor-to-ceiling-m", str(floor_to_ceiling_m), "--report", str(rep_path)]
+    cmd = [py, str(ROOT / "hybrid" / "metric_scale.py"), "--ply-in", str(ply_in), "--ply-out", str(ply_out), "--floor-to-ceiling-m", str(floor_to_ceiling_m), "--level-gravity", "--report", str(rep_path)]
     if sparse_in.is_dir():
         cmd.extend(["--sparse-in", str(sparse_in), "--sparse-out", str(out_dir / "sparse_metric")])
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
