@@ -7,6 +7,7 @@ __pycache__/
 # Local private data & heavy captures (NEVER commit personal videos or large zips!)
 gelen_oturumlar/
 samples/
+weights/
 FeedForward-for-LichtFeld-Studio/
 *.mp4
 *.webm
