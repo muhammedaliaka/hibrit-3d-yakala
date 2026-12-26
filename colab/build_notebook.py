@@ -87,22 +87,35 @@ RAW_DIR.mkdir(parents=True, exist_ok=True)
 
 zips = sorted(glob.glob(f"{DRIVE_IN}/*.zip"), key=os.path.getmtime, reverse=True)
 if not zips:
-    raise FileNotFoundError(
-        f"'{DRIVE_IN}' içinde .zip bulunamadı! Telefondan Paylaş → ZIP'i Drive/3d_yakala klasörüne yükleyip bu hücreyi tekrar çalıştır."
-    )
+    zips = sorted(glob.glob('/content/drive/MyDrive/*yakala*.zip') + glob.glob('/content/drive/MyDrive/*ODA*.zip'), key=os.path.getmtime, reverse=True)
 
-print("Bulunan oturumlar:")
-for i, z in enumerate(zips[:10]):
-    sz = os.path.getsize(z) / 1048576
-    print(f"  [{i}] {Path(z).name} ({sz:.2f} MB)")
+if zips:
+    print("Drive'da bulunan oturumlar:")
+    for i, z in enumerate(zips[:10]):
+        sz = os.path.getsize(z) / 1048576
+        print(f"  [{i}] {z} ({sz:.2f} MB)")
+    SECIM_INDEKSI = 0 #@param {type:"integer"}
+    ZIP_PATH = Path(zips[SECIM_INDEKSI])
+else:
+    from google.colab import files
+    print(f"ℹ️ '{DRIVE_IN}' boş — aşağıdan .zip dosyasını doğrudan bilgisayarından seç:")
+    uploaded = files.upload()
+    if not uploaded:
+        raise RuntimeError("Hiç dosya seçilmedi.")
+    up_name = next(iter(uploaded.keys()))
+    ZIP_PATH = Path(up_name)
+    # Sonraki sefer için Drive/3d_yakala klasörüne de yedekle
+    shutil.copy2(ZIP_PATH, Path(DRIVE_IN) / ZIP_PATH.name)
+    print(f"💾 Yedeklendi: {DRIVE_IN}/{ZIP_PATH.name}")
 
-SECIM_INDEKSI = 0 #@param {type:"integer"}
-ZIP_PATH = Path(zips[SECIM_INDEKSI])
 SESSION_NAME = ZIP_PATH.stem
 print(f"\\nSeçilen: {ZIP_PATH.name}")
 
 with zipfile.ZipFile(ZIP_PATH, 'r') as zf:
     zf.extractall(RAW_DIR)
+
+if (RAW_DIR / 'sparse' / '0' / 'cameras.bin').exists() and (RAW_DIR / 'images').exists():
+    print("ℹ️ Bu ZIP içinde hazır COLMAP sparse/0 var! Daha hızlı (3 dk) 3DGS için doğrudan ODA_3DGS_L4.ipynb kullanabilirsin.")
 
 manifest_path = RAW_DIR / 'session_manifest.json'
 manifest = json.loads(manifest_path.read_text(encoding='utf-8')) if manifest_path.exists() else {}
