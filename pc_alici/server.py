@@ -319,11 +319,29 @@ def list_sessions() -> list[dict[str, Any]]:
             continue
         rep_path = d / "cluster_report.json"
         zip_path = d / "session.zip"
+        recon_dir = d / "recon_3d"
+        comp_json = recon_dir / "completeness_report.json"
+        has_viewer = (recon_dir / "ODA_3D_ONIZLEME.html").is_file()
+        has_comp = (recon_dir / "EKSIKLIK_ANALIZ_RAPORU.html").is_file()
+        has_clean_ply = (recon_dir / "ODA_3DGS_TEMIZ.ply").is_file()
+        comp_score = None
+        if comp_json.is_file():
+            try:
+                comp_score = json.loads(comp_json.read_text(encoding="utf-8")).get("overall_score")
+            except Exception:
+                pass
         size_mb = round(zip_path.stat().st_size / 1048576, 2) if zip_path.exists() else 0.0
+        extra_meta = {
+            "zip_mb": size_mb,
+            "has_viewer": has_viewer,
+            "has_comp_report": has_comp,
+            "has_clean_ply": has_clean_ply,
+            "comp_score": comp_score,
+        }
         if rep_path.exists():
             try:
                 data = json.loads(rep_path.read_text(encoding="utf-8"))
-                data["zip_mb"] = size_mb
+                data.update(extra_meta)
                 items.append(data)
                 continue
             except Exception:
@@ -338,8 +356,8 @@ def list_sessions() -> list[dict[str, Any]]:
                 "blurry": 0,
                 "weak_clusters": [],
                 "cross_cluster_bridges": [],
-                "zip_mb": size_mb,
                 "ready_for_colab": False,
+                **extra_meta,
             }
         )
     return items
@@ -461,8 +479,11 @@ async function loadSessions() {{
           <span class="sub" style="margin-left:8px;">${{esc(s.zip_mb || 0)}} MB • ${{esc(s.engine || 'hazır')}}</span>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          ${{s.has_viewer ? `<a class="btn" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_3D_ONIZLEME.html" target="_blank">🧊 3D Önizle</a>` : ''}}
+          ${{s.has_comp_report ? `<a class="btn" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/EKSIKLIK_ANALIZ_RAPORU.html" target="_blank">📊 Eksiklik Raporu${{s.comp_score != null ? ' ('+s.comp_score+')' : ''}}</a>` : ''}}
+          ${{s.has_clean_ply ? `<a class="btn" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_3DGS_TEMIZ.ply">⬇ Temiz 3DGS .ply</a>` : ''}}
           <button onclick="runAnalyze('${{esc(s.session_id)}}', this)">🔍 Küme Analizi</button>
-          <a class="btn primary" href="/api/download/${{encodeURIComponent(s.session_id)}}">⬇ ZIP İndir (Colab'a At)</a>
+          <a class="btn primary" href="/api/download/${{encodeURIComponent(s.session_id)}}">⬇ ZIP İndir</a>
         </div>
       </div>
       <div class="badges">
@@ -533,6 +554,26 @@ class YakalaHandler(BaseHTTPRequestHandler):
 
         if path == "/api/sessions":
             self._send_json(200, list_sessions())
+            return
+
+        if path.startswith("/api/recon_file/"):
+            rest = path.removeprefix("/api/recon_file/").split("/", 1)
+            if len(rest) != 2:
+                self._send_json(400, {"error": "Geçersiz dosya yolu"})
+                return
+            sid = safe_filename(urllib.parse.unquote(rest[0]))
+            fname = safe_filename(urllib.parse.unquote(rest[1]))
+            allowed = {"ODA_3D_ONIZLEME.html", "EKSIKLIK_ANALIZ_RAPORU.html", "ODA_3DGS_TEMIZ.ply", "ODA_3DGS_MODELI.ply", "room_points.ply", "ODA_COLMAP_GSPLAT_HAZIR.zip", "completeness_report.json", "report.json"}
+            if fname not in allowed:
+                self._send_json(403, {"error": "Bu dosya paylaşıma kapalı"})
+                return
+            fpath = (SESSIONS_DIR / sid / "recon_3d" / fname).resolve()
+            if not fpath.is_file() or SESSIONS_DIR.resolve() not in fpath.parents:
+                self._send_json(404, {"error": "Dosya bulunamadı"})
+                return
+            ctype = "text/html; charset=utf-8" if fname.endswith(".html") else "application/json; charset=utf-8" if fname.endswith(".json") else "application/octet-stream"
+            extra = {"Content-Disposition": f'attachment; filename="{fname}"'} if fname.endswith((".ply", ".zip")) else None
+            self._send_bytes(200, fpath.read_bytes(), ctype, extra)
             return
 
         if path.startswith("/api/download/"):
