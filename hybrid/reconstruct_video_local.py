@@ -260,6 +260,7 @@ def main() -> None:
     parser.add_argument("--frames", type=int, default=96)
     parser.add_argument("--max-side", type=int, default=1600)
     parser.add_argument("--out-subdir", default="recon_3d", help="Alt cikti klasoru (or. recon_3d_v2)")
+    parser.add_argument("--fresh", action="store_true", help="Mevcut kareleri yoksay ve videodan yeniden cikar")
     args = parser.parse_args()
 
     t_all = time.perf_counter()
@@ -282,9 +283,9 @@ def main() -> None:
     sparse_raw.mkdir(parents=True, exist_ok=True)
     sparse_fused.mkdir(parents=True, exist_ok=True)
 
-    # 1) Reuse already extracted keyframes if present, else run FFmpeg
+    # 1) Reuse already extracted keyframes only if count matches and explicitly requested
     existing_frames = sorted(img_dir.glob("frame_*.jpg")) if img_dir.exists() else []
-    if len(existing_frames) >= 24:
+    if len(existing_frames) >= 24 and not args.fresh:
         print(f"[1/5] Mevcut {len(existing_frames)} keskin kare yeniden kullanılıyor (bulanık olanlar eleniyor)...")
         kept = []
         shs = []
@@ -300,6 +301,8 @@ def main() -> None:
         print(f"      Temiz kare: {len(frames)}/{len(existing_frames)} | Medyan netlik: {np.median(shs):.1f} (min {min(shs):.1f}, max {max(shs):.1f})")
     else:
         frames = extract_adaptive_keyframes(video_path, img_dir, target_frames=args.frames, max_side=args.max_side)
+    if len(frames) < 4:
+        raise RuntimeError(f"3D icin en az 4 temiz kare gerekli, bulunan: {len(frames)}")
     sample_im = cv2.imread(str(frames[0]))
     H, W = sample_im.shape[:2]
 
@@ -320,9 +323,10 @@ def main() -> None:
     pc.import_images(str(db_path), str(img_dir), camera_mode=pc.CameraMode.SINGLE, image_names=[p.name for p in frames], options=cam_opts)
 
     db = pc.Database.open(str(db_path))
-    cam = db.read_camera(1)
-    cam.params = np.array([f_init, f_init, W * 0.5, H * 0.5, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
-    db.write_camera(cam)
+    for cam in db.read_all_cameras():
+        if cam.width == W and cam.height == H:
+            cam.params = np.array([f_init, f_init, W * 0.5, H * 0.5, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
+            db.write_camera(cam)
     name_to_id = {im.name: im.image_id for im in db.read_all_images()}
 
     # 3) Full-res GPU ALIKED + LightGlue
@@ -417,13 +421,17 @@ def main() -> None:
 
     cfg = pc.BundleAdjustmentConfig()
     reg_ids = sorted(rec.reg_image_ids())
+    # Fix 2 maximally separated anchor cameras to eliminate 7-DOF gauge/scale ambiguity (fixes CHOLMOD warnings!)
+    centers_ba = np.stack([rec.image(iid).projection_center() for iid in reg_ids])
+    anchor_idx = int(np.argmax(np.linalg.norm(centers_ba - centers_ba[0], axis=1)))
     for idx, iid in enumerate(reg_ids):
         cfg.add_image(iid)
-        if idx == 0:
+        if idx in (0, anchor_idx):
             cfg.set_constant_rig_from_world_pose(rec.image(iid).frame_id)
     pc.create_default_bundle_adjuster(opts, cfg, rec).solve()
     rec.update_point_3d_errors()
     errs = np.array([p.error for p in rec.points3D.values()])
+    final_cam = rec.camera(rec.image(reg_ids[0]).camera_id)
 
     rec.write(str(sparse_fused))
     rec.write_text(str(sparse_fused))
@@ -450,8 +458,9 @@ def main() -> None:
         "reproj_median_px": round(float(np.median(errs)), 4),
         "reproj_p95_px": round(float(np.percentile(errs, 95)), 4),
         "camera_model": "OPENCV",
-        "camera_params": [round(float(x), 5) for x in rec.camera(1).params.tolist()],
+        "camera_params": [round(float(x), 5) for x in final_cam.params.tolist()],
         "total_sec": round(time.perf_counter() - t_all, 1),
+        "submap_sizes": sorted([int(m.num_reg_images()) for m in maps.values()], reverse=True),
         "outputs": {
             "sparse": str(sparse_fused),
             "ply": str(ply_path),

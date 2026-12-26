@@ -19,6 +19,8 @@
     // Motion telemetry
     rotSpeed: 0,
     maxRecSpeed: 0,
+    whipPanCount: 0,
+    lastVibeTs: 0,
     tiltDeg: 0,
     pitchDeg: 0,
     alphaDeg: 0,
@@ -341,6 +343,11 @@
         state.tiltDeg = Math.round(st.tiltDeg || 0);
         state.pitchDeg = Math.round(st.pitchDeg || 0);
         if (state.recording && state.rotSpeed > state.maxRecSpeed) state.maxRecSpeed = state.rotSpeed;
+        if (state.recording && state.rotSpeed > 70 && Date.now() - state.lastVibeTs > 1200) {
+          state.whipPanCount++;
+          state.lastVibeTs = Date.now();
+          navigator.vibrate?.(60);
+        }
 
         const mp = st.photoW && st.photoH ? `${((st.photoW * st.photoH) / 1e6).toFixed(1)}MP` : '';
         $('camModeChip').textContent = `PRO ${st.lens === 'ultra' ? '0.6x' : st.lens === 'front' ? 'Ön' : '1x'} • ${st.recording ? '30fps MP4' : mp} ${st.locked ? '🔒' : ''}`;
@@ -377,10 +384,25 @@
         const d = await r.json();
         if (!d.ok) { showToast(`⚠️ ${d.error || 'Çekim hatası'}`, 3000); return; }
         const active = getActiveCluster();
+        const others = state.clusters.filter(c => c.id !== active.id);
         const url = d.url;
+        // Run REAL VisionAnalyzer overlap, bridge & blank-wall check on captured native JPEG!
+        let vision = { sharpness: d.sharpness, meanLuma: d.meanLuma, textureScore: 70, exposureLabel: d.meanLuma < 35 ? 'dark' : d.meanLuma > 220 ? 'bright' : 'ok' };
+        let health = { level: 'good', label: `PRO ${d.width}×${d.height} • f=${d.focalMm.toFixed(2)}mm ${d.locked ? '🔒' : ''}` };
+        try {
+          const im = new Image();
+          await new Promise((res, rej) => { im.onload = res; im.onerror = rej; im.src = url; });
+          const va = window.VisionAnalyzer.analyzeFrame(im);
+          vision = { ...va, sharpness: d.sharpness || va.sharpness, meanLuma: d.meanLuma || va.meanLuma };
+          const ch = window.VisionAnalyzer.assessClusterCompatibility(vision, active.photos, others);
+          health = { ...ch, label: `${ch.label} • f=${d.focalMm.toFixed(2)}mm ${d.locked ? '🔒' : ''}` };
+        } catch (_) {}
+
         const warnings = [];
         if ((d.sharpness || 0) < 30) warnings.push('bulanık');
         if ((d.gyroDegS || 0) > 45) warnings.push('hızlı_dönüş');
+        if (health.level === 'danger') warnings.push('kopuk_küme');
+        if (vision.textureScore < 18) warnings.push('düz_duvar');
         const photo = {
           id: `p_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
           name: d.filename,
@@ -388,17 +410,19 @@
           ts: new Date().toISOString(),
           source: 'camera2',
           url,
-          vision: { sharpness: d.sharpness, meanLuma: d.meanLuma, textureScore: 70, exposureLabel: d.meanLuma < 35 ? 'dark' : d.meanLuma > 220 ? 'bright' : 'ok' },
+          vision,
           intrinsics: { width: d.width, height: d.height, focalMm: d.focalMm, fxPx: d.fxPx, fyPx: d.fyPx, sensorW: d.sensorW, sensorH: d.sensorH, lens: d.lens, locked: d.locked, focusDistance: d.focusDistance, iso: d.iso, exposureNs: d.exposureNs },
           telemetry: { rotSpeedDegS: Math.round(d.gyroDegS || 0), pitchDeg: Math.round(d.pitchDeg || 0), tiltDeg: Math.round(d.tiltDeg || 0), alphaDeg: state.alphaDeg, grip: state.gripMode },
-          health: { level: 'good', label: `PRO ${d.width}×${d.height} • f=${d.focalMm.toFixed(2)}mm ${d.locked ? '🔒' : ''}` },
+          health,
           warnings
         };
         active.photos.push(photo);
-        active.health = photo.health;
+        active.health = health;
         saveSession();
         renderUI();
-        showToast(`✅ ${d.width}×${d.height} (${(d.bytes / 1048576).toFixed(1)} MB) kaydedildi!`, 2400);
+        if (warnings.includes('kopuk_küme')) showToast('⚠️ Küme kopuk! Ortak açıdan 1 köprü çek', 3400);
+        else if (warnings.includes('bulanık')) showToast('⚠️ Bulanık kare — sabit tutup tekrar çek!', 3200);
+        else showToast(`✅ ${d.width}×${d.height} • ${health.label}`, 2400);
       } catch (err) {
         showToast(`❌ Hata: ${err.message}`, 3000);
       }
@@ -444,13 +468,15 @@
             fps: d.fps,
             bitrateMbps: d.bitrateMbps,
             maxSpeedDegS: Math.round(d.maxSpeedDegS || 0),
+            whipPanCount: state.whipPanCount,
             intrinsics: { focalMm: d.focalMm, fxPx: d.fxPx, fyPx: d.fyPx, sensorW: d.sensorW, sensorH: d.sensorH, lens: d.lens, locked: d.locked },
             clusterStatus: 'pending_pipeline_clustering',
             url: d.url
           });
           saveSession();
           renderUI();
-          showToast(`🎥 PRO MP4 kaydedildi (${d.durationSec} sn • ${(d.bytes / 1048576).toFixed(1)} MB • ${d.fps}fps)!`, 3200);
+          const tip = state.whipPanCount > 0 ? ` (${state.whipPanCount} hızlı dönüş uyarısı — daha yavaş dön)` : ' • Bitişte başlangıç köşesine dönmek 3D’yi keskinleştirir';
+          showToast(`🎥 PRO MP4 (${d.durationSec} sn • ${(d.bytes / 1048576).toFixed(1)} MB)${tip}`, 3800);
         } catch (err) {
           showToast(`❌ Video durdurma hatası: ${err.message}`, 3000);
         }
@@ -462,6 +488,7 @@
         if (!d.ok) { showToast(`⚠️ ${d.error}`, 3000); return; }
         state.recording = true;
         state.recStartTs = Date.now();
+        state.whipPanCount = 0;
         shutterBtn.classList.add('recording');
         recIndicator.classList.remove('hidden');
         recTimer.textContent = '00:00';
@@ -711,10 +738,31 @@
         fps: v.fps || undefined,
         bitrateMbps: v.bitrateMbps || undefined,
         maxSpeedDegS: v.maxSpeedDegS,
+        whipPanCount: v.whipPanCount || 0,
         intrinsics: v.intrinsics || undefined,
         clusterStatus: v.clusterStatus
       }))
     };
+  }
+
+  // Ensure mixed gallery blobs also get staged to native mediaDir before disk-streaming ZIP pack (zero silent drop!)
+  async function stageMixedBlobsForNative() {
+    for (const c of state.clusters) {
+      for (const p of c.photos) {
+        if (!p.nativeFile && p.blob) {
+          const fname = `gal_${p.id}_${p.name}`.replace(/[^A-Za-z0-9._-]/g, '_');
+          const r = await fetch(`/__cam/stage?name=${encodeURIComponent(fname)}`, { method: 'POST', body: p.blob });
+          if (r.ok) p.nativeFile = fname;
+        }
+      }
+    }
+    for (const v of state.videos) {
+      if (!v.nativeFile && v.blob) {
+        const fname = `gal_${v.id}_${v.name}`.replace(/[^A-Za-z0-9._-]/g, '_');
+        const r = await fetch(`/__cam/stage?name=${encodeURIComponent(fname)}`, { method: 'POST', body: v.blob });
+        if (r.ok) v.nativeFile = fname;
+      }
+    }
   }
 
   function hasNativeDiskItems() {
@@ -859,6 +907,7 @@
     const fname = `yakala3d_${stamp}.zip`;
     if (hasNativeDiskItems()) {
       try {
+        await stageMixedBlobsForNative();
         const resp = await fetch(`/__cam/pack_share?filename=${encodeURIComponent(fname)}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -924,6 +973,7 @@
     try {
       let resp;
       if (hasNativeDiskItems()) {
+        await stageMixedBlobsForNative();
         const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
         const fname = `yakala3d_${stamp}.zip`;
         resp = await fetch(`/__cam/pack_upload?pc=${encodeURIComponent(url)}&filename=${encodeURIComponent(fname)}`, {

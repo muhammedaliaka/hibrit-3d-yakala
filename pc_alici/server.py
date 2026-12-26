@@ -311,6 +311,28 @@ def analyze_session(session_dir: Path) -> dict[str, Any]:
     return report
 
 
+def best_recon_dir(session_dir: Path) -> Path:
+    """Pick the highest-scoring recon_3d* directory (e.g. recon_3d_v2 90.8 > recon_3d 89.6)."""
+    candidates = [p for p in session_dir.iterdir() if p.is_dir() and p.name.startswith("recon_3d")]
+    if not candidates:
+        return session_dir / "recon_3d"
+    best = candidates[0]
+    best_score = -1.0
+    for c in sorted(candidates, reverse=True):
+        cj = c / "completeness_report.json"
+        if cj.is_file():
+            try:
+                sc = float(json.loads(cj.read_text(encoding="utf-8")).get("overall_score", 0.0))
+                if sc > best_score:
+                    best_score = sc
+                    best = c
+            except Exception:
+                pass
+        elif best_score < 0:
+            best = c
+    return best
+
+
 def list_sessions() -> list[dict[str, Any]]:
     SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
     items: list[dict[str, Any]] = []
@@ -319,11 +341,12 @@ def list_sessions() -> list[dict[str, Any]]:
             continue
         rep_path = d / "cluster_report.json"
         zip_path = d / "session.zip"
-        recon_dir = d / "recon_3d"
+        recon_dir = best_recon_dir(d)
         comp_json = recon_dir / "completeness_report.json"
         has_viewer = (recon_dir / "ODA_3D_ONIZLEME.html").is_file()
         has_comp = (recon_dir / "EKSIKLIK_ANALIZ_RAPORU.html").is_file()
-        has_clean_ply = (recon_dir / "ODA_3DGS_TEMIZ.ply").is_file()
+        has_clean_ply = (recon_dir / "ODA_3DGS_TEMIZ.ply").is_file() or (d / "recon_3d" / "ODA_3DGS_TEMIZ.ply").is_file()
+        has_v2_zip = any(recon_dir.glob("ODA_COLMAP_GSPLAT*.zip"))
         comp_score = None
         if comp_json.is_file():
             try:
@@ -333,9 +356,11 @@ def list_sessions() -> list[dict[str, Any]]:
         size_mb = round(zip_path.stat().st_size / 1048576, 2) if zip_path.exists() else 0.0
         extra_meta = {
             "zip_mb": size_mb,
+            "recon_name": recon_dir.name if recon_dir.is_dir() else None,
             "has_viewer": has_viewer,
             "has_comp_report": has_comp,
             "has_clean_ply": has_clean_ply,
+            "has_colmap_zip": has_v2_zip,
             "comp_score": comp_score,
         }
         if rep_path.exists():
@@ -563,11 +588,19 @@ class YakalaHandler(BaseHTTPRequestHandler):
                 return
             sid = safe_filename(urllib.parse.unquote(rest[0]))
             fname = safe_filename(urllib.parse.unquote(rest[1]))
-            allowed = {"ODA_3D_ONIZLEME.html", "EKSIKLIK_ANALIZ_RAPORU.html", "ODA_3DGS_TEMIZ.ply", "ODA_3DGS_MODELI.ply", "room_points.ply", "ODA_COLMAP_GSPLAT_HAZIR.zip", "completeness_report.json", "report.json"}
+            allowed = {
+                "ODA_3D_ONIZLEME.html", "EKSIKLIK_ANALIZ_RAPORU.html", "ODA_3DGS_TEMIZ.ply",
+                "ODA_3DGS_MODELI.ply", "room_points.ply", "ODA_COLMAP_GSPLAT_HAZIR.zip",
+                "ODA_COLMAP_GSPLAT_V2_HAZIR.zip", "completeness_report.json", "report.json",
+            }
             if fname not in allowed:
                 self._send_json(403, {"error": "Bu dosya paylaşıma kapalı"})
                 return
-            fpath = (SESSIONS_DIR / sid / "recon_3d" / fname).resolve()
+            sdir = (SESSIONS_DIR / sid).resolve()
+            fpath = (best_recon_dir(sdir) / fname).resolve()
+            if not fpath.is_file():
+                # Fallback to recon_3d/ if file (e.g. ODA_3DGS_TEMIZ.ply) lives in v1
+                fpath = (sdir / "recon_3d" / fname).resolve()
             if not fpath.is_file() or SESSIONS_DIR.resolve() not in fpath.parents:
                 self._send_json(404, {"error": "Dosya bulunamadı"})
                 return

@@ -22,13 +22,17 @@ def prune_ply(src: Path, dst: Path, min_opacity: float = 0.05, max_scale_mult: f
         data = np.fromfile(f, dtype=np.float32, count=verts * len(props)).reshape(verts, len(props))
 
     idx = {n: i for i, n in enumerate(props)}
-    opac = 1.0 / (1.0 + np.exp(-np.clip(data[:, idx["opacity"]], -30, 30)))
-    sc = np.exp(np.clip(data[:, [idx["scale_0"], idx["scale_1"], idx["scale_2"]]], -20, 10))
+    finite_mask = np.all(np.isfinite(data), axis=1)
+    opac = 1.0 / (1.0 + np.exp(-np.clip(np.nan_to_num(data[:, idx["opacity"]], nan=-30.0), -30, 30)))
+    sc = np.exp(np.clip(np.nan_to_num(data[:, [idx["scale_0"], idx["scale_1"], idx["scale_2"]]], nan=10.0), -20, 10))
     max_sc = sc.max(axis=1)
-    med_sc = float(np.median(max_sc))
+    finite_sc = max_sc[finite_mask]
+    med_sc = float(np.median(finite_sc)) if len(finite_sc) else 1.0
 
-    keep = (opac >= min_opacity) & (max_sc <= med_sc * max_scale_mult)
+    keep = finite_mask & (opac >= min_opacity) & (max_sc <= med_sc * max_scale_mult)
     cleaned = data[keep]
+    if len(cleaned) == 0:
+        raise RuntimeError("Tum Gaussian'lar filtrelendi — min_opacity veya max_scale_mult degerini gevset.")
     new_hdr = hdr.replace(f"element vertex {verts}", f"element vertex {len(cleaned)}", 1)
 
     with open(dst, "wb") as f:

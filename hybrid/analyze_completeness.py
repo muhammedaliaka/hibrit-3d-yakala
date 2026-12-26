@@ -107,6 +107,8 @@ def analyze_session(recon_dir: Path) -> dict:
     cam_sector_counts = [int(np.sum((cam_az >= i * 30) & (cam_az < (i + 1) * 30))) for i in range(12)]
 
     # 2) Sparse 3D point cloud distribution
+    if len(rec.points3D) == 0 or len(centers) == 0:
+        raise RuntimeError(f"Bos COLMAP modeli: {len(centers)} kamera, {len(rec.points3D)} 3D nokta")
     pts = np.array([p.xyz for p in rec.points3D.values()], dtype=np.float64)
     errs = np.array([p.error for p in rec.points3D.values()], dtype=np.float64)
     dp = pts - cam_origin
@@ -144,6 +146,9 @@ def analyze_session(recon_dir: Path) -> dict:
     ply_audit = None
     if ply_p.exists():
         g_xyz, g_op_logit, g_sc_log, props = read_ply_fast(ply_p)
+        fin = np.all(np.isfinite(g_xyz), axis=1) & np.isfinite(g_op_logit) & np.all(np.isfinite(g_sc_log), axis=1)
+        nan_count = int(len(fin) - fin.sum())
+        g_xyz, g_op_logit, g_sc_log = g_xyz[fin], g_op_logit[fin], g_sc_log[fin]
         g_op = 1.0 / (1.0 + np.exp(-np.clip(g_op_logit, -30, 30)))
         g_sc = np.exp(np.clip(g_sc_log, -20, 10))
         g_max_sc = g_sc.max(axis=1)
@@ -181,6 +186,7 @@ def analyze_session(recon_dir: Path) -> dict:
             "median_scale": round(med_sc, 5),
             "bloated_clouds_gt_12x": bloated,
             "needle_spikes_aniso_gt_25": needle,
+            "nan_or_inf_dropped": nan_count,
             "est_mb_saved_if_pruned_lt_0_05": est_save_mb,
         }
 

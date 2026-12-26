@@ -450,6 +450,23 @@ public class LocalBridgeServer {
             out.flush();
             return;
         }
+        if ("POST".equals(method) && "/__cam/stage".equals(path)) {
+            String rawName = q.getOrDefault("name", "gal_item.bin").replaceAll("[^A-Za-z0-9._-]", "_");
+            File dst = new File(cam2.getMediaDir(), rawName);
+            long rem = contentLength;
+            byte[] buf = new byte[65536];
+            try (FileOutputStream fos = new FileOutputStream(dst)) {
+                while (rem > 0) {
+                    int r = in.read(buf, 0, (int) Math.min(buf.length, rem));
+                    if (r <= 0) break;
+                    fos.write(buf, 0, r);
+                    rem -= r;
+                }
+            }
+            sendResponse(out, 200, "OK", "application/json; charset=utf-8",
+                    ("{\"ok\":true,\"nativeFile\":\"" + rawName + "\",\"bytes\":" + dst.length() + "}").getBytes(StandardCharsets.UTF_8));
+            return;
+        }
         if ("POST".equals(method) && ("/__cam/pack_share".equals(path) || "/__cam/pack_upload".equals(path))) {
             handlePackExport(path.endsWith("share"), in, out, contentLength, q);
             return;
