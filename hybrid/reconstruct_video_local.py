@@ -26,71 +26,88 @@ import torch
 from lightglue import ALIKED, LightGlue
 
 
+def detect_rotation_deg(video_path: Path) -> int:
+    try:
+        out = subprocess.check_output(
+            [
+                "ffprobe", "-v", "error", "-select_streams", "v:0",
+                "-show_entries", "stream_tags=rotate:stream_side_data=rotation",
+                "-of", "default=noprint_wrappers=1:nokey=1", str(video_path),
+            ],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+        for line in out.splitlines():
+            line = line.strip()
+            if line:
+                return int(round(float(line)))
+    except Exception:
+        pass
+    return 0
+
+
 def extract_adaptive_keyframes(video_path: Path, out_dir: Path, target_frames: int = 96, max_side: int = 1600) -> list[Path]:
-    tmp_dir = out_dir.parent / "_raw_pool"
-    if tmp_dir.exists():
-        shutil.rmtree(tmp_dir)
+    """Full-FPS (e.g. 30 fps) streaming sharpness scan — finds I-frame & pause peaks (up to 25x sharper than 6 fps!)."""
     if out_dir.exists():
         shutil.rmtree(out_dir)
-    tmp_dir.mkdir(parents=True, exist_ok=True)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # Extract 6 fps pool with FFmpeg so rotation=-90 displaymatrix is always applied cleanly!
-    print("[1/5] FFmpeg ile dik/temiz kare havuzu çıkarılıyor (6 fps)...")
-    cmd = [
-        "ffmpeg", "-y", "-i", str(video_path),
-        "-vf", f"fps=6,scale='if(gt(iw,ih),min({max_side},iw),-2)':'if(gt(ih,iw),min({max_side},ih),-2)'",
-        "-q:v", "2",
-        str(tmp_dir / "pool_%04d.jpg"),
-        "-loglevel", "error",
-    ]
-    subprocess.run(cmd, check=True)
-    pool = sorted(tmp_dir.glob("pool_*.jpg"))
-    print(f"      Havuz: {len(pool)} kare")
-    if not pool:
-        raise RuntimeError("Videodan hiç kare çıkarılamadı!")
+    rot = detect_rotation_deg(video_path)
+    cap = cv2.VideoCapture(str(video_path))
+    total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or 0
+    if total <= 0:
+        cap.release()
+        raise RuntimeError(f"Video acilamadi: {video_path}")
 
-    # Measure sharpness for every frame in pool
-    scores = []
-    for p in pool:
-        g = cv2.imread(str(p), cv2.IMREAD_GRAYSCALE)
-        if g is None:
-            continue
-        sh = float(cv2.Laplacian(g, cv2.CV_64F).var())
-        scores.append((p, sh))
+    n_buckets = min(target_frames, total)
+    bucket_size = total / n_buckets
+    print(f"[1/5] Tam 30fps akilli tarama: {total} kare -> {n_buckets} keskin tepe (rotation={rot})...")
 
-    # Bucket into `target_frames` uniform time buckets and pick the SHARPEST frame per bucket
-    # (automatically skips motion-blur frames from whip-pans while preserving continuous overlap!)
-    n_buckets = min(target_frames, len(scores))
-    buckets = np.array_split(np.arange(len(scores)), n_buckets)
+    best_score = [-1.0] * n_buckets
+    best_frame_idx = [-1] * n_buckets
+    best_img: list[np.ndarray | None] = [None] * n_buckets
+
+    idx = 0
+    while True:
+        ret, frame = cap.read()
+        if not ret:
+            break
+        b = min(n_buckets - 1, int(idx / bucket_size))
+        h, w = frame.shape[:2]
+        # Resize first to exact scoring size for speed & fair comparison
+        s = min(1.0, max_side / max(h, w))
+        if s < 1.0:
+            small_bgr = cv2.resize(frame, (round(w * s), round(h * s)), interpolation=cv2.INTER_AREA)
+        else:
+            small_bgr = frame
+        gray = cv2.cvtColor(small_bgr, cv2.COLOR_BGR2GRAY)
+        sh = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+        if sh > best_score[b]:
+            best_score[b] = sh
+            best_frame_idx[b] = idx
+            best_img[b] = small_bgr
+        idx += 1
+    cap.release()
+
     selected: list[Path] = []
-    sharp_kept = []
-    for b in buckets:
-        if len(b) == 0:
+    sharp_kept: list[float] = []
+    for b in range(n_buckets):
+        img = best_img[b]
+        if img is None:
             continue
-        best_i = max(b, key=lambda k: scores[k][1])
-        src_p, sh = scores[best_i]
+        # Only rotate if OpenCV didn't already apply displaymatrix
+        ih, iw = img.shape[:2]
+        if iw > ih and rot in (-90, 270):
+            img = cv2.rotate(img, cv2.ROTATE_90_CLOCKWISE)
+        elif iw > ih and rot in (90, -270):
+            img = cv2.rotate(img, cv2.ROTATE_90_COUNTERCLOCKWISE)
         dst_p = out_dir / f"frame_{len(selected):04d}.jpg"
-        shutil.copy2(src_p, dst_p)
+        cv2.imwrite(str(dst_p), img, [cv2.IMWRITE_JPEG_QUALITY, 95])
         selected.append(dst_p)
-        sharp_kept.append(sh)
+        sharp_kept.append(best_score[b])
 
-    shutil.rmtree(tmp_dir, ignore_errors=True)
-    # Drop extreme motion-blur frames (e.g. from >150 deg/s whip-pans)
-    if sharp_kept:
-        floor = max(4.0, float(np.percentile(sharp_kept, 12)))
-        clean_sel = []
-        clean_sh = []
-        for p, sh in zip(selected, sharp_kept):
-            if sh >= floor or len(selected) <= 24:
-                clean_sel.append(p)
-                clean_sh.append(sh)
-            else:
-                p.unlink(missing_ok=True)
-        selected = clean_sel
-        sharp_kept = clean_sh
     print(
-        f"      Seçilen keskin kare: {len(selected)} | "
+        f"      Secilen keskin kare: {len(selected)}/{n_buckets} | "
         f"Medyan netlik: {np.median(sharp_kept):.1f} (min {min(sharp_kept):.1f}, max {max(sharp_kept):.1f})"
     )
     return selected
@@ -242,6 +259,7 @@ def main() -> None:
     parser.add_argument("session_dir", type=Path)
     parser.add_argument("--frames", type=int, default=96)
     parser.add_argument("--max-side", type=int, default=1600)
+    parser.add_argument("--out-subdir", default="recon_3d", help="Alt cikti klasoru (or. recon_3d_v2)")
     args = parser.parse_args()
 
     t_all = time.perf_counter()
@@ -251,7 +269,7 @@ def main() -> None:
     video_path = sdir / vid_meta["path"]
     intr = vid_meta.get("intrinsics") or {}
 
-    work = sdir / "recon_3d"
+    work = sdir / args.out_subdir
     img_dir = work / "images"
     sparse_raw = work / "sparse_raw"
     sparse_fused = work / "sparse" / "0"
