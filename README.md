@@ -55,9 +55,12 @@ Tek repoda toplanmış, **Python 3.12 / PyTorch 2.6–2.11 / torchvision 0.18–
 - `hybrid/metric_scale.py` — `COLMAP sparse/0` (`pycolmap 4.2.1 Sim3d.transform`) ve INRIA 3DGS `.ply` (`xyz * s`, `log_scale += log(s)`) dosyalarını gerçek metre ölçeğine (`--floor-to-ceiling-m` / `--known-span-m`) kalibre eder.
 - `enhancers/ai_restore.py` — Sıfır-`basicsr` **`Restormer` + `Real-ESRGAN x2`** + **seçici bulanıklık filtresi (`--only-blurry-below`)** (net kareleri dokunmadan kopyalar, ~5× daha hızlı!).
 
-## v2.0 Doğrulama Özeti (Redmi Note 13 Pro+ 5G `HM59FYLJEY59M7O7`)
-- **APK `v2.0.0` (`versionCode=9`, `69 KB`):** `has4k: true` → **`3840×2160 HEVC 40 Mbps`** (`2.5 sn` = `11.96 MB`), **akıllı net deklanşör** (`?smart=1`, `4080×3060`), **`401.6 Hz` gerçek IMU `.csv`** (`1,004` jiroskop örneği / `503` satır), **0 fatal `logcat` hatası**.
-- **Otomatik Birim Testleri:** `20` Python dosyası derlendi, `3` Colab notebook doğrulandı (`TEK_TIK_3DGS.ipynb` `7` hücre), `4` JS dosyası (`node --check`), `metric_scale.py` (`5.184 → 2.700 m` PLY + `pycolmap 4.2.1` `sparse/0`), `ai_restore.py --only-blurry-below`, `train_3dgs.py --dry-run`.
+## v2.0 Doğrulama Özeti (Redmi Note 13 Pro+ 5G `HM59FYLJEY59M7O7` + `RTX 3070 Ti`)
+- **APK `v2.0.0` (`versionCode=9`, `69 KB`):** `has4k: true` → **`3840×2160 HEVC 40 Mbps`** (`2.5 sn` = `11.40 MB`, `OpenCV` `29.9 fps` `72/72` kare çözümlendi), **akıllı net deklanşör** (`?smart=1`, `4080×3060`), **`401.6 Hz` gerçek IMU `.csv`** (`1,004` jiroskop örneği / `502` CSV satırı), **0 fatal `logcat` hatası**.
+- **IMU Destekli `reconstruct_video_local.py` & PC Paneli (`/pc`):** `videos/*_imu.csv` ile hızlı dönüş (rolling-shutter) cezalı kare seçimi, `4K HEVC` / `IMU` / `kubbe` / `döngü` rozetleri ve **`POST /api/scale/<id>`** tek tıkla metrik kalibrasyon (`ODA_3DGS_METRIK.ply` + `sparse_metric/`).
+- **Gerçek Oda Metrik Kalibrasyonu (`ODA_3DGS_TEMIZ.ply`, `488,610` Gaussian):** Otomatik dikey eksen `up_vec=[-0.0009, -0.9933, -0.116]` → `32.788 → 2.70 m` (`s=0.082347`), **`ODA_3DGS_METRIK.ply` (`115.56 MB`, HTTP `200`)** hazır.
+- **GPU Derinlik Kaybı (`RTX 3070 Ti`):** `depth_correlation_loss` aynı ters-derinlik (farklı ölçek/kayma) için **`0.000000`**, ters çevrilmiş için **`2.000000`**.
+- **Otomatik Birim Testleri:** `20` Python dosyası derlendi, `3` Colab notebook doğrulandı (`TEK_TIK_3DGS.ipynb` `7` hücre), `4` JS dosyası (`node --check`), `metric_scale.py`, `ai_restore.py --only-blurry-below`, `train_3dgs.py --dry-run`.
 
 ## Lisans Notları
 Bu repodaki `vendor/` altındaki üçüncü taraf projeler kendi orijinal lisanslarıyla (`NAFNet/LICENSE`, `Real-ESRGAN/LICENSE`, `Restormer/LICENSE.md`) yer almaktadır.

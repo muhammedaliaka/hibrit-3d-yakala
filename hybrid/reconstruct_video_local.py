@@ -46,24 +46,70 @@ def detect_rotation_deg(video_path: Path) -> int:
     return 0
 
 
-def extract_adaptive_keyframes(video_path: Path, out_dir: Path, target_frames: int = 96, max_side: int = 1600) -> list[Path]:
-    """Full-FPS (e.g. 30 fps) streaming sharpness scan — finds I-frame & pause peaks (up to 25x sharper than 6 fps!)."""
+def load_imu_csv(imu_path: Path | None) -> tuple[np.ndarray, np.ndarray, dict] | tuple[None, None, None]:
+    """Load Camera2 v2.0 synchronized 400 Hz gyro telemetry CSV (t_sec, gyro_mag_dps)."""
+    if imu_path is None or not imu_path.is_file():
+        return None, None, None
+    t_vals, g_vals = [], []
+    with open(imu_path, "r", encoding="utf-8", errors="ignore") as f:
+        header = f.readline()
+        if "t_sec" not in header:
+            return None, None, None
+        for line in f:
+            parts = line.strip().split(",")
+            if len(parts) < 5:
+                continue
+            try:
+                t_vals.append(float(parts[0]))
+                g_vals.append(float(parts[4]))
+            except ValueError:
+                continue
+    if len(t_vals) < 5:
+        return None, None, None
+    t_arr = np.asarray(t_vals, dtype=np.float64)
+    g_arr = np.asarray(g_vals, dtype=np.float64)
+    order = np.argsort(t_arr)
+    t_arr, g_arr = t_arr[order], g_arr[order]
+    stats = {
+        "file": imu_path.name,
+        "samples": int(len(t_arr)),
+        "duration_sec": round(float(t_arr[-1] - t_arr[0]), 2),
+        "median_dps": round(float(np.median(g_arr)), 1),
+        "peak_dps": round(float(np.max(g_arr)), 1),
+        "whip_pan_pct": round(float(np.mean(g_arr > 70.0) * 100.0), 1),
+    }
+    return t_arr, g_arr, stats
+
+
+def extract_adaptive_keyframes(
+    video_path: Path,
+    out_dir: Path,
+    target_frames: int = 96,
+    max_side: int = 1600,
+    imu_csv: Path | None = None,
+) -> tuple[list[Path], dict | None]:
+    """Full-FPS streaming sharpness scan with optional 400 Hz IMU rolling-shutter penalty."""
     if out_dir.exists():
         shutil.rmtree(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    imu_t, imu_g, imu_stats = load_imu_csv(imu_csv)
     rot = detect_rotation_deg(video_path)
     cap = cv2.VideoCapture(str(video_path))
     total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or 0
+    fps = float(cap.get(cv2.CAP_PROP_FPS)) or 30.0
     if total <= 0:
         cap.release()
         raise RuntimeError(f"Video acilamadi: {video_path}")
 
     n_buckets = min(target_frames, total)
     bucket_size = total / n_buckets
-    print(f"[1/5] Tam 30fps akilli tarama: {total} kare -> {n_buckets} keskin tepe (rotation={rot})...")
+    imu_msg = f" + IMU ({imu_stats['samples']} ornek, med={imu_stats['median_dps']}°/s)" if imu_stats else ""
+    print(f"[1/5] Tam {fps:.1f}fps akilli tarama: {total} kare -> {n_buckets} keskin tepe (rotation={rot}){imu_msg}...")
 
     best_score = [-1.0] * n_buckets
+    best_sharp = [0.0] * n_buckets
+    best_gyro = [0.0] * n_buckets
     best_frame_idx = [-1] * n_buckets
     best_img: list[np.ndarray | None] = [None] * n_buckets
 
@@ -82,8 +128,17 @@ def extract_adaptive_keyframes(video_path: Path, out_dir: Path, target_frames: i
             small_bgr = frame
         gray = cv2.cvtColor(small_bgr, cv2.COLOR_BGR2GRAY)
         sh = float(cv2.Laplacian(gray, cv2.CV_64F).var())
-        if sh > best_score[b]:
-            best_score[b] = sh
+        g_dps = 0.0
+        eff_score = sh
+        if imu_t is not None and imu_g is not None:
+            t_sec = idx / max(fps, 1.0)
+            g_dps = float(np.interp(t_sec, imu_t, imu_g))
+            # Penalize rapid panning (>20 deg/s) to suppress rolling-shutter skew in 3D BA!
+            eff_score = sh / (1.0 + max(0.0, g_dps - 20.0) / 25.0)
+        if eff_score > best_score[b]:
+            best_score[b] = eff_score
+            best_sharp[b] = sh
+            best_gyro[b] = g_dps
             best_frame_idx[b] = idx
             best_img[b] = small_bgr
         idx += 1
@@ -91,6 +146,7 @@ def extract_adaptive_keyframes(video_path: Path, out_dir: Path, target_frames: i
 
     selected: list[Path] = []
     sharp_kept: list[float] = []
+    gyro_kept: list[float] = []
     for b in range(n_buckets):
         img = best_img[b]
         if img is None:
@@ -104,13 +160,18 @@ def extract_adaptive_keyframes(video_path: Path, out_dir: Path, target_frames: i
         dst_p = out_dir / f"frame_{len(selected):04d}.jpg"
         cv2.imwrite(str(dst_p), img, [cv2.IMWRITE_JPEG_QUALITY, 95])
         selected.append(dst_p)
-        sharp_kept.append(best_score[b])
+        sharp_kept.append(best_sharp[b])
+        gyro_kept.append(best_gyro[b])
 
+    if imu_stats is not None and gyro_kept:
+        imu_stats["selected_median_dps"] = round(float(np.median(gyro_kept)), 1)
+        imu_stats["selected_max_dps"] = round(float(np.max(gyro_kept)), 1)
+    g_summary = f" | Secili gyro med: {np.median(gyro_kept):.1f}°/s" if imu_stats and gyro_kept else ""
     print(
         f"      Secilen keskin kare: {len(selected)}/{n_buckets} | "
-        f"Medyan netlik: {np.median(sharp_kept):.1f} (min {min(sharp_kept):.1f}, max {max(sharp_kept):.1f})"
+        f"Medyan netlik: {np.median(sharp_kept):.1f} (min {min(sharp_kept):.1f}, max {max(sharp_kept):.1f}){g_summary}"
     )
-    return selected
+    return selected, imu_stats
 
 
 def build_html_viewer(rec: pc.Reconstruction, out_html: Path, title: str) -> None:
@@ -261,6 +322,7 @@ def main() -> None:
     parser.add_argument("--max-side", type=int, default=1600)
     parser.add_argument("--out-subdir", default="recon_3d", help="Alt cikti klasoru (or. recon_3d_v2)")
     parser.add_argument("--fresh", action="store_true", help="Mevcut kareleri yoksay ve videodan yeniden cikar")
+    parser.add_argument("--floor-to-ceiling-m", type=float, default=0.0, help="Gercek oda yuksekligi (m) ile otomatik metrik olcekleme")
     args = parser.parse_args()
 
     t_all = time.perf_counter()
@@ -268,6 +330,9 @@ def main() -> None:
     manifest = json.loads((sdir / "session_manifest.json").read_text(encoding="utf-8"))
     vid_meta = manifest["videos"][0]
     video_path = sdir / vid_meta["path"]
+    imu_name = vid_meta.get("imuFile") or f"{video_path.stem}_imu.csv"
+    imu_cand = video_path.parent / imu_name
+    imu_csv = imu_cand if imu_cand.is_file() else None
     intr = vid_meta.get("intrinsics") or {}
 
     work = sdir / args.out_subdir
@@ -284,6 +349,7 @@ def main() -> None:
     sparse_fused.mkdir(parents=True, exist_ok=True)
 
     # 1) Reuse already extracted keyframes only if count matches and explicitly requested
+    imu_stats = None
     existing_frames = sorted(img_dir.glob("frame_*.jpg")) if img_dir.exists() else []
     if len(existing_frames) >= 24 and not args.fresh:
         print(f"[1/5] Mevcut {len(existing_frames)} keskin kare yeniden kullanılıyor (bulanık olanlar eleniyor)...")
@@ -300,7 +366,7 @@ def main() -> None:
         frames = kept
         print(f"      Temiz kare: {len(frames)}/{len(existing_frames)} | Medyan netlik: {np.median(shs):.1f} (min {min(shs):.1f}, max {max(shs):.1f})")
     else:
-        frames = extract_adaptive_keyframes(video_path, img_dir, target_frames=args.frames, max_side=args.max_side)
+        frames, imu_stats = extract_adaptive_keyframes(video_path, img_dir, target_frames=args.frames, max_side=args.max_side, imu_csv=imu_csv)
     if len(frames) < 4:
         raise RuntimeError(f"3D icin en az 4 temiz kare gerekli, bulunan: {len(frames)}")
     sample_im = cv2.imread(str(frames[0]))
@@ -438,6 +504,25 @@ def main() -> None:
     ply_path = work / "room_points.ply"
     rec.export_PLY(str(ply_path))
 
+    # Optional metric real-world calibration from CLI or APK v2.0 session_manifest.json
+    metric_info = None
+    ref_m = float(args.floor_to_ceiling_m or manifest.get("referenceScaleM") or 0.0)
+    if ref_m > 0:
+        try:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            from metric_scale import compute_scale_from_points, scale_colmap
+            pts_m = np.array([p.xyz for p in rec.points3D.values()], dtype=np.float64)
+            cam_m = np.array([
+                (rec.image(i).cam_from_world() if callable(rec.image(i).cam_from_world) else rec.image(i).cam_from_world).matrix()
+                for i in rec.reg_image_ids()
+            ], dtype=np.float64)
+            s_fac, up_v, h_bef = compute_scale_from_points(pts_m, cam_m, floor_to_ceiling_m=ref_m)
+            scale_colmap(sparse_fused, work / "sparse_metric", s_fac)
+            metric_info = {"reference_m": ref_m, "scale_factor": round(s_fac, 6), "span_before": round(h_bef, 4), "up_vec": [round(float(v), 4) for v in up_v]}
+            print(f"[metric] Gercek olcek kalibre edildi: {h_bef:.3f} -> {ref_m:.2f} m (s={s_fac:.4f})")
+        except Exception as exc:
+            print(f"[metric] atlandi: {exc}")
+
     # 5) Standalone WebGL 3D viewer
     viewer_path = work / "ODA_3D_ONIZLEME.html"
     build_html_viewer(rec, viewer_path, f"3D Oda Modeli — {sdir.name}")
@@ -459,6 +544,8 @@ def main() -> None:
         "reproj_p95_px": round(float(np.percentile(errs, 95)), 4),
         "camera_model": "OPENCV",
         "camera_params": [round(float(x), 5) for x in final_cam.params.tolist()],
+        "imu_stats": imu_stats,
+        "metric_scale": metric_info,
         "total_sec": round(time.perf_counter() - t_all, 1),
         "submap_sizes": sorted([int(m.num_reg_images()) for m in maps.values()], reverse=True),
         "outputs": {

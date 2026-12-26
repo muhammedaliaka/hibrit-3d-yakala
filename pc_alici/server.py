@@ -391,6 +391,43 @@ def best_recon_dir(session_dir: Path) -> Path:
     return best
 
 
+def find_session_file(session_dir: Path, fname: str) -> Path | None:
+    cand = (best_recon_dir(session_dir) / fname).resolve()
+    if cand.is_file() and SESSIONS_DIR.resolve() in cand.parents:
+        return cand
+    for sub in sorted((p for p in session_dir.iterdir() if p.is_dir() and p.name.startswith("recon_3d")), reverse=True):
+        alt = (sub / fname).resolve()
+        if alt.is_file() and SESSIONS_DIR.resolve() in alt.parents:
+            return alt
+    return None
+
+
+def calibrate_session_metric(session_dir: Path, floor_to_ceiling_m: float) -> dict[str, Any]:
+    """Scale session's best 3DGS .ply (and sparse/0 if available) into real-world meters."""
+    if floor_to_ceiling_m <= 0 or floor_to_ceiling_m > 50:
+        raise ValueError("Geçerli bir yükseklik değeri gir (ör. 2.70 metre).")
+    ply_in = find_session_file(session_dir, "ODA_3DGS_TEMIZ.ply") or find_session_file(session_dir, "ODA_3DGS_MODELI.ply")
+    if ply_in is None:
+        raise FileNotFoundError("Önce 3DGS .ply modeli (ODA_3DGS_TEMIZ.ply) gerekli.")
+    out_dir = ply_in.parent
+    ply_out = out_dir / "ODA_3DGS_METRIK.ply"
+    sparse_in = best_recon_dir(session_dir) / "sparse" / "0"
+    if not sparse_in.is_dir():
+        sparse_in = out_dir / "sparse" / "0"
+    rep_path = out_dir / "metric_scale_report.json"
+
+    py = str(ROOT / ".venv" / "Scripts" / "python.exe")
+    if not Path(py).exists():
+        py = sys.executable
+    cmd = [py, str(ROOT / "hybrid" / "metric_scale.py"), "--ply-in", str(ply_in), "--ply-out", str(ply_out), "--floor-to-ceiling-m", str(floor_to_ceiling_m), "--report", str(rep_path)]
+    if sparse_in.is_dir():
+        cmd.extend(["--sparse-in", str(sparse_in), "--sparse-out", str(out_dir / "sparse_metric")])
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr or r.stdout)[-400:])
+    return json.loads(rep_path.read_text(encoding="utf-8"))
+
+
 def list_sessions() -> list[dict[str, Any]]:
     SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
     items: list[dict[str, Any]] = []
@@ -399,12 +436,26 @@ def list_sessions() -> list[dict[str, Any]]:
             continue
         rep_path = d / "cluster_report.json"
         zip_path = d / "session.zip"
+        manifest_path = d / "session_manifest.json"
+        v2_meta: dict[str, Any] = {"dome_cells": None, "ref_scale_m": None, "video_codecs": [], "imu_samples_total": 0, "loop_closed": False}
+        if manifest_path.is_file():
+            try:
+                mf = json.loads(manifest_path.read_text(encoding="utf-8"))
+                v2_meta["dome_cells"] = mf.get("domeFilledCells")
+                v2_meta["ref_scale_m"] = mf.get("referenceScaleM")
+                vids = mf.get("videos") or []
+                v2_meta["video_codecs"] = sorted({str(v.get("codec") or "") for v in vids if v.get("codec")})
+                v2_meta["imu_samples_total"] = sum(int(v.get("imuSamples") or 0) for v in vids)
+                v2_meta["loop_closed"] = any(bool(v.get("loopClosed")) for v in vids)
+            except Exception:
+                pass
         recon_dir = best_recon_dir(d)
         comp_json = recon_dir / "completeness_report.json"
-        has_viewer = (recon_dir / "ODA_3D_ONIZLEME.html").is_file()
-        has_comp = (recon_dir / "EKSIKLIK_ANALIZ_RAPORU.html").is_file()
-        has_clean_ply = (recon_dir / "ODA_3DGS_TEMIZ.ply").is_file() or (d / "recon_3d" / "ODA_3DGS_TEMIZ.ply").is_file()
-        has_masked_zip = (recon_dir / "ODA_V2_ULTRA_MASKELI_HAZIR.zip").is_file()
+        has_viewer = find_session_file(d, "ODA_3D_ONIZLEME.html") is not None
+        has_comp = find_session_file(d, "EKSIKLIK_ANALIZ_RAPORU.html") is not None
+        has_clean_ply = find_session_file(d, "ODA_3DGS_TEMIZ.ply") is not None
+        has_metric_ply = find_session_file(d, "ODA_3DGS_METRIK.ply") is not None
+        has_masked_zip = find_session_file(d, "ODA_V2_ULTRA_MASKELI_HAZIR.zip") is not None
         has_v2_zip = any(recon_dir.glob("ODA_COLMAP_GSPLAT*.zip"))
         with RECON_LOCK:
             job = RECON_JOBS.get(d.name)
@@ -421,10 +472,12 @@ def list_sessions() -> list[dict[str, Any]]:
             "has_viewer": has_viewer,
             "has_comp_report": has_comp,
             "has_clean_ply": has_clean_ply,
+            "has_metric_ply": has_metric_ply,
             "has_masked_zip": has_masked_zip,
             "has_colmap_zip": has_v2_zip,
             "comp_score": comp_score,
             "recon_job": job,
+            **v2_meta,
         }
         if rep_path.exists():
             try:
@@ -540,6 +593,28 @@ async function runRecon(id, btn) {{
   }}
 }}
 
+async function runMetricScale(id, defaultM, btn) {{
+  const val = prompt('Tavan yüksekliği (metre) — 3DGS .ply gerçek metreye ölçeklenir:', defaultM || '2.70');
+  if (!val) return;
+  const num = parseFloat(val.replace(',', '.'));
+  if (!Number.isFinite(num) || num <= 0) {{ alert('Geçerli bir sayı gir (ör. 2.70).'); return; }}
+  btn.disabled = true; btn.textContent = 'Ölçekleniyor...';
+  try {{
+    const r = await fetch('/api/scale/' + encodeURIComponent(id), {{
+      method: 'POST',
+      headers: {{ 'Content-Type': 'application/json' }},
+      body: JSON.stringify({{ floor_to_ceiling_m: num }})
+    }});
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+    alert(`Metrik ölçek hazır! s=${{d.scale_factor}} (${{num}} m)`);
+    await loadSessions();
+  }} catch (e) {{
+    alert('Ölçekleme hatası: ' + e.message);
+    btn.disabled = false; btn.textContent = '📏 Metrik Ölçekle';
+  }}
+}}
+
 async function runAnalyze(id, btn) {{
   btn.disabled = true; btn.textContent = 'Analiz ediliyor...';
   try {{
@@ -583,6 +658,8 @@ async function loadSessions() {{
           ${{s.has_viewer ? `<a class="btn" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_3D_ONIZLEME.html" target="_blank">🧊 3D Önizle</a>` : ''}}
           ${{s.has_comp_report ? `<a class="btn" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/EKSIKLIK_ANALIZ_RAPORU.html" target="_blank">📊 Eksiklik Raporu${{s.comp_score != null ? ' ('+s.comp_score+')' : ''}}</a>` : ''}}
           ${{s.has_clean_ply ? `<a class="btn" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_3DGS_TEMIZ.ply">⬇ Temiz 3DGS .ply</a>` : ''}}
+          ${{s.has_metric_ply ? `<a class="btn primary" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_3DGS_METRIK.ply">⬇ Metrik .ply</a>` : ''}}
+          ${{s.has_clean_ply ? `<button onclick="runMetricScale('${{esc(s.session_id)}}', '${{esc(s.ref_scale_m || '')}}', this)">📏 Metrik Ölçekle</button>` : ''}}
           ${{s.has_masked_zip ? `<a class="btn primary" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_V2_ULTRA_MASKELI_HAZIR.zip">⬇ Ultra+Maskeli ZIP</a>` : ''}}
           ${{s.videos > 0 && !(s.recon_job && s.recon_job.status === 'running') ? `<button onclick="runRecon('${{esc(s.session_id)}}', this)">🧠 Yerel 3D Çıkar</button>` : ''}}
           ${{s.recon_job && s.recon_job.status === 'running' ? `<span class="b warn">⏳ 3D çalışıyor...</span>` : ''}}
@@ -595,6 +672,11 @@ async function loadSessions() {{
         <span class="b">🎥 ${{s.videos}} video</span>
         <span class="b">🗂 ${{s.clusters}} küme</span>
         <span class="b ${{s.blurry ? 'warn' : 'ok'}}">Bulanık: ${{s.blurry}}</span>
+        ${{(s.video_codecs || []).length ? `<span class="b ok">🎬 ${{esc(s.video_codecs.join('/'))}}</span>` : ''}}
+        ${{s.imu_samples_total > 0 ? `<span class="b ok">📡 ${{s.imu_samples_total}} IMU</span>` : ''}}
+        ${{s.dome_cells != null ? `<span class="b ${{s.dome_cells >= 24 ? 'ok' : 'warn'}}">🌐 ${{s.dome_cells}}/36 kubbe</span>` : ''}}
+        ${{s.loop_closed ? `<span class="b ok">🔁 Döngü Kapalı</span>` : ''}}
+        ${{s.ref_scale_m ? `<span class="b ok">📏 Ref: ${{s.ref_scale_m}} m</span>` : ''}}
         <span class="b ${{weak.length ? 'bad' : 'ok'}}">${{weak.length ? '⚠️ ' + weak.length + ' zayıf/kopuk uyarı' : '✅ Bağlantılar sağlam'}}</span>
       </div>
       ${{weak.length ? `<div class="bridge-list" style="color:#fca5a5;">Uyarı: ${{weak.map(esc).join(' | ')}}</div>` : ''}}
@@ -673,20 +755,17 @@ class YakalaHandler(BaseHTTPRequestHandler):
             sid = safe_filename(urllib.parse.unquote(rest[0]))
             fname = safe_filename(urllib.parse.unquote(rest[1]))
             allowed = {
-                "ODA_3D_ONIZLEME.html", "EKSIKLIK_ANALIZ_RAPORU.html", "ODA_3DGS_TEMIZ.ply",
+                "ODA_3D_ONIZLEME.html", "EKSIKLIK_ANALIZ_RAPORU.html", "ODA_3DGS_TEMIZ.ply", "ODA_3DGS_METRIK.ply",
                 "ODA_3DGS_MODELI.ply", "room_points.ply", "ODA_COLMAP_GSPLAT_HAZIR.zip",
                 "ODA_COLMAP_GSPLAT_V2_HAZIR.zip", "ODA_V2_ULTRA_HAZIR.zip", "ODA_V2_ULTRA_MASKELI_HAZIR.zip", "ODA_V3_FUSED_HAZIR.zip",
-                "completeness_report.json", "report.json", "occlusion_preview.jpg", "occlusion_report.json",
+                "completeness_report.json", "report.json", "metric_scale_report.json", "occlusion_preview.jpg", "occlusion_report.json",
             }
             if fname not in allowed:
                 self._send_json(403, {"error": "Bu dosya paylaşıma kapalı"})
                 return
             sdir = (SESSIONS_DIR / sid).resolve()
-            fpath = (best_recon_dir(sdir) / fname).resolve()
-            if not fpath.is_file():
-                # Fallback to recon_3d/ if file (e.g. ODA_3DGS_TEMIZ.ply) lives in v1
-                fpath = (sdir / "recon_3d" / fname).resolve()
-            if not fpath.is_file() or SESSIONS_DIR.resolve() not in fpath.parents:
+            fpath = find_session_file(sdir, fname)
+            if fpath is None:
                 self._send_json(404, {"error": "Dosya bulunamadı"})
                 return
             ctype = "text/html; charset=utf-8" if fname.endswith(".html") else "application/json; charset=utf-8" if fname.endswith(".json") else "application/octet-stream"
@@ -739,6 +818,33 @@ class YakalaHandler(BaseHTTPRequestHandler):
                 return
             job = start_recon_job(sdir)
             self._send_json(202, job)
+            return
+
+        if path.startswith("/api/scale/"):
+            sid = safe_filename(urllib.parse.unquote(path.removeprefix("/api/scale/")))
+            sdir = (SESSIONS_DIR / sid).resolve()
+            if not sdir.is_dir() or SESSIONS_DIR.resolve() not in sdir.parents:
+                self._send_json(404, {"error": "Oturum bulunamadı"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8")) if length > 0 else {}
+            except Exception:
+                body = {}
+            target_m = float(body.get("floor_to_ceiling_m") or 0.0)
+            if target_m <= 0 and (sdir / "session_manifest.json").is_file():
+                try:
+                    mf = json.loads((sdir / "session_manifest.json").read_text(encoding="utf-8"))
+                    target_m = float(mf.get("referenceScaleM") or 0.0)
+                except Exception:
+                    pass
+            if target_m <= 0:
+                target_m = 2.70
+            try:
+                rep = calibrate_session_metric(sdir, target_m)
+                self._send_json(200, {"ok": True, **rep})
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
             return
 
         if path.startswith("/api/analyze/"):
