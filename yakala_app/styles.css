@@ -274,22 +274,58 @@ html.native-cam2 .camera-fallback {
   z-index: 11;
 }
 
-/* 360 COVERAGE RING */
+/* 360 COVERAGE DOME (3 rows x 12 azimuth sectors = 36 cells) */
 .ring-360 {
   position: absolute;
-  bottom: 12px;
+  bottom: 40px;
   left: 50%;
   transform: translateX(-50%);
   display: flex;
+  flex-direction: column;
   gap: 3px;
-  padding: 5px 8px;
-  border-radius: 999px;
-  background: rgba(7, 10, 16, 0.82);
-  border: 1px solid rgba(34,211,238,0.35);
+  padding: 6px 8px;
+  border-radius: 12px;
+  background: rgba(7, 10, 16, 0.86);
+  border: 1px solid rgba(34,211,238,0.38);
+  backdrop-filter: blur(8px);
   z-index: 12;
+  width: min(268px, calc(100% - 20px));
 }
-.ring-dot { width: 14px; height: 6px; border-radius: 3px; background: rgba(255,255,255,0.18); }
-.ring-dot.filled { background: var(--green); box-shadow: 0 0 6px rgba(16,185,129,0.75); }
+.dome-grid {
+  display: grid;
+  grid-template-columns: 14px repeat(12, 1fr);
+  gap: 2.5px;
+  align-items: center;
+}
+.dome-row-lbl {
+  font-size: 9px;
+  font-weight: 800;
+  color: var(--muted);
+  text-align: center;
+}
+.ring-dot {
+  height: 7px;
+  border-radius: 2.5px;
+  background: rgba(255,255,255,0.16);
+  transition: background-color 0.15s ease;
+}
+.ring-dot.filled {
+  background: var(--green);
+  box-shadow: 0 0 5px rgba(16,185,129,0.7);
+}
+.ring-dot.cursor {
+  outline: 1.5px solid var(--cyan);
+  background: rgba(34,211,238,0.45);
+}
+.dome-hint {
+  font-size: 10px;
+  font-weight: 700;
+  color: #a5f3fc;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
 /* REC INDICATOR */
 .rec-indicator {
@@ -313,16 +349,17 @@ html.native-cam2 .camera-fallback {
 
 .shot-toast {
   position: absolute;
-  bottom: 44px;
+  bottom: 98px;
   left: 50%;
   transform: translateX(-50%);
-  background: rgba(7, 10, 16, 0.92);
+  background: rgba(7, 10, 16, 0.94);
   border: 1px solid var(--border);
   border-radius: 12px;
   padding: 8px 14px;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 700;
-  white-space: nowrap;
+  max-width: calc(100% - 24px);
+  text-align: center;
   z-index: 18;
 }
 
@@ -388,6 +425,37 @@ html.native-cam2 .camera-fallback {
   gap: 7px;
   font-size: 12px;
   color: #cbd5e1;
+  min-width: 0;
+}
+.cluster-health #clusterHealthText {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.suggest-cluster-btn {
+  border: 1px solid var(--red);
+  background: rgba(239,68,68,0.22);
+  color: #fecaca;
+  font-size: 11px;
+  font-weight: 800;
+  padding: 3px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+.unit-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 10px;
+  border-radius: 10px;
+  background: rgba(255,255,255,0.08);
+  border: 1px solid rgba(255,255,255,0.14);
+  font-size: 12px;
+  font-weight: 700;
+  color: #a5f3fc;
 }
 .health-dot { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
 .health-dot.root, .health-dot.good { background: var(--green); }

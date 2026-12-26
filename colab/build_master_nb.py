@@ -209,14 +209,17 @@ else:
         print(f"✅ Fotoğraf kümeleri hizalandı: {rec.num_reg_images()}/{N} kare | {rec.num_points3D()} nokta")"""
     ),
     code(
-        """#@title 4) (Opsiyonel) AI Netleştirme + Otomatik Parmak/Kol Maskeleme
+        """#@title 4) (Opsiyonel) AI Netleştirme, El Maskeleme & Derinlik Prior
 AUTO_MASK_HAND = True #@param {type:"boolean"}
+SELECTIVE_DEBLUR = False #@param {type:"boolean"}
 USE_DEBLUR = False #@param {type:"boolean"}
 USE_SR_2X = False #@param {type:"boolean"}
+USE_DEPTH_PRIOR = False #@param {type:"boolean"}
 
 OUT_3DGS = Path('/content/oda_3dgs_out')
 TRAIN_DATA = RECON_DIR
 MASK_ARG = ""
+DEPTH_ARG = ""
 
 # ZIP içinde zaten masks/ varsa doğrudan kullan; yoksa ve AUTO_MASK_HAND açıksa otomatik üret!
 if (RECON_DIR / 'masks').is_dir() and any((RECON_DIR / 'masks').glob('*.png')):
@@ -231,33 +234,50 @@ elif AUTO_MASK_HAND:
     MASK_ARG = '--mask-dir /content/oda_masks'
     print("✅ Otomatik el/parmak maskeleri hazır (3DGS'te hayalet bulutlar engellenecek)!")
 
-if USE_DEBLUR or USE_SR_2X:
+if USE_DEBLUR or SELECTIVE_DEBLUR or USE_SR_2X:
     !python /content/hibrit/hybrid/train_3dgs.py --data "{RECON_DIR}" --out "{OUT_3DGS}" --dry-run
     src_imgs = OUT_3DGS / 'undistorted' / 'images'
     src_sparse = OUT_3DGS / 'undistorted' / 'sparse'
     if not src_imgs.is_dir():
         src_imgs, src_sparse = RECON_DIR / 'images', RECON_DIR / 'sparse' / '0'
-    flags = ("--deblur " if USE_DEBLUR else "") + ("--sr2x" if USE_SR_2X else "")
+    flags = ("--deblur " if (USE_DEBLUR or SELECTIVE_DEBLUR) else "") + ("--only-blurry-below 80 " if (SELECTIVE_DEBLUR and not USE_DEBLUR) else "") + ("--sr2x" if USE_SR_2X else "")
     !python /content/hibrit/enhancers/ai_restore.py "{src_imgs}" /content/oda_restored/images {flags}
     !rm -rf /content/oda_restored/sparse && cp -r "{src_sparse}" /content/oda_restored/sparse
     TRAIN_DATA = Path('/content/oda_restored')
     print("✅ Netleştirilmiş kareler hazır!")
 else:
-    print("ℹ️ Kareler hazır — Hücre 5 doğrudan eğitime geçebilir.")"""
+    print("ℹ️ Kareler hazır — doğrudan eğitime geçilebilir.")
+
+if USE_DEPTH_PRIOR:
+    print("🧠 Depth Anything V2 Small (Apache-2.0) kuruluyor ve derinlik haritaları üretiliyor...")
+    !pip install -q --no-warn-conflicts transformers pillow
+    !python /content/hibrit/hybrid/train_3dgs.py --data "{TRAIN_DATA}" --out "{OUT_3DGS}" --dry-run
+    d_src = OUT_3DGS / 'undistorted' / 'images'
+    if not d_src.is_dir():
+        d_src = TRAIN_DATA / 'images'
+    !python /content/hibrit/hybrid/depth_priors.py "{d_src}" /content/oda_depths --preview /content/depth_preview.jpg
+    DEPTH_ARG = '--depth-dir /content/oda_depths --depth-weight 0.05'
+    print("✅ Derinlik priorları hazır (düz duvar ve tavanlar daha düzleşecek)!")"""
     ),
     code(
         """#@title 5) Fotogerçekçi 3D Gaussian Splatting Eğit (~3 dk, L4 GPU)
 MAX_STEPS = 7000 #@param {type:"integer"}
 MAX_SIDE = 1600 #@param {type:"integer"}
+USE_EXPOSURE_COMP = True #@param {type:"boolean"}
+USE_ABSGRAD = False #@param {type:"boolean"}
+
+EXP_ARG = "--exposure-comp" if USE_EXPOSURE_COMP else ""
+ABS_ARG = "--absgrad" if USE_ABSGRAD else ""
 !python -u /content/hibrit/hybrid/train_3dgs.py \\
     --data "{TRAIN_DATA}" \\
     --out "{OUT_3DGS}" \\
     --steps {MAX_STEPS} \\
     --max-side {MAX_SIDE} \\
-    {MASK_ARG}"""
+    {MASK_ARG} {DEPTH_ARG} {EXP_ARG} {ABS_ARG}"""
     ),
     code(
-        """#@title 6) Eksiklik Analizi, Önizleme ve Temiz .ply İndir
+        """#@title 6) Metrik Ölçek, Eksiklik Analizi, Önizleme ve Temiz .ply İndir
+FLOOR_TO_CEILING_M = 0.0 #@param {type:"number"}
 from IPython.display import Image, display
 
 clean_ply = OUT_3DGS / 'ODA_3DGS_TEMIZ.ply'
@@ -269,12 +289,31 @@ rep = OUT_3DGS / '3dgs_report.json'
 if not ply.exists():
     raise FileNotFoundError("PLY bulunamadı! Hücre 5 çıktısına bak.")
 
+# Telefondaki manifestten referenceScaleM geldiyse otomatik oku (yoksa yukarıdaki kutuyu kullan)
+scale_m = float(FLOOR_TO_CEILING_M or 0.0)
+if scale_m <= 0 and (RAW / 'session_manifest.json').exists():
+    try:
+        mf = json.loads((RAW / 'session_manifest.json').read_text(encoding='utf-8'))
+        if mf.get('referenceScaleM'):
+            scale_m = float(mf['referenceScaleM'])
+            print(f"📏 Telefondan gelen ölçek referansı bulundu: {scale_m:.2f} m")
+    except Exception:
+        pass
+
+if scale_m > 0:
+    metric_ply = OUT_3DGS / 'ODA_3DGS_METRIK.ply'
+    sp_dir = RECON_DIR / 'sparse' / '0'
+    sp_arg = f'--sparse-in "{sp_dir}" --sparse-out "{OUT_3DGS}/sparse_metric"' if sp_dir.is_dir() else ''
+    !python /content/hibrit/hybrid/metric_scale.py {sp_arg} --ply-in "{ply}" --ply-out "{metric_ply}" --floor-to-ceiling-m {scale_m} --report "{OUT_3DGS}/metric_scale_report.json"
+    if metric_ply.exists():
+        ply = metric_ply
+        print(f"✅ Gerçek metre ölçeğine kalibre edildi: {ply.name}")
+
 # Otomatik 360° kapsama & Gaussian eksiklik raporu
 try:
     import sys
     sys.path.insert(0, '/content/hibrit/hybrid')
     from analyze_completeness import analyze_session
-    # analyze_completeness sparse/0 + images + ODA_3DGS_MODELI.ply bekler
     if raw_ply.exists() and not (RECON_DIR / 'ODA_3DGS_MODELI.ply').exists():
         shutil.copy2(raw_ply, RECON_DIR / 'ODA_3DGS_MODELI.ply')
     comp = analyze_session(RECON_DIR)
@@ -292,7 +331,7 @@ if prev.exists():
     display(Image(str(prev)))
 
 if DRIVE_OUT is not None:
-    dst = DRIVE_OUT / f"{SESSION_NAME}_3DGS_TEMIZ.ply"
+    dst = DRIVE_OUT / f"{SESSION_NAME}_{ply.stem}.ply"
     shutil.copy2(ply, dst)
     print(f"💾 Google Drive yedeği: {dst}")
 

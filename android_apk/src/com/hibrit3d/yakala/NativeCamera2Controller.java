@@ -31,8 +31,10 @@ import android.util.Size;
 import android.view.Surface;
 import android.view.TextureView;
 
+import java.io.BufferedWriter;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.FileWriter;
 import java.nio.ByteBuffer;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -84,6 +86,10 @@ public class NativeCamera2Controller implements SensorEventListener {
     private int photoH = 1080;
     private int videoW = 1920;
     private int videoH = 1080;
+    private String videoQuality = "1080p"; // "1080p" | "4k"
+    private boolean useHevc = false;
+    private boolean has4k = false;
+    private int videoBitrate = 20_000_000;
     private int sensorOrientation = 90;
     private volatile float lastFocusDistance = 0f;
     private volatile long lastExposureNs = 0L;
@@ -94,8 +100,12 @@ public class NativeCamera2Controller implements SensorEventListener {
     private volatile boolean aeAwLock = false;
     private volatile boolean recording = false;
     private volatile long recStartMs = 0L;
+    private volatile long recStartNs = 0L;
     private volatile String currentVideoName = null;
     private volatile File currentVideoFile = null;
+    private volatile String currentImuName = null;
+    private BufferedWriter imuWriter = null;
+    private volatile long imuSampleCount = 0L;
     private volatile float maxRecSpeedDegS = 0f;
     private volatile int photoCount = 0;
     private volatile int videoCount = 0;
@@ -103,10 +113,15 @@ public class NativeCamera2Controller implements SensorEventListener {
     private volatile int lastSharpness = 0;
     private volatile int lastLuma = 128;
 
-    // Live IMU telemetry (400 Hz hardware gyro + accelerometer/gravity)
+    // Live IMU telemetry (400 Hz hardware gyro + accel + rotation vector azimuth!)
     private volatile float gyroDegS = 0f;
+    private volatile float lastGx = 0f, lastGy = 0f, lastGz = 0f;
+    private volatile float lastAx = 0f, lastAy = 0f, lastAz = 0f;
     private volatile float tiltDeg = 0f;
     private volatile float pitchDeg = 0f;
+    private volatile float azimuthDeg = 0f;
+    private final float[] rotMat = new float[9];
+    private final float[] orientAngles = new float[3];
     private volatile int frameTicks = 0;
     private volatile long lastFpsTs = 0L;
     private volatile int measuredFps = 0;
@@ -219,8 +234,10 @@ public class NativeCamera2Controller implements SensorEventListener {
         }
         Sensor gyro = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
         Sensor accel = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
-        if (gyro != null) sensorManager.registerListener(this, gyro, SensorManager.SENSOR_DELAY_GAME);
+        Sensor rotVec = sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);
+        if (gyro != null) sensorManager.registerListener(this, gyro, SensorManager.SENSOR_DELAY_FASTEST);
         if (accel != null) sensorManager.registerListener(this, accel, SensorManager.SENSOR_DELAY_GAME);
+        if (rotVec != null) sensorManager.registerListener(this, rotVec, SensorManager.SENSOR_DELAY_GAME);
 
         textureView.setSurfaceTextureListener(surfaceListener);
         if (textureView.isAvailable()) {
@@ -276,9 +293,26 @@ public class NativeCamera2Controller implements SensorEventListener {
     private Size chooseBestVideoSize(StreamConfigurationMap map) {
         Size[] sizes = map.getOutputSizes(MediaRecorder.class);
         if (sizes == null || sizes.length == 0) return new Size(1920, 1080);
+        has4k = false;
+        Size found4k = null;
+        Size found1080 = null;
         for (Size s : sizes) {
-            if (s.getWidth() == 1920 && s.getHeight() == 1080) return s;
+            if (s.getWidth() == 3840 && s.getHeight() == 2160) {
+                has4k = true;
+                found4k = s;
+            }
+            if (s.getWidth() == 1920 && s.getHeight() == 1080) {
+                found1080 = s;
+            }
         }
+        if ("4k".equals(videoQuality) && found4k != null) {
+            useHevc = true;
+            videoBitrate = 40_000_000;
+            return found4k;
+        }
+        useHevc = false;
+        videoBitrate = 20_000_000;
+        if (found1080 != null) return found1080;
         Size best = sizes[0];
         long bestArea = 0;
         for (Size s : sizes) {
@@ -289,6 +323,17 @@ public class NativeCamera2Controller implements SensorEventListener {
             }
         }
         return best;
+    }
+
+    public String setQuality(String mode) {
+        if (recording) return "{\"ok\":false,\"error\":\"Kayıt sırasında kalite değiştirilemez\"}";
+        if ("4k".equalsIgnoreCase(mode)) {
+            videoQuality = "4k";
+        } else {
+            videoQuality = "1080p";
+        }
+        openCameraInternal();
+        return getStatusJson();
     }
 
     private void readCharacteristics(String id) {
@@ -537,11 +582,22 @@ public class NativeCamera2Controller implements SensorEventListener {
     }
 
     public String capturePhoto() {
+        return capturePhoto(false);
+    }
+
+    public String capturePhoto(boolean smartWait) {
         if (!active || cameraDevice == null || captureSession == null || jpegReader == null) {
             return "{\"ok\":false,\"error\":\"Native Camera2 hazır değil\"}";
         }
         if (recording) {
             return "{\"ok\":false,\"error\":\"Video kaydı sırasında fotoğraf çekilemez\"}";
+        }
+        // Smart sharp shutter: if moving fast (>20 deg/s), wait up to 450 ms for shake to settle!
+        if (smartWait && gyroDegS > 20f) {
+            long deadline = System.currentTimeMillis() + 450L;
+            while (gyroDegS > 18f && System.currentTimeMillis() < deadline) {
+                try { Thread.sleep(25); } catch (InterruptedException ignored) { break; }
+            }
         }
         CountDownLatch latch = new CountDownLatch(1);
         AtomicReference<String> ref = new AtomicReference<>("{\"ok\":false,\"error\":\"Zaman aşımı\"}");
@@ -611,16 +667,27 @@ public class NativeCamera2Controller implements SensorEventListener {
                 captureSession.close();
                 captureSession = null;
             }
-            currentVideoName = "vid2_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date()) + ".mp4";
+            String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
+            currentVideoName = "vid2_" + stamp + ".mp4";
             currentVideoFile = new File(mediaDir, currentVideoName);
+            currentImuName = "vid2_" + stamp + "_imu.csv";
             maxRecSpeedDegS = 0f;
+            imuSampleCount = 0L;
+
+            try {
+                File imuFile = new File(mediaDir, currentImuName);
+                imuWriter = new BufferedWriter(new FileWriter(imuFile));
+                imuWriter.write("t_sec,az_deg,pitch_deg,tilt_deg,gyro_mag_dps,gx_rps,gy_rps,gz_rps,ax,ay,az\n");
+            } catch (Exception ignored) {
+                imuWriter = null;
+            }
 
             mediaRecorder = new MediaRecorder();
             mediaRecorder.setVideoSource(MediaRecorder.VideoSource.SURFACE);
             mediaRecorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
             mediaRecorder.setOutputFile(currentVideoFile.getAbsolutePath());
-            mediaRecorder.setVideoEncoder(MediaRecorder.VideoEncoder.H264);
-            mediaRecorder.setVideoEncodingBitRate(20_000_000); // 20 Mbps crisp hardware H.264!
+            mediaRecorder.setVideoEncoder(useHevc ? MediaRecorder.VideoEncoder.HEVC : MediaRecorder.VideoEncoder.H264);
+            mediaRecorder.setVideoEncodingBitRate(videoBitrate);
             mediaRecorder.setVideoFrameRate(30);
             mediaRecorder.setVideoSize(videoW, videoH);
             mediaRecorder.setOrientationHint(sensorOrientation);
@@ -647,6 +714,7 @@ public class NativeCamera2Controller implements SensorEventListener {
                         mediaRecorder.start();
                         recording = true;
                         recStartMs = System.currentTimeMillis();
+                        recStartNs = android.os.SystemClock.elapsedRealtimeNanos();
                     } catch (Exception e) {
                         err.set(e.getMessage());
                     }
@@ -667,8 +735,9 @@ public class NativeCamera2Controller implements SensorEventListener {
                 return "{\"ok\":false,\"error\":\"" + safeEsc(err.get()) + "\"}";
             }
             return String.format(Locale.US,
-                    "{\"ok\":true,\"filename\":\"%s\",\"width\":%d,\"height\":%d,\"fps\":30,\"bitrateMbps\":20,\"lens\":\"%s\",\"locked\":%s}",
-                    currentVideoName, videoW, videoH, currentLens, aeAwLock ? "true" : "false");
+                    "{\"ok\":true,\"filename\":\"%s\",\"imuFile\":\"%s\",\"width\":%d,\"height\":%d,\"fps\":30,\"codec\":\"%s\",\"bitrateMbps\":%d,\"lens\":\"%s\",\"locked\":%s}",
+                    currentVideoName, currentImuName != null ? currentImuName : "", videoW, videoH,
+                    useHevc ? "HEVC" : "H264", videoBitrate / 1_000_000, currentLens, aeAwLock ? "true" : "false");
         } catch (Exception e) {
             releaseRecorder();
             startPreviewSession();
@@ -703,19 +772,30 @@ public class NativeCamera2Controller implements SensorEventListener {
         startPreviewSession();
         long sizeBytes = (vf != null && vf.exists()) ? vf.length() : 0L;
         if (sizeBytes > 0) videoCount++;
-        // Square-pixel focal length accounting for 4:3 -> 16:9 sensor center crop!
+        String imuOut = currentImuName != null ? currentImuName : "";
+        long imuSamples = imuSampleCount;
+        closeImuWriter();
         double fxPx = sensorW > 0 ? (focalMm * Math.max(videoW, videoH) / Math.max(sensorW, sensorH)) : 0;
         double fyPx = fxPx;
         return String.format(Locale.US,
-                "{\"ok\":true,\"filename\":\"%s\",\"bytes\":%d,\"durationSec\":%d,\"width\":%d,\"height\":%d,"
-                        + "\"fps\":30,\"bitrateMbps\":20,\"maxSpeedDegS\":%.1f,\"lens\":\"%s\",\"locked\":%s,"
+                "{\"ok\":true,\"filename\":\"%s\",\"imuFile\":\"%s\",\"imuSamples\":%d,\"bytes\":%d,\"durationSec\":%d,\"width\":%d,\"height\":%d,"
+                        + "\"fps\":30,\"codec\":\"%s\",\"bitrateMbps\":%d,\"maxSpeedDegS\":%.1f,\"lens\":\"%s\",\"locked\":%s,"
                         + "\"focalMm\":%.3f,\"fxPx\":%.1f,\"fyPx\":%.1f,\"sensorW\":%.3f,\"sensorH\":%.3f,"
                         + "\"url\":\"/__cam/media/%s\"}",
-                fname, sizeBytes, durSec, videoW, videoH, maxSpd, currentLens, aeAwLock ? "true" : "false",
+                fname, imuOut, imuSamples, sizeBytes, durSec, videoW, videoH,
+                useHevc ? "HEVC" : "H264", videoBitrate / 1_000_000, maxSpd, currentLens, aeAwLock ? "true" : "false",
                 focalMm, fxPx, fyPx, sensorW, sensorH, fname);
     }
 
+    private synchronized void closeImuWriter() {
+        if (imuWriter != null) {
+            try { imuWriter.flush(); imuWriter.close(); } catch (Exception ignored) {}
+            imuWriter = null;
+        }
+    }
+
     private void releaseRecorder() {
+        closeImuWriter();
         try {
             if (mediaRecorder != null) {
                 mediaRecorder.reset();
@@ -726,21 +806,24 @@ public class NativeCamera2Controller implements SensorEventListener {
     }
 
     public String getStatusJson() {
-        double fxPx = sensorW > 0 ? (focalMm * photoW / sensorW) : 0;
+        double fxPx = sensorW > 0 ? (focalMm * Math.max(photoW, photoH) / Math.max(sensorW, sensorH)) : 0;
         int recSec = recording ? (int) ((System.currentTimeMillis() - recStartMs) / 1000L) : 0;
         return String.format(Locale.US,
-                "{\"active\":%s,\"native\":true,\"lens\":\"%s\",\"hasUltra\":%s,\"hasFront\":%s,"
-                        + "\"locked\":%s,\"recording\":%s,\"recSec\":%d,\"fps\":%d,"
+                "{\"active\":%s,\"native\":true,\"lens\":\"%s\",\"hasUltra\":%s,\"hasFront\":%s,\"has4k\":%s,"
+                        + "\"quality\":\"%s\",\"codec\":\"%s\",\"bitrateMbps\":%d,"
+                        + "\"locked\":%s,\"recording\":%s,\"recSec\":%d,\"fps\":%d,\"imuSamples\":%d,"
                         + "\"photoW\":%d,\"photoH\":%d,\"videoW\":%d,\"videoH\":%d,"
                         + "\"focalMm\":%.3f,\"fxPx\":%.1f,\"sensorW\":%.3f,\"sensorH\":%.3f,"
                         + "\"focusDistance\":%.3f,\"iso\":%d,\"sharpness\":%d,\"meanLuma\":%d,"
-                        + "\"gyroDegS\":%.1f,\"tiltDeg\":%.1f,\"pitchDeg\":%.1f,"
+                        + "\"gyroDegS\":%.1f,\"tiltDeg\":%.1f,\"pitchDeg\":%.1f,\"azimuthDeg\":%.1f,"
                         + "\"photoCount\":%d,\"videoCount\":%d,\"lastError\":\"%s\"}",
                 active ? "true" : "false", currentLens, ultraCamId != null ? "true" : "false",
-                frontCamId != null ? "true" : "false", aeAwLock ? "true" : "false",
-                recording ? "true" : "false", recSec, measuredFps, photoW, photoH, videoW, videoH,
+                frontCamId != null ? "true" : "false", has4k ? "true" : "false",
+                videoQuality, useHevc ? "HEVC" : "H264", videoBitrate / 1_000_000,
+                aeAwLock ? "true" : "false", recording ? "true" : "false", recSec, measuredFps, imuSampleCount,
+                photoW, photoH, videoW, videoH,
                 focalMm, fxPx, sensorW, sensorH, lastFocusDistance, lastIso, lastSharpness, lastLuma,
-                gyroDegS, tiltDeg, pitchDeg, photoCount, videoCount, safeEsc(lastError));
+                gyroDegS, tiltDeg, pitchDeg, azimuthDeg, photoCount, videoCount, safeEsc(lastError));
     }
 
     private String safeEsc(String s) {
@@ -750,18 +833,41 @@ public class NativeCamera2Controller implements SensorEventListener {
 
     @Override
     public void onSensorChanged(SensorEvent event) {
-        if (event.sensor.getType() == Sensor.TYPE_GYROSCOPE) {
-            double radS = Math.sqrt(
-                    event.values[0] * event.values[0]
-                            + event.values[1] * event.values[1]
-                            + event.values[2] * event.values[2]);
+        int t = event.sensor.getType();
+        if (t == Sensor.TYPE_GYROSCOPE) {
+            lastGx = event.values[0];
+            lastGy = event.values[1];
+            lastGz = event.values[2];
+            double radS = Math.sqrt(lastGx * lastGx + lastGy * lastGy + lastGz * lastGz);
             float degS = (float) Math.toDegrees(radS);
             gyroDegS = gyroDegS * 0.65f + degS * 0.35f;
-            if (recording && gyroDegS > maxRecSpeedDegS) maxRecSpeedDegS = gyroDegS;
-        } else if (event.sensor.getType() == Sensor.TYPE_ACCELEROMETER) {
-            float ax = event.values[0], ay = event.values[1], az = event.values[2];
-            tiltDeg = (float) Math.toDegrees(Math.atan2(ax, Math.sqrt(ay * ay + az * az)));
-            pitchDeg = (float) Math.toDegrees(Math.atan2(az, ay));
+            if (recording) {
+                if (gyroDegS > maxRecSpeedDegS) maxRecSpeedDegS = gyroDegS;
+                if (imuWriter != null && (imuSampleCount % 2 == 0)) {
+                    try {
+                        double tSec = (android.os.SystemClock.elapsedRealtimeNanos() - recStartNs) / 1e9;
+                        imuWriter.write(String.format(Locale.US,
+                                "%.4f,%.1f,%.1f,%.1f,%.1f,%.4f,%.4f,%.4f,%.3f,%.3f,%.3f\n",
+                                tSec, azimuthDeg, pitchDeg, tiltDeg, degS, lastGx, lastGy, lastGz, lastAx, lastAy, lastAz));
+                    } catch (Exception ignored) {}
+                }
+                imuSampleCount++;
+            }
+        } else if (t == Sensor.TYPE_ACCELEROMETER) {
+            lastAx = event.values[0];
+            lastAy = event.values[1];
+            lastAz = event.values[2];
+            tiltDeg = (float) Math.toDegrees(Math.atan2(lastAx, Math.sqrt(lastAy * lastAy + lastAz * lastAz)));
+            pitchDeg = (float) Math.toDegrees(Math.atan2(lastAz, lastAy));
+        } else if (t == Sensor.TYPE_ROTATION_VECTOR) {
+            SensorManager.getRotationMatrixFromVector(rotMat, event.values);
+            // Remap to camera look-out axes (back camera pointing forward when held portrait!)
+            float[] remapped = new float[9];
+            SensorManager.remapCoordinateSystem(rotMat, SensorManager.AXIS_X, SensorManager.AXIS_Z, remapped);
+            SensorManager.getOrientation(remapped, orientAngles);
+            float az = (float) Math.toDegrees(orientAngles[0]);
+            if (az < 0) az += 360f;
+            azimuthDeg = az;
         }
     }
 

@@ -26,6 +26,10 @@
     alphaDeg: 0,
     gripMode: 'dikey',
     ringFilled: new Array(12).fill(false),
+    domeFilled: [new Array(12).fill(false), new Array(12).fill(false), new Array(12).fill(false)],
+    startAzimuthDeg: null,
+    loopClosed: false,
+    referenceScaleM: localStorage.getItem('yakala_ref_scale_m') || '',
     // Session data
     clusters: [{ id: 'c1', name: 'Küme 1: Ana Açı', photos: [], health: { level: 'root', label: 'İlk fotoğraf (Kök)' } }],
     activeClusterId: 'c1',
@@ -58,12 +62,63 @@
   const pcUrlInput = $('pcUrlInput');
   const videoListMini = $('videoListMini');
 
-  // Build 360° 12-sector ring
-  for (let i = 0; i < 12; i++) {
-    const d = document.createElement('div');
-    d.className = 'ring-dot';
-    d.dataset.sec = String(i);
-    ring360El.appendChild(d);
+  // Build 360° 12×3 Coverage Dome (Tavan / Göz / Zemin)
+  const domeGrid = $('domeGrid');
+  const domeHint = $('domeHint');
+  const DOME_ROWS = ['T', 'G', 'Z'];
+  const DOME_NAMES = ['Tavan', 'Göz', 'Zemin'];
+  if (domeGrid) {
+    for (let r = 0; r < 3; r++) {
+      const lbl = document.createElement('div');
+      lbl.className = 'dome-row-lbl';
+      lbl.textContent = DOME_ROWS[r];
+      domeGrid.appendChild(lbl);
+      for (let c = 0; c < 12; c++) {
+        const d = document.createElement('div');
+        d.className = 'ring-dot';
+        d.dataset.row = String(r);
+        d.dataset.sec = String(c);
+        domeGrid.appendChild(d);
+      }
+    }
+  }
+
+  function angDiffDeg(a, b) {
+    return Math.abs(((a - b + 540) % 360) - 180);
+  }
+
+  function updateDome(azDeg, pitchDeg, rotSpeed, tiltDeg) {
+    if (!domeGrid) return;
+    const row = pitchDeg > 18 ? 0 : (pitchDeg < -18 ? 2 : 1);
+    const sec = Math.floor((((azDeg % 360) + 360) % 360) / 30);
+    domeGrid.querySelectorAll('.ring-dot.cursor').forEach(el => el.classList.remove('cursor'));
+    const cur = domeGrid.querySelector(`[data-row="${row}"][data-sec="${sec}"]`);
+    if (cur) cur.classList.add('cursor');
+    if (rotSpeed < 45 && Math.abs(tiltDeg) < 22) {
+      state.domeFilled[row][sec] = true;
+      if (row === 1) state.ringFilled[sec] = true;
+      if (cur) cur.classList.add('filled');
+    }
+    if (domeHint) {
+      let total = 0;
+      let missing = '';
+      for (let r = 0; r < 3; r++) {
+        for (let c = 0; c < 12; c++) {
+          if (state.domeFilled[r][c]) total++;
+          else if (!missing) missing = `${DOME_NAMES[r]} ${c * 30}° eksik`;
+        }
+      }
+      domeHint.textContent = total >= 36
+        ? '✅ 360° kubbe tamam! (36/36)'
+        : `${total}/36 • ${missing}`;
+    }
+  }
+
+  function resetDomeUI() {
+    state.ringFilled.fill(false);
+    state.domeFilled = [new Array(12).fill(false), new Array(12).fill(false), new Array(12).fill(false)];
+    domeGrid?.querySelectorAll('.ring-dot').forEach(d => d.classList.remove('filled', 'cursor'));
+    if (domeHint) domeHint.textContent = 'Tavan / Göz / Zemin — yavaşça dön';
   }
 
   const isNativeApk = navigator.userAgent.includes('Hibrit3DYakalaAPK') || new URLSearchParams(location.search).get('native') === '1';
@@ -71,7 +126,7 @@
   if (isNativeCam2) {
     document.documentElement.classList.add('native-cam2');
   }
-  const cam2State = { active: false, lens: 'wide', hasUltra: false, locked: false, fps: 0, photoW: 0, photoH: 0, focalMm: 0, fxPx: 0 };
+  const cam2State = { active: false, lens: 'wide', hasUltra: false, has4k: false, quality: '1080p', codec: 'H264', bitrateMbps: 20, locked: false, fps: 0, photoW: 0, photoH: 0, focalMm: 0, fxPx: 0, azimuthDeg: 0, imuSamples: 0 };
 
   const isLoopbackHost = ['localhost', '127.0.0.1'].includes(location.hostname);
   const cleanSavedUrl = (u) => (!u || u.includes('127.0.0.1') || u.includes('localhost')) ? '' : u;
@@ -232,11 +287,14 @@
       }
 
       if (state.ringEnabled && state.alphaDeg >= 0) {
-        const sec = Math.floor((state.alphaDeg % 360) / 30);
-        const dot = ring360El.querySelector(`[data-sec="${sec}"]`);
-        if (dot && state.rotSpeed < 45 && absR < 20) {
-          state.ringFilled[sec] = true;
-          dot.classList.add('filled');
+        updateDome(state.alphaDeg, state.pitchDeg - 90, state.rotSpeed, absR);
+      }
+      if (state.recording && state.startAzimuthDeg != null && !state.loopClosed) {
+        const elapsedSec = (Date.now() - state.recStartTs) / 1000;
+        if (elapsedSec >= 12 && angDiffDeg(state.alphaDeg, state.startAzimuthDeg) < 18) {
+          state.loopClosed = true;
+          navigator.vibrate?.([40, 40, 40]);
+          showToast('✅ Döngü kapandı! Kaydı güvenle bitirebilirsin', 3500);
         }
       }
     });
@@ -342,6 +400,7 @@
         state.rotSpeed = st.gyroDegS || 0;
         state.tiltDeg = Math.round(st.tiltDeg || 0);
         state.pitchDeg = Math.round(st.pitchDeg || 0);
+        state.alphaDeg = Math.round(st.azimuthDeg || 0);
         if (state.recording && state.rotSpeed > state.maxRecSpeed) state.maxRecSpeed = state.rotSpeed;
         if (state.recording && state.rotSpeed > 70 && Date.now() - state.lastVibeTs > 1200) {
           state.whipPanCount++;
@@ -349,8 +408,34 @@
           navigator.vibrate?.(60);
         }
 
+        // Update 36-cell coverage dome when enabled or during recording
+        if (state.ringEnabled || state.recording) {
+          updateDome(st.azimuthDeg || 0, st.pitchDeg || 0, state.rotSpeed, st.tiltDeg || 0);
+        }
+
+        // Live video loop-closure detector (>12s and back within 18 deg of start azimuth!)
+        let loopJustClosed = false;
+        if (state.recording && state.startAzimuthDeg != null) {
+          const recElapsed = (Date.now() - state.recStartTs) / 1000;
+          if (!state.loopClosed && recElapsed >= 12 && angDiffDeg(st.azimuthDeg || 0, state.startAzimuthDeg) < 18) {
+            state.loopClosed = true;
+            loopJustClosed = true;
+            navigator.vibrate?.([40, 40, 40]);
+            showToast('✅ Döngü kapandı! Kaydı güvenle bitirebilirsin', 3600);
+          }
+        }
+
+        const qBtn = $('qualityToggleBtn');
+        if (qBtn) {
+          qBtn.classList.toggle('hidden', !st.has4k);
+          const is4k = st.quality === '4k';
+          qBtn.textContent = is4k ? '4K' : 'HD';
+          qBtn.classList.toggle('active', is4k);
+        }
+
         const mp = st.photoW && st.photoH ? `${((st.photoW * st.photoH) / 1e6).toFixed(1)}MP` : '';
-        $('camModeChip').textContent = `PRO ${st.lens === 'ultra' ? '0.6x' : st.lens === 'front' ? 'Ön' : '1x'} • ${st.recording ? '30fps MP4' : mp} ${st.locked ? '🔒' : ''}`;
+        const qLbl = st.quality === '4k' ? '4K HEVC' : '30fps MP4';
+        $('camModeChip').textContent = `PRO ${st.lens === 'ultra' ? '0.6x' : st.lens === 'front' ? 'Ön' : '1x'} • ${st.recording ? `${qLbl} (${st.imuSamples || 0} IMU)` : mp} ${st.locked ? '🔒' : ''}`;
         $('camModeChip').className = 'hud-chip ' + (st.locked ? 'good' : 'warn');
         $('lensToggleBtn').textContent = st.lens === 'ultra' ? '0.6x' : st.lens === 'front' ? 'Ön' : '1x';
         $('lensToggleBtn').classList.toggle('active', st.lens === 'ultra');
@@ -371,8 +456,9 @@
         if (state.rotSpeed > 70) setAlert('⛔ ÇOK HIZLI ÇEVİRİYORSUN! Dur ve daha yavaş dön', 'danger');
         else if (state.rotSpeed > 35) setAlert('⚠️ Biraz yavaşla — sabit tutarsan 3D çok keskin çıkar', 'warn');
         else if (absR > 22) setAlert(`⚠️ Telefon eğik (${Math.round(absR)}°) — çizgiye göre düz tut`, 'warn');
+        else if (state.loopClosed && state.recording) setAlert('✅ Döngü kapandı! Kaydı güvenle bitirebilirsin', 'good');
         else if (st.lastError) setAlert(`⚠️ ${st.lastError}`, 'warn');
-        else setAlert('', 'good');
+        else if (!loopJustClosed) setAlert('', 'good');
       } catch (_) {}
     }, 350);
   }
@@ -380,8 +466,8 @@
   async function takePhoto() {
     if (isNativeCam2) {
       try {
-        showToast('📸 Native Camera2 çekiliyor...', 1200);
-        const r = await fetch('/__cam/photo', { method: 'POST' });
+        showToast('📸 Net an bekleniyor & çekiliyor...', 1200);
+        const r = await fetch('/__cam/photo?smart=1', { method: 'POST' });
         const d = await r.json();
         if (!d.ok) { showToast(`⚠️ ${d.error || 'Çekim hatası'}`, 3000); return; }
         const active = getActiveCluster();
@@ -461,6 +547,9 @@
             id: `v_${Date.now()}`,
             name: d.filename,
             nativeFile: d.filename,
+            imuFile: d.imuFile || undefined,
+            imuSamples: d.imuSamples || 0,
+            codec: d.codec || 'H264',
             ts: new Date().toISOString(),
             durationSec: d.durationSec,
             bytes: d.bytes,
@@ -470,14 +559,17 @@
             bitrateMbps: d.bitrateMbps,
             maxSpeedDegS: Math.round(d.maxSpeedDegS || 0),
             whipPanCount: state.whipPanCount,
+            loopClosed: state.loopClosed,
             intrinsics: { focalMm: d.focalMm, fxPx: d.fxPx, fyPx: d.fyPx, sensorW: d.sensorW, sensorH: d.sensorH, lens: d.lens, locked: d.locked },
             clusterStatus: 'pending_pipeline_clustering',
             url: d.url
           });
+          state.startAzimuthDeg = null;
+          state.loopClosed = false;
           saveSession();
           renderUI();
-          const tip = state.whipPanCount > 0 ? ` (${state.whipPanCount} hızlı dönüş uyarısı — daha yavaş dön)` : ' • Bitişte başlangıç köşesine dönmek 3D’yi keskinleştirir';
-          showToast(`🎥 PRO MP4 (${d.durationSec} sn • ${(d.bytes / 1048576).toFixed(1)} MB)${tip}`, 3800);
+          const tip = state.whipPanCount > 0 ? ` (${state.whipPanCount} hızlı dönüş uyarısı)` : (d.imuSamples ? ` • ${d.imuSamples} IMU örneği` : '');
+          showToast(`🎥 ${d.codec || 'MP4'} (${d.durationSec} sn • ${(d.bytes / 1048576).toFixed(1)} MB)${tip}`, 3800);
         } catch (err) {
           showToast(`❌ Video durdurma hatası: ${err.message}`, 3000);
         }
@@ -490,6 +582,8 @@
         state.recording = true;
         state.recStartTs = Date.now();
         state.whipPanCount = 0;
+        state.startAzimuthDeg = cam2State.azimuthDeg || state.alphaDeg || 0;
+        state.loopClosed = false;
         shutterBtn.classList.add('recording');
         recIndicator.classList.remove('hidden');
         recTimer.textContent = '00:00';
@@ -497,7 +591,7 @@
           const s = Math.floor((Date.now() - state.recStartTs) / 1000);
           recTimer.textContent = `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
         }, 500);
-        showToast(`🔴 ${d.width}×${d.height} • 30fps • 20Mbps MP4 kayıt başladı!`, 2000);
+        showToast(`🔴 ${d.width}×${d.height} • ${d.codec || 'H264'} • ${d.bitrateMbps || 20}Mbps başladı!`, 2200);
       } catch (err) {
         showToast(`❌ Kayıt başlatılamadı: ${err.message}`, 3000);
       }
@@ -622,9 +716,10 @@
     clusterHealthText.textContent = active.photos.length
       ? `${active.name}: ${active.photos.length} foto • ${active.health?.label || ''}`
       : `${active.name} boş — önceki kümeyle ortak açıdan ilk köprü fotoğrafını çek!`;
+    $('suggestClusterBtn')?.classList.toggle('hidden', active.health?.level !== 'danger');
 
     videoListMini.textContent = state.videos.length
-      ? `Kaydedilen videolar (${state.videos.length}): ${state.videos.map(v => v.name).join(', ')}`
+      ? `Kaydedilen videolar (${state.videos.length}): ${state.videos.map(v => `${v.name}${v.codec === 'HEVC' ? ' [4K]' : ''}${v.imuSamples ? ' [IMU]' : ''}`).join(', ')}`
       : 'Henüz video kaydedilmedi.';
   }
 
@@ -668,7 +763,7 @@
       state.videos.forEach((v, idx) => {
         const row = document.createElement('div');
         row.style.cssText = 'display:flex;justify-content:space-between;align-items:center;font-size:12px;color:#cbd5e1;';
-        row.innerHTML = `<span>🎥 ${v.name} ${v.durationSec ? `(${v.durationSec} sn)` : ''}</span>`;
+        row.innerHTML = `<span>🎥 ${v.name} ${v.durationSec ? `(${v.durationSec} sn)` : ''} ${v.codec === 'HEVC' ? '• 4K' : ''} ${v.imuSamples ? `• ${v.imuSamples} IMU` : ''}</span>`;
         const del = document.createElement('button');
         del.className = 'btn-secondary';
         del.style.cssText = 'padding:4px 8px;font-size:11px;';
@@ -706,11 +801,15 @@
   }
 
   function buildManifestObject() {
+    const refVal = parseFloat($('refScaleInput')?.value || state.referenceScaleM || '');
+    const domeFilledCount = state.domeFilled.reduce((sum, row) => sum + row.filter(Boolean).length, 0);
     return {
       app: 'Hibrit-3D-Yakala',
-      version: isNativeCam2 ? '2.0-camera2' : '1.0',
+      version: isNativeCam2 ? '2.0-camera2' : '2.0',
       createdAt: new Date().toISOString(),
       ring360FilledSectors: state.ringFilled.filter(Boolean).length,
+      domeFilledCells: domeFilledCount,
+      referenceScaleM: Number.isFinite(refVal) && refVal > 0 ? refVal : undefined,
       clusters: state.clusters.filter(c => c.photos.length).map(c => ({
         id: c.id,
         name: c.name,
@@ -732,6 +831,10 @@
       videos: state.videos.map(v => ({
         path: `videos/${v.name}`,
         nativeFile: v.nativeFile || undefined,
+        imuFile: v.imuFile || undefined,
+        imuSamples: v.imuSamples || undefined,
+        codec: v.codec || undefined,
+        loopClosed: Boolean(v.loopClosed),
         ts: v.ts,
         durationSec: v.durationSec,
         width: v.width || undefined,
@@ -827,6 +930,14 @@
     ring360El.classList.toggle('hidden', !state.ringEnabled);
     if (state.ringEnabled) enableSensors();
   };
+  $('qualityToggleBtn').onclick = async () => {
+    if (!isNativeCam2 || !cam2State.has4k) return;
+    const next = cam2State.quality === '4k' ? '1080p' : '4k';
+    const r = await fetch(`/__cam/quality?mode=${next}`, { method: 'POST' });
+    const st = await r.json();
+    if (st.error) showToast(`⚠️ ${st.error}`);
+    else showToast(next === '4k' ? '🎬 4K HEVC 40 Mbps aktif!' : '🎬 1080p H.264 20 Mbps aktif!', 2000);
+  };
   $('lensToggleBtn').onclick = async () => {
     if (!isNativeCam2) return;
     const next = cam2State.lens === 'wide' && cam2State.hasUltra ? 'ultra' : 'wide';
@@ -864,6 +975,16 @@
     renderUI();
     showToast(`➕ ${name} oluşturuldu — köprü kareyle başla!`, 2500);
   };
+  if ($('suggestClusterBtn')) {
+    $('suggestClusterBtn').onclick = () => $('addClusterBtn').click();
+  }
+  if ($('refScaleInput')) {
+    $('refScaleInput').value = state.referenceScaleM;
+    $('refScaleInput').onchange = e => {
+      state.referenceScaleM = e.target.value.trim();
+      localStorage.setItem('yakala_ref_scale_m', state.referenceScaleM);
+    };
+  }
 
   $('openGalleryBtn').onclick = () => { renderGalleryModal(); $('galleryModal').classList.remove('hidden'); };
   async function autoDiscoverPc(silent = false) {
@@ -1013,8 +1134,9 @@
     state.activeClusterId = 'c1';
     state.videos = [];
     state.nextClusterNum = 2;
-    state.ringFilled.fill(false);
-    ring360El.querySelectorAll('.ring-dot').forEach(d => d.classList.remove('filled'));
+    state.loopClosed = false;
+    state.startAzimuthDeg = null;
+    resetDomeUI();
     saveSession();
     renderUI();
     $('shareModal').classList.add('hidden');

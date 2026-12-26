@@ -416,9 +416,16 @@ public class LocalBridgeServer {
                     cam2.setLock(on).getBytes(StandardCharsets.UTF_8));
             return;
         }
-        if ("POST".equals(method) && "/__cam/photo".equals(path)) {
+        if ("POST".equals(method) && "/__cam/quality".equals(path)) {
+            String mode = q.getOrDefault("mode", "1080p");
             sendResponse(out, 200, "OK", "application/json; charset=utf-8",
-                    cam2.capturePhoto().getBytes(StandardCharsets.UTF_8));
+                    cam2.setQuality(mode).getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        if ("POST".equals(method) && "/__cam/photo".equals(path)) {
+            boolean smart = "1".equals(q.get("smart")) || "true".equalsIgnoreCase(q.get("smart"));
+            sendResponse(out, 200, "OK", "application/json; charset=utf-8",
+                    cam2.capturePhoto(smart).getBytes(StandardCharsets.UTF_8));
             return;
         }
         if ("POST".equals(method) && "/__cam/video/start".equals(path)) {
@@ -438,7 +445,7 @@ public class LocalBridgeServer {
                 sendResponse(out, 404, "Not Found", "text/plain", "404".getBytes(StandardCharsets.UTF_8));
                 return;
             }
-            String mime = name.endsWith(".mp4") ? "video/mp4" : "image/jpeg";
+            String mime = name.endsWith(".mp4") ? "video/mp4" : (name.endsWith(".csv") ? "text/csv; charset=utf-8" : "image/jpeg");
             String hdr = "HTTP/1.1 200 OK\r\nContent-Type: " + mime + "\r\nContent-Length: " + f.length()
                     + "\r\nCache-Control: public, max-age=3600\r\nConnection: close\r\n\r\n";
             out.write(hdr.getBytes(StandardCharsets.ISO_8859_1));
@@ -554,6 +561,13 @@ public class LocalBridgeServer {
                         if (!nf.isEmpty()) {
                             File src = new File(cam2.getMediaDir(), nf.replaceAll("[^A-Za-z0-9._-]", "_"));
                             if (src.exists()) addFileStored(zos, v.getString("path"), src);
+                        }
+                        if (v.has("imuFile")) {
+                            String imf = v.optString("imuFile", "");
+                            if (!imf.isEmpty()) {
+                                File imSrc = new File(cam2.getMediaDir(), imf.replaceAll("[^A-Za-z0-9._-]", "_"));
+                                if (imSrc.exists()) addFileStored(zos, "videos/" + imf, imSrc);
+                            }
                         }
                     }
                 }

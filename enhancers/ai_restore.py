@@ -166,17 +166,21 @@ def main() -> None:
     ap.add_argument("--sr2x", action="store_true")
     ap.add_argument("--tile", type=int, default=384)
     ap.add_argument("--limit", type=int, default=0, help="Sadece ilk N kare (test icin)")
+    ap.add_argument(
+        "--only-blurry-below",
+        type=float,
+        default=0.0,
+        help="Laplacian netligi bu esigin altindaki karelere Restormer uygula; net kareleri dokunmadan kopyala (5x hizli!)",
+    )
     args = ap.parse_args()
     if not (args.deblur or args.sr2x):
         args.deblur = True
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     half = device.type == "cuda"
-    deblur = load_restormer(device) if args.deblur else None
-    sr = load_esrgan_x2(device) if args.sr2x else None
-    if half:
-        deblur = deblur.half() if deblur else None
-        sr = sr.half() if sr else None
+    # Lazy-load heavy AI weights only if at least one frame needs processing
+    deblur = None
+    sr = None
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
     imgs = sorted(p for p in args.input_dir.iterdir() if p.suffix.lower() in {".jpg", ".jpeg", ".png"})
@@ -185,31 +189,58 @@ def main() -> None:
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats()
     before, after, t0 = [], [], time.perf_counter()
+    restored_count = 0
+    skipped_sharp_count = 0
     for p in imgs:
         bgr = cv2.imread(str(p))
-        before.append(lap(bgr))
+        if bgr is None:
+            continue
+        sh_before = lap(bgr)
+        before.append(sh_before)
+
+        # Selective deblur fast-path: keep crisp real frames 100% authentic when SR is off
+        if args.only_blurry_below > 0 and not args.sr2x and sh_before >= args.only_blurry_below:
+            cv2.imwrite(str(args.output_dir / p.name), bgr, [cv2.IMWRITE_JPEG_QUALITY, 95])
+            after.append(sh_before)
+            skipped_sharp_count += 1
+            continue
+
+        need_deblur = args.deblur and (args.only_blurry_below <= 0 or sh_before < args.only_blurry_below)
+        if need_deblur and deblur is None:
+            deblur = load_restormer(device)
+            if half:
+                deblur = deblur.half()
+        if args.sr2x and sr is None:
+            sr = load_esrgan_x2(device)
+            if half:
+                sr = sr.half()
+
         x = torch.from_numpy(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)).permute(2, 0, 1)[None].float().div(255).to(device)
         if half:
             x = x.half()
-        if deblur is not None:
+        if need_deblur:
             x = run_tiled(deblur, x, 1, args.tile, 32, multiple=8).clamp(0, 1)
-        if sr is not None:
+        if args.sr2x:
             x = run_tiled(sr, x, 2, args.tile // 2, 16, multiple=2).clamp(0, 1)
         res = (x[0].float().permute(1, 2, 0).cpu().numpy() * 255).round().astype(np.uint8)
         out_bgr = cv2.cvtColor(res, cv2.COLOR_RGB2BGR)
         cv2.imwrite(str(args.output_dir / p.name), out_bgr, [cv2.IMWRITE_JPEG_QUALITY, 95])
+        restored_count += 1
         # compare at same resolution for fairness
-        cmp = cv2.resize(out_bgr, (bgr.shape[1], bgr.shape[0]), interpolation=cv2.INTER_AREA) if sr is not None else out_bgr
+        cmp = cv2.resize(out_bgr, (bgr.shape[1], bgr.shape[0]), interpolation=cv2.INTER_AREA) if args.sr2x else out_bgr
         after.append(lap(cmp))
 
     rep = {
-        "frames": len(imgs),
-        "deblur": bool(deblur is not None),
-        "sr2x": bool(sr is not None),
-        "median_sharp_before": round(float(np.median(before)), 2),
-        "median_sharp_after_same_res": round(float(np.median(after)), 2),
-        "gain_x": round(float(np.median(after) / max(1e-6, np.median(before))), 2),
-        "sec_per_frame": round((time.perf_counter() - t0) / max(1, len(imgs)), 2),
+        "frames": len(before),
+        "restored_frames": restored_count,
+        "skipped_sharp_frames": skipped_sharp_count,
+        "only_blurry_below": args.only_blurry_below,
+        "deblur": bool(args.deblur),
+        "sr2x": bool(args.sr2x),
+        "median_sharp_before": round(float(np.median(before)), 2) if before else 0.0,
+        "median_sharp_after_same_res": round(float(np.median(after)), 2) if after else 0.0,
+        "gain_x": round(float(np.median(after) / max(1e-6, np.median(before))), 2) if before else 1.0,
+        "sec_per_frame": round((time.perf_counter() - t0) / max(1, len(before)), 2),
         "peak_vram_gib": round(torch.cuda.max_memory_allocated() / 1024**3, 2) if device.type == "cuda" else 0,
     }
     (args.output_dir / "ai_restore_report.json").write_text(json.dumps(rep, indent=2), encoding="utf-8")

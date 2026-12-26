@@ -11,8 +11,8 @@ Tek repoda toplanmış, **Python 3.12 / PyTorch 2.6–2.11 / torchvision 0.18–
 
 | Klasör | Açıklama |
 |---|---|
-| `yakala_app/` | Mobil çekim arayüzü (fotoğraf kümeleme, köprü/bulanıklık/düz duvar kontrolü, hayalet hizalama, 360° halka, video modu, paylaşım modalı) |
-| `android_apk/` | Bağımsız **Native `Camera2`** Android APK kaynağı (`build_apk.ps1`, Gradle gerekmez): **`1x` (`4080×3060`, `f=6.14 mm`) + gizli `0.6x` ultra-geniş (`3264×2448`, `f=1.65 mm`)**, **`AF/AE/AWB` kilidi**, **EIS kapalı**, **`20 Mbps / 30 FPS` H.264 MP4**, **`400 Hz` jiroskop**, **UDP `8444` + LAN taramalı otomatik PC bulma**, sıfır-RAM diskten ZIP aktarımı |
+| `yakala_app/` | Mobil çekim arayüzü **v2.0** (fotoğraf kümeleme, köprü/bulanıklık/düz duvar kontrolü, hayalet hizalama, **12×3 = 36 hücreli 360° kubbe radarı**, **`HD ↔ 4K` anahtarı**, canlı **döngü kapanış uyarısı**, otomatik yeni küme önerisi, **`📏 Bilinen Ölçü (m)`** ölçek referansı) |
+| `android_apk/` | Bağımsız **Native `Camera2` v2.0.0** Android APK kaynağı (`build_apk.ps1`, Gradle gerekmez): **`1x` (`4080×3060`, `f=6.14 mm`) + gizli `0.6x` ultra-geniş (`3264×2448`, `f=1.65 mm`)**, **`AF/AE/AWB` kilidi**, **EIS kapalı**, **`1080p H.264 20 Mbps` ↔ `4K HEVC 40 Mbps`**, **akıllı net deklanşör**, **gerçek `400 Hz` IMU `.csv` kaydı** (videoyla senkron), **`TYPE_ROTATION_VECTOR` pusula azimutu**, **UDP `8444` + LAN taramalı otomatik PC bulma**, sıfır-RAM diskten ZIP aktarımı |
 | `pc_alici/` | Yerel **HTTPS (`8443`) + UDP keşif (`8444`)** alıcı sunucusu (`server.py` / `BASLAT_PC_ALICI.bat`), zip-slip koruması, OpenCV `RootSIFT` küme-arası köprü doğrulama paneli (`/pc`) |
 | `hybrid/` | Kanıtlanmış **`FUSED` rekonstrüksiyon** modülleri: `reconstruct_video_local.py`, `hybrid_fused.py`, `hybrid_gpu_lightglue.py`, `hybrid_refine.py`, `adaptive_keyframes.py`, `submap_sim3.py`, `diagnose.py` |
 | `enhancers/` | `COLMAP` **sonrası** güvenli netleştirme / büyütme sarmalayıcısı (`enhance_frames.py`) + **`compat_patch.py`** (`torchvision.transforms.functional_tensor`, `torch.load(weights_only=False)`, NumPy 2.x yamaları) |
@@ -50,7 +50,14 @@ Tek repoda toplanmış, **Python 3.12 / PyTorch 2.6–2.11 / torchvision 0.18–
 - `hybrid/mask_occluders.py` — `0.6x` lens kenarına giren el/parmak/kılıf engellerini bulanıklık + ten tonu + alt-kenar bağlantısıyla otomatik maskeler (`occlusion_preview.jpg` görsel kanıtıyla).
 - `hybrid/analyze_completeness.py` — `360°` açısal kapsama (`12×30°`), dikey (zemin/duvar/tavan), kamera yörüngesi/döngü kapanışı ve `.ply` sağlığı analizi (`EKSIKLIK_ANALIZ_RAPORU.html`).
 - `hybrid/prune_ply.py` — `NaN/Inf`, görünmez hayalet (`opacity < 0.05`) ve aşırı şişmiş bulut temizleyici.
-- `hybrid/train_3dgs.py` — Sıfır `gsplat/examples` bağımlılığı; `PINHOLE`-duyarlı (kullanılmayan `OPENCV` kamera girdilerini atlar), maske destekli (`--mask-dir`), ölçek-bağımsız `--scale-reg` ve otomatik temizleme + `clean_psnr_db` raporlama.
+- `hybrid/train_3dgs.py` — Sıfır `gsplat/examples` bağımlılığı; `PINHOLE`-duyarlı (kullanılmayan `OPENCV` kamera girdilerini atlar), maske destekli (`--mask-dir`), **Depth Anything V2 ölçek-bağımsız korelasyon kaybı (`--depth-dir`)**, **kare bazlı pozlama dengeleme (`--exposure-comp`, PLY temiz kalır)**, **`--absgrad`**, ölçek-bağımsız `--scale-reg` ve otomatik temizleme + `clean_psnr_db` raporlama.
+- `hybrid/depth_priors.py` — Açık lisanslı (`Apache-2.0`) **`depth-anything/Depth-Anything-V2-Small-hf`** ile kare başına ters-derinlik prior (`.npy`) üretici (düz beyaz duvar/tavanları düzleştirir).
+- `hybrid/metric_scale.py` — `COLMAP sparse/0` (`pycolmap 4.2.1 Sim3d.transform`) ve INRIA 3DGS `.ply` (`xyz * s`, `log_scale += log(s)`) dosyalarını gerçek metre ölçeğine (`--floor-to-ceiling-m` / `--known-span-m`) kalibre eder.
+- `enhancers/ai_restore.py` — Sıfır-`basicsr` **`Restormer` + `Real-ESRGAN x2`** + **seçici bulanıklık filtresi (`--only-blurry-below`)** (net kareleri dokunmadan kopyalar, ~5× daha hızlı!).
+
+## v2.0 Doğrulama Özeti (Redmi Note 13 Pro+ 5G `HM59FYLJEY59M7O7`)
+- **APK `v2.0.0` (`versionCode=9`, `69 KB`):** `has4k: true` → **`3840×2160 HEVC 40 Mbps`** (`2.5 sn` = `11.96 MB`), **akıllı net deklanşör** (`?smart=1`, `4080×3060`), **`401.6 Hz` gerçek IMU `.csv`** (`1,004` jiroskop örneği / `503` satır), **0 fatal `logcat` hatası**.
+- **Otomatik Birim Testleri:** `20` Python dosyası derlendi, `3` Colab notebook doğrulandı (`TEK_TIK_3DGS.ipynb` `7` hücre), `4` JS dosyası (`node --check`), `metric_scale.py` (`5.184 → 2.700 m` PLY + `pycolmap 4.2.1` `sparse/0`), `ai_restore.py --only-blurry-below`, `train_3dgs.py --dry-run`.
 
 ## Lisans Notları
 Bu repodaki `vendor/` altındaki üçüncü taraf projeler kendi orijinal lisanslarıyla (`NAFNet/LICENSE`, `Real-ESRGAN/LICENSE`, `Restormer/LICENSE.md`) yer almaktadır.

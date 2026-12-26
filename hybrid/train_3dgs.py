@@ -69,7 +69,7 @@ def undistort_to_pinhole(data: Path, work: Path) -> Path:
     return out
 
 
-def load_scene(root: Path, max_side: int, mask_dir: Path | None = None):
+def load_scene(root: Path, max_side: int, mask_dir: Path | None = None, depth_dir: Path | None = None):
     import pycolmap as pc
 
     sparse = find_sparse_dir(root)
@@ -77,7 +77,7 @@ def load_scene(root: Path, max_side: int, mask_dir: Path | None = None):
     img_dir = root / "images"
     auto_mask_dir = mask_dir if mask_dir is not None else (root / "masks" if (root / "masks").is_dir() else None)
 
-    images, masks, viewmats, Ks, names = [], [], [], [], []
+    images, masks, depths, viewmats, Ks, names = [], [], [], [], [], []
     for iid in sorted(rec.reg_image_ids()):
         im = rec.image(iid)
         cam = rec.camera(im.camera_id)
@@ -105,11 +105,20 @@ def load_scene(root: Path, max_side: int, mask_dir: Path | None = None):
                 if m_raw is not None:
                     m_arr = cv2.resize(m_raw, (bgr.shape[1], bgr.shape[0]), interpolation=cv2.INTER_NEAREST)
                     m_arr = (m_arr > 127).astype(np.uint8)
+        # Optional Depth Anything V2 inverse-depth prior (.npy float32 in [0, 1])
+        d_arr = None
+        if depth_dir is not None:
+            dp = depth_dir / f"{Path(im.name).stem}.npy"
+            if dp.is_file():
+                d_raw = np.load(dp).astype(np.float32)
+                if d_raw.ndim == 2:
+                    d_arr = cv2.resize(d_raw, (bgr.shape[1], bgr.shape[0]), interpolation=cv2.INTER_LINEAR)
         cfw = im.cam_from_world() if callable(im.cam_from_world) else im.cam_from_world
         M = np.eye(4)
         M[:3, :4] = cfw.matrix()
         images.append(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
         masks.append(m_arr)
+        depths.append(d_arr)
         viewmats.append(M)
         Ks.append(K)
         names.append(im.name)
@@ -124,7 +133,7 @@ def load_scene(root: Path, max_side: int, mask_dir: Path | None = None):
 
     centers = np.array([-(M[:3, :3].T @ M[:3, 3]) for M in viewmats])
     scene_scale = float(np.linalg.norm(centers - centers.mean(0), axis=1).max() * 1.1) or 1.0
-    return images, masks, np.stack(viewmats), np.stack(Ks), names, pts, cols, scene_scale
+    return images, masks, depths, np.stack(viewmats), np.stack(Ks), names, pts, cols, scene_scale
 
 
 # ---------------------------------------------------------------------------
@@ -184,7 +193,24 @@ def export_ply(params, path: Path) -> int:
 # ---------------------------------------------------------------------------
 # Train
 # ---------------------------------------------------------------------------
+def depth_correlation_loss(pred_depth, gt_inv_depth, valid_mask):
+    """Scale- and shift-invariant Pearson correlation loss between predicted 1/depth and prior."""
+    import torch
+
+    pd = pred_depth[valid_mask]
+    gd = gt_inv_depth[valid_mask]
+    if pd.numel() < 128:
+        return pred_depth.sum() * 0.0
+    pi = 1.0 / pd.clamp_min(1e-3)
+    pi = pi - pi.mean()
+    gd = gd - gd.mean()
+    denom = (pi.norm() * gd.norm()).clamp_min(1e-6)
+    corr = (pi * gd).sum() / denom
+    return (1.0 - corr).clamp(0.0, 2.0)
+
+
 def train(args) -> None:
+    import inspect
     import torch
     from gsplat import rasterization
     from gsplat.strategy import DefaultStrategy
@@ -196,14 +222,21 @@ def train(args) -> None:
 
     root = undistort_to_pinhole(data, out)
     mask_dir = Path(args.mask_dir).resolve() if args.mask_dir else (data / "masks" if (data / "masks").is_dir() else None)
-    images, masks, viewmats, Ks, names, pts, cols, scene_scale = load_scene(root, args.max_side, mask_dir)
+    depth_dir = Path(args.depth_dir).resolve() if args.depth_dir else None
+    images, masks, depths, viewmats, Ks, names, pts, cols, scene_scale = load_scene(root, args.max_side, mask_dir, depth_dir)
     n_img = len(images)
     n_masked = sum(1 for m in masks if m is not None)
+    n_depth = sum(1 for d in depths if d is not None)
     H, W = images[0].shape[:2]
-    print(f"[data] {n_img} kare ({n_masked} maskeli) | {W}x{H} | {len(pts)} baslangic noktasi | scene_scale={scene_scale:.3f}")
+    print(
+        f"[data] {n_img} kare ({n_masked} maskeli, {n_depth} derinlikli) | {W}x{H} | "
+        f"{len(pts)} baslangic noktasi | scene_scale={scene_scale:.3f} | "
+        f"exp_comp={args.exposure_comp} | absgrad={args.absgrad}"
+    )
 
     gt_all = [torch.from_numpy(im).to(device) for im in images]  # uint8 on GPU
     mask_all = [torch.from_numpy(m).to(device) if m is not None else None for m in masks]
+    depth_all = [torch.from_numpy(d).to(device) if d is not None else None for d in depths]
     viewmats_t = torch.from_numpy(viewmats).float().to(device)
     Ks_t = torch.from_numpy(Ks).float().to(device)
 
@@ -245,7 +278,17 @@ def train(args) -> None:
     optimizers = {k: torch.optim.Adam([{"params": params[k], "lr": lr, "name": k}], eps=1e-15) for k, lr in lrs.items()}
     sched = torch.optim.lr_scheduler.ExponentialLR(optimizers["means"], gamma=0.01 ** (1.0 / args.steps))
 
-    strategy = DefaultStrategy(verbose=False)
+    # Optional per-view affine exposure compensation (applied ONLY during loss; PLY stays standard!)
+    exp_gain = exp_bias = exp_opt = None
+    if args.exposure_comp:
+        exp_gain = torch.nn.Parameter(torch.zeros((n_img, 3), device=device))
+        exp_bias = torch.nn.Parameter(torch.zeros((n_img, 3), device=device))
+        exp_opt = torch.optim.Adam([exp_gain, exp_bias], lr=2e-3)
+
+    strat_kwargs = {"verbose": False}
+    if args.absgrad and "absgrad" in inspect.signature(DefaultStrategy.__init__).parameters:
+        strat_kwargs["absgrad"] = True
+    strategy = DefaultStrategy(**strat_kwargs)
     strategy.refine_stop_iter = min(strategy.refine_stop_iter, int(args.steps * 0.75))
     strategy.check_sanity(params, optimizers)
     state = strategy.initialize_state(scene_scale=scene_scale)
@@ -260,6 +303,8 @@ def train(args) -> None:
         gt = gt_all[idx].float()[None] / 255.0
         h, w = gt.shape[1:3]
         sh_deg = min(step // 1000, args.sh_degree)
+        d_t = depth_all[idx]
+        use_depth = (args.depth_weight > 0) and (d_t is not None)
 
         colors = torch.cat([params["sh0"], params["shN"]], 1)
         renders, alphas, info = rasterization(
@@ -274,23 +319,38 @@ def train(args) -> None:
             height=h,
             sh_degree=sh_deg,
             packed=False,
-            absgrad=False,
+            absgrad=bool(args.absgrad),
             near_plane=0.01,
             far_plane=1e10,
-            render_mode="RGB",
+            render_mode="RGB+ED" if use_depth else "RGB",
         )
         strategy.step_pre_backward(params, optimizers, state, step, info)
 
         pred = renders[..., :3]
+        if exp_opt is not None:
+            g = 1.0 + 0.25 * torch.tanh(exp_gain[idx]).view(1, 1, 1, 3)
+            b = 0.10 * torch.tanh(exp_bias[idx]).view(1, 1, 1, 3)
+            pred_cmp = (pred * g + b).clamp(0.0, 1.0)
+        else:
+            pred_cmp = pred
+
         m_t = mask_all[idx]
         if m_t is not None:
             mf = m_t.float()[None, ..., None]
-            l1 = (torch.abs(pred - gt) * mf).sum() / (mf.sum() * 3.0).clamp_min(1.0)
-            ssim_v = ssim((pred * mf).permute(0, 3, 1, 2), (gt * mf).permute(0, 3, 1, 2))
+            l1 = (torch.abs(pred_cmp - gt) * mf).sum() / (mf.sum() * 3.0).clamp_min(1.0)
+            ssim_v = ssim((pred_cmp * mf).permute(0, 3, 1, 2), (gt * mf).permute(0, 3, 1, 2))
         else:
-            l1 = torch.abs(pred - gt).mean()
-            ssim_v = ssim(pred.permute(0, 3, 1, 2), gt.permute(0, 3, 1, 2))
+            l1 = torch.abs(pred_cmp - gt).mean()
+            ssim_v = ssim(pred_cmp.permute(0, 3, 1, 2), gt.permute(0, 3, 1, 2))
         loss = (1 - args.ssim_lambda) * l1 + args.ssim_lambda * (1 - ssim_v)
+        if use_depth:
+            p_depth = renders[0, ..., 3]
+            valid_d = (alphas[0, ..., 0] > 0.5) & (p_depth > 1e-3)
+            if m_t is not None:
+                valid_d = valid_d & (m_t > 0)
+            loss = loss + args.depth_weight * depth_correlation_loss(p_depth, d_t, valid_d)
+        if exp_opt is not None:
+            loss = loss + 1e-3 * (exp_gain.pow(2).mean() + exp_bias.pow(2).mean())
         # Scale-invariant max-scale regularization (works equally well on macro objects, rooms, and buildings!)
         if args.scale_reg > 0:
             sc_exp = torch.exp(params["scales"])
@@ -300,6 +360,9 @@ def train(args) -> None:
         for opt in optimizers.values():
             opt.step()
             opt.zero_grad(set_to_none=True)
+        if exp_opt is not None:
+            exp_opt.step()
+            exp_opt.zero_grad(set_to_none=True)
         sched.step()
         strategy.step_post_backward(params, optimizers, state, step, info, packed=False)
 
@@ -358,6 +421,10 @@ def train(args) -> None:
 
     report = {
         "frames": n_img,
+        "masked_frames": n_masked,
+        "depth_frames": n_depth,
+        "exposure_comp": bool(args.exposure_comp),
+        "absgrad": bool(args.absgrad),
         "resolution": [W, H],
         "steps": args.steps,
         "init_points": int(len(pts)),
@@ -387,6 +454,10 @@ def main() -> None:
     ap.add_argument("--scale-reg", type=float, default=0.01, help="Sivri igne ve sismis bulut azaltma katsayisi")
     ap.add_argument("--no-prune", action="store_true", help="Otomatik hayalet Gaussian temizligini kapat")
     ap.add_argument("--mask-dir", default="", help="Opsiyonel ikili maske klasoru (255=oda, 0=el/parmak engeli)")
+    ap.add_argument("--depth-dir", default="", help="Opsiyonel Depth Anything V2 ters-derinlik prior (.npy) klasoru")
+    ap.add_argument("--depth-weight", type=float, default=0.05, help="Olcek-bagimsiz derinlik korelasyon kayip agirligi")
+    ap.add_argument("--exposure-comp", action="store_true", help="Kare bazli pozlama/parlaklik dengeleme (PLY temiz kalir)")
+    ap.add_argument("--absgrad", action="store_true", help="Mutlak gradyan yogunlastirma (detayli kenarlar icin)")
     ap.add_argument("--init-scale", type=float, default=1.0)
     ap.add_argument("--init-opacity", type=float, default=0.1)
     ap.add_argument("--dry-run", action="store_true", help="Sadece veri/undistort kontrolu (GPU gerekmez)")
@@ -398,9 +469,12 @@ def main() -> None:
         out.mkdir(parents=True, exist_ok=True)
         root = undistort_to_pinhole(data, out)
         mask_dir = Path(args.mask_dir).resolve() if args.mask_dir else (data / "masks" if (data / "masks").is_dir() else None)
-        images, masks, viewmats, Ks, names, pts, cols, scale = load_scene(root, args.max_side, mask_dir)
+        depth_dir = Path(args.depth_dir).resolve() if args.depth_dir else None
+        images, masks, depths, viewmats, Ks, names, pts, cols, scale = load_scene(root, args.max_side, mask_dir, depth_dir)
         print(json.dumps({
             "frames": len(images), "masked_frames": sum(1 for m in masks if m is not None),
+            "depth_frames": sum(1 for d in depths if d is not None),
+            "exposure_comp": bool(args.exposure_comp), "absgrad": bool(args.absgrad),
             "size": list(images[0].shape[:2][::-1]), "points": int(len(pts)),
             "scene_scale": round(scale, 4), "K0": np.round(Ks[0], 2).tolist(),
         }, indent=2))
