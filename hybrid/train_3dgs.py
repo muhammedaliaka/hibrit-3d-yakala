@@ -268,6 +268,10 @@ def train(args) -> None:
         l1 = torch.abs(pred - gt).mean()
         ssim_v = ssim(pred.permute(0, 3, 1, 2), gt.permute(0, 3, 1, 2))
         loss = (1 - args.ssim_lambda) * l1 + args.ssim_lambda * (1 - ssim_v)
+        # Mild scale/anisotropy regularization suppresses needle spikes & bloated clouds on blank indoor walls
+        if args.scale_reg > 0:
+            sc_exp = torch.exp(params["scales"])
+            loss = loss + args.scale_reg * sc_exp.max(dim=1).values.mean()
         loss.backward()
 
         for opt in optimizers.values():
@@ -286,6 +290,17 @@ def train(args) -> None:
 
     ply_path = out / "ODA_3DGS_MODELI.ply"
     n_final = export_ply(params, ply_path)
+
+    # Auto-prune invisible ghost floaters (opacity < 0.05) & extreme bloated blobs into ODA_3DGS_TEMIZ.ply
+    clean_ply_path = out / "ODA_3DGS_TEMIZ.ply"
+    prune_stats = None
+    if not args.no_prune:
+        try:
+            from prune_ply import prune_ply
+            prune_stats = prune_ply(ply_path, clean_ply_path, min_opacity=0.05, max_scale_mult=18.0)
+            print(f"[prune] {prune_stats['in_mb']} MB -> {prune_stats['out_mb']} MB (-{prune_stats['removed_pct']}%, {prune_stats['removed']:,} hayalet silindi)")
+        except Exception as exc:
+            print(f"[prune] atlandi: {exc}")
 
     # quick eval on all views
     psnrs = []
@@ -315,6 +330,9 @@ def train(args) -> None:
         "train_sec": round(time.perf_counter() - t0, 1),
         "ply": str(ply_path),
         "ply_mb": round(ply_path.stat().st_size / 1048576, 2),
+        "clean_ply": str(clean_ply_path) if prune_stats else None,
+        "clean_ply_mb": prune_stats["out_mb"] if prune_stats else None,
+        "prune_stats": prune_stats,
     }
     (out / "3dgs_report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     print("\n=== 3DGS TAMAMLANDI ===")
@@ -329,6 +347,8 @@ def main() -> None:
     ap.add_argument("--max-side", type=int, default=1600)
     ap.add_argument("--sh-degree", type=int, default=3)
     ap.add_argument("--ssim-lambda", type=float, default=0.2)
+    ap.add_argument("--scale-reg", type=float, default=0.01, help="Sivri igne ve sismis bulut azaltma katsayisi")
+    ap.add_argument("--no-prune", action="store_true", help="Otomatik hayalet Gaussian temizligini kapat")
     ap.add_argument("--init-scale", type=float, default=1.0)
     ap.add_argument("--init-opacity", type=float, default=0.1)
     ap.add_argument("--dry-run", action="store_true", help="Sadece veri/undistort kontrolu (GPU gerekmez)")

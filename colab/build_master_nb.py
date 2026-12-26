@@ -236,30 +236,47 @@ MAX_SIDE = 1600 #@param {type:"integer"}
     --max-side {MAX_SIDE}"""
     ),
     code(
-        """#@title 6) Önizlemeyi Gör ve ODA_3DGS_MODELI.ply İndir
+        """#@title 6) Eksiklik Analizi, Önizleme ve Temiz .ply İndir
 from IPython.display import Image, display
 
-ply = OUT_3DGS / 'ODA_3DGS_MODELI.ply'
+clean_ply = OUT_3DGS / 'ODA_3DGS_TEMIZ.ply'
+raw_ply = OUT_3DGS / 'ODA_3DGS_MODELI.ply'
+ply = clean_ply if clean_ply.exists() else raw_ply
 prev = OUT_3DGS / 'onizleme_gercek_vs_3dgs.jpg'
 rep = OUT_3DGS / '3dgs_report.json'
 
 if not ply.exists():
     raise FileNotFoundError("PLY bulunamadı! Hücre 5 çıktısına bak.")
 
+# Otomatik 360° kapsama & Gaussian eksiklik raporu
+try:
+    import sys
+    sys.path.insert(0, '/content/hibrit/hybrid')
+    from analyze_completeness import analyze_session
+    # analyze_completeness sparse/0 + images + ODA_3DGS_MODELI.ply bekler
+    if raw_ply.exists() and not (RECON_DIR / 'ODA_3DGS_MODELI.ply').exists():
+        shutil.copy2(raw_ply, RECON_DIR / 'ODA_3DGS_MODELI.ply')
+    comp = analyze_session(RECON_DIR)
+    print(f"📊 TARAMA SKORU: {comp['overall_score']}/100 | Kör yön: {comp['blind_sectors']} | Zayıf yön: {comp['weak_sectors']}")
+    for a in comp['actions'][:5]:
+        print(f"  - [{a['priority']}] {a['title']}")
+except Exception as exc:
+    print(f"ℹ️ Eksiklik analizi atlandı: {exc}")
+
 if rep.exists():
-    print("=== EĞİTİM RAPORU ===")
+    print("\\n=== EĞİTİM RAPORU ===")
     print(rep.read_text(encoding='utf-8'))
 if prev.exists():
     print("Sol: Gerçek kare  |  Sağ: Üretilen 3DGS render")
     display(Image(str(prev)))
 
 if DRIVE_OUT is not None:
-    dst = DRIVE_OUT / f"{SESSION_NAME}_3DGS.ply"
+    dst = DRIVE_OUT / f"{SESSION_NAME}_3DGS_TEMIZ.ply"
     shutil.copy2(ply, dst)
     print(f"💾 Google Drive yedeği: {dst}")
 
-print(f"✅ Hazır: {ply.name} ({ply.stat().st_size/1048576:.2f} MB)")
-print("👉 https://superspl.at/editor veya LichtFeld Studio / Brush içine sürükleyip fotoğraf gibi gez!")
+print(f"✅ İndirilen model: {ply.name} ({ply.stat().st_size/1048576:.2f} MB)")
+print("👉 SuperSplat'ta File -> Import (Open değil!) seçerek bu .ply dosyasını aç!")
 files.download(str(ply))"""
     ),
 ]
