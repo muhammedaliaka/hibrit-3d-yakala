@@ -1,5 +1,6 @@
 # Hibrit 3D Yakala
 
+[![Tek Tık 3DGS L4](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/muhammedaliaka/hibrit-3d-yakala/blob/main/colab/TEK_TIK_3DGS.ipynb) **⭐ ÖNERİLEN — Tek Dosya (`TEK_TIK_3DGS.ipynb`: hem hazır `sparse/0` hem ham ZIP!)**  
 [![ODA 3DGS L4](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/muhammedaliaka/hibrit-3d-yakala/blob/main/colab/ODA_3DGS_L4.ipynb) **Hazır `sparse/0` → 3DGS (`ODA_3DGS_L4.ipynb`)**  
 [![Hibrit 3D L4](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/muhammedaliaka/hibrit-3d-yakala/blob/main/colab/Hibrit_3D_L4.ipynb) **Uçtan uca ZIP → COLMAP FUSED → 3DGS (`Hibrit_3D_L4.ipynb`)**
 

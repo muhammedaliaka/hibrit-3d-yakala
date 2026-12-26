@@ -54,7 +54,9 @@ def undistort_to_pinhole(data: Path, work: Path) -> Path:
         return data
 
     out = work / "undistorted"
-    if (out / "sparse").exists() and (out / "images").exists():
+    sig = f"{sparse.resolve()}|{len(list((data / 'images').glob('*')))}"
+    sig_file = out / ".source_sig"
+    if (out / "sparse").exists() and (out / "images").exists() and sig_file.exists() and sig_file.read_text(encoding="utf-8").strip() == sig:
         print("[data] Onceki undistort ciktisi yeniden kullaniliyor.")
         return out
     if out.exists():
@@ -62,6 +64,7 @@ def undistort_to_pinhole(data: Path, work: Path) -> Path:
     out.mkdir(parents=True, exist_ok=True)
     print(f"[data] {models} -> PINHOLE undistort ediliyor...")
     pc.undistort_images(str(out), str(sparse), str(data / "images"))
+    sig_file.write_text(sig, encoding="utf-8")
     return out
 
 

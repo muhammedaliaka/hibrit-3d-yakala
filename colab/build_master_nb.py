@@ -1,0 +1,281 @@
+"""Builds the SINGLE master zero-error Google Colab L4 notebook: colab/TEK_TIK_3DGS.ipynb.
+
+Handles BOTH input types automatically with zero pip conflicts and zero Drive crashes:
+  - Case A: Already-reconstructed `ODA_COLMAP_GSPLAT_HAZIR.zip` (sparse/0 + images/)
+            -> skips COLMAP, runs optional AI Restore + our own train_3dgs.py (~3 min on L4!)
+  - Case B: Raw phone capture `yakala3d_*.zip` (clusters/ or videos/)
+            -> runs FFmpeg upright keyframe extraction + GPU ALIKED+LightGlue + pycolmap 4.2.1
+               + optional AI Restore + our own train_3dgs.py!
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+OUT = Path(__file__).resolve().parent / "TEK_TIK_3DGS.ipynb"
+
+
+def md(text: str) -> dict:
+    return {"cell_type": "markdown", "metadata": {}, "source": [l + "\n" for l in text.splitlines()]}
+
+
+def code(text: str) -> dict:
+    return {"cell_type": "code", "execution_count": None, "metadata": {}, "outputs": [], "source": [l + "\n" for l in text.splitlines()]}
+
+
+cells = [
+    md(
+        """# 🚀 Tek Tıkla 3D Oda / 3DGS (Colab L4 — Sıfır Hata Sürümü)
+
+Bu **tek dosya** her iki paketi de **otomatik tanır**:
+- **`ODA_COLMAP_GSPLAT_HAZIR.zip`** yüklersen → `COLMAP`'ı atlar, **~3 dakikada** fotogerçekçi **`ODA_3DGS_MODELI.ply`** üretir.
+- Telefondan gelen ham **`yakala3d_*.zip`** / **`session.zip`** yüklersen → kare çıkarır, **`ALIKED + LightGlue` + `pycolmap 4.2.1`** çözer, sonra **`ODA_3DGS_MODELI.ply`** üretir.
+
+### Kullanım (3 Adım)
+1. Üst menü: **Çalışma Zamanı → Çalışma zamanı türünü değiştir → `L4 GPU`** seç.
+2. **Çalışma Zamanı → Tümünü çalıştır** (`Ctrl+F9`).
+3. **Hücre 2**'de açılan **"Dosya Seç"** butonuyla `.zip` dosyanı seç *(Drive kullanırsan otomatik oradan da bulur)*.
+
+> *Eski `huggingface-hub`, `datasets`, `viser`, `fused-bilagrid`, `simple_trainer.py`, `basicsr` çakışmalarının tamamı temizlendi.*"""
+    ),
+    code(
+        """#@title 1) GPU Kontrolü ve Temiz Kurulum (~1 dk, sıfır çakışma)
+import os, sys, shutil, glob, json, zipfile, subprocess
+from pathlib import Path
+import torch
+
+if not torch.cuda.is_available():
+    raise RuntimeError("GPU kapalı! Üst menüden Çalışma Zamanı -> Tür değiştir -> L4 GPU seç.")
+
+p = torch.cuda.get_device_properties(0)
+print(f"✅ GPU: {p.name} | VRAM: {p.total_memory/1024**3:.1f} GB | PyTorch: {torch.__version__}")
+
+# Tek PUBLIC repomuzu çek (token gerekmez)
+if os.path.isdir('/content/hibrit/.git'):
+    !git -C /content/hibrit pull --quiet
+else:
+    !rm -rf /content/hibrit && git clone --depth 1 --quiet https://github.com/muhammedaliaka/hibrit-3d-yakala.git /content/hibrit
+
+# Yalnızca gerekli paketler — huggingface_hub / datasets / viser / fused-bilagrid / basicsr YOK!
+!pip install -q --no-warn-conflicts gsplat pycolmap opencv-python-headless einops plyfile
+import gsplat, pycolmap, cv2
+print(f"✅ Hazır! gsplat={gsplat.__version__} | pycolmap={pycolmap.__version__} | OpenCV={cv2.__version__}")"""
+    ),
+    code(
+        """#@title 2) ZIP Dosyanı Seç (Drive varsa otomatik bulur, yoksa "Dosya Seç" açar)
+from google.colab import files
+
+WORK = Path('/content/yakala_run')
+RAW = WORK / 'raw'
+if RAW.exists():
+    shutil.rmtree(RAW)
+RAW.mkdir(parents=True, exist_ok=True)
+
+# Opsiyonel Google Drive kontrolü (iptal edilirse sorunsuz devam eder!)
+DRIVE_OUT = None
+zip_candidates = []
+try:
+    from google.colab import drive
+    if os.path.isdir('/content/drive/MyDrive'):
+        DRIVE_OUT = Path('/content/drive/MyDrive/3d_yakala_cikti')
+        DRIVE_OUT.mkdir(parents=True, exist_ok=True)
+        for pat in ('/content/drive/MyDrive/3d_yakala/*.zip', '/content/drive/MyDrive/*ODA*.zip', '/content/drive/MyDrive/*yakala*.zip'):
+            zip_candidates.extend(glob.glob(pat))
+except Exception:
+    pass
+
+# Daha önce yüklenmiş ZIP varsa yeniden yükletme
+local_zips = sorted(glob.glob('/content/*.zip'), key=os.path.getmtime, reverse=True)
+all_zips = sorted(set(local_zips + zip_candidates), key=os.path.getmtime, reverse=True)
+
+ZIP_PATH = None
+if all_zips:
+    print("Bulunan ZIP dosyaları:")
+    for i, z in enumerate(all_zips[:8]):
+        print(f"  [{i}] {z} ({os.path.getsize(z)/1048576:.2f} MB)")
+    ZIP_PATH = Path(all_zips[0])
+    print(f"➡️ Kullanılacak: {ZIP_PATH.name} (farklı dosya için aşağıda /content altından silip tekrar çalıştır)")
+else:
+    print("👇 Bilgisayarından 'ODA_COLMAP_GSPLAT_HAZIR.zip' veya 'yakala3d_*.zip' dosyasını seç:")
+    uploaded = files.upload()
+    if not uploaded:
+        raise RuntimeError("Hiç dosya yüklenmedi! Bu hücreyi tekrar çalıştırıp .zip seç.")
+    up_name = next(iter(uploaded.keys()))
+    ZIP_PATH = Path(up_name).resolve()
+
+with zipfile.ZipFile(ZIP_PATH, 'r') as zf:
+    zf.extractall(RAW)
+
+HAS_SPARSE = (
+    ((RAW / 'sparse' / '0' / 'cameras.bin').exists() or (RAW / 'sparse' / '0' / 'cameras.txt').exists())
+    and (RAW / 'images').exists()
+)
+SESSION_NAME = ZIP_PATH.stem
+print(f"\\n✅ Açıldı: {ZIP_PATH.name}")
+print("📦 Algılanan mod:", "HAZIR COLMAP (Hızlı 3DGS ~3 dk!)" if HAS_SPARSE else "HAM ÇEKİM (Önce ALIKED+LightGlue+COLMAP)")"""
+    ),
+    code(
+        """#@title 3) Kamera Hizalama (Hazır COLMAP varsa otomatik atlar!)
+RECON_DIR = RAW
+if HAS_SPARSE:
+    n_imgs = len([p for p in (RAW / 'images').iterdir() if p.suffix.lower() in {'.jpg', '.jpeg', '.png'}])
+    print(f"⏩ Hazır sparse/0 + {n_imgs} görsel bulundu — COLMAP atlandı!")
+else:
+    print("🔧 Ham çekim algılandı: LightGlue kuruluyor ve GPU 3D hizalama başlıyor...")
+    !pip install -q --no-warn-conflicts git+https://github.com/cvg/LightGlue.git
+    vids = sorted((RAW / 'videos').glob('*')) if (RAW / 'videos').exists() else []
+    if vids and (RAW / 'session_manifest.json').exists():
+        # Doğrudan kendi doğruladığımız reconstruct_video_local.py hattımız!
+        !python -u /content/hibrit/hybrid/reconstruct_video_local.py "{RAW}" --frames 96 --max-side 1600
+        RECON_DIR = RAW / 'recon_3d'
+    else:
+        # Fotoğraf kümeleri (clusters/) için otomatik hizalama
+        import numpy as np, pycolmap as pc
+        from lightglue import ALIKED, LightGlue
+        IMG_DIR = WORK / 'cluster_images'
+        if IMG_DIR.exists():
+            shutil.rmtree(IMG_DIR)
+        IMG_DIR.mkdir(parents=True, exist_ok=True)
+        srcs = sorted(p for p in (RAW / 'clusters').rglob('*') if p.suffix.lower() in {'.jpg', '.jpeg', '.png', '.webp'})
+        if len(srcs) < 4:
+            raise RuntimeError(f"En az 4 görsel gerekli, bulunan: {len(srcs)}")
+        for i, p in enumerate(srcs):
+            im = cv2.imread(str(p))
+            if im is None:
+                continue
+            h, w = im.shape[:2]
+            s = min(1.0, 1600 / max(h, w))
+            if s < 1.0:
+                im = cv2.resize(im, (int(w * s), int(h * s)), interpolation=cv2.INTER_AREA)
+            cv2.imwrite(str(IMG_DIR / f"img_{i:04d}.jpg"), im, [cv2.IMWRITE_JPEG_QUALITY, 94])
+
+        frames = sorted(IMG_DIR.glob('*.jpg'))
+        db_path = WORK / 'clusters.db'
+        if db_path.exists():
+            db_path.unlink()
+        pc.Database.open(str(db_path)).close()
+        copts = pc.ImageReaderOptions()
+        copts.camera_model = "SIMPLE_RADIAL"
+        pc.import_images(str(db_path), str(IMG_DIR), camera_mode=pc.CameraMode.SINGLE, options=copts)
+        db = pc.Database.open(str(db_path))
+        name_to_id = {im.name: im.image_id for im in db.read_all_images()}
+        dev = torch.device('cuda')
+        ext = ALIKED(max_num_keypoints=2048).eval().to(dev)
+        mat = LightGlue(features='aliked').eval().to(dev)
+        feats = {}
+        with torch.inference_mode():
+            for p in frames:
+                rgb = cv2.cvtColor(cv2.imread(str(p)), cv2.COLOR_BGR2RGB)
+                t = torch.from_numpy(rgb).permute(2, 0, 1).float().to(dev) / 255.0
+                f = ext.extract(t, resize=None)
+                feats[p.name] = f
+                db.write_keypoints(name_to_id[p.name], f['keypoints'][0].detach().cpu().numpy().astype(np.float32) + 0.5)
+        names = [p.name for p in frames]
+        N = len(names)
+        pairs = [(i, j) for i in range(N) for j in range(i + 1, N)] if N <= 100 else [(i, j) for i in range(N) for j in range(i + 1, min(N, i + 12))]
+        vlines = []
+        with torch.inference_mode():
+            for i, j in pairs:
+                ni, nj = names[i], names[j]
+                m = mat({'image0': feats[ni], 'image1': feats[nj]})['matches'][0].detach().cpu().numpy().astype(np.uint32)
+                if len(m) < 20:
+                    continue
+                k0 = feats[ni]['keypoints'][0].detach().cpu().numpy()[m[:, 0]]
+                k1 = feats[nj]['keypoints'][0].detach().cpu().numpy()[m[:, 1]]
+                _, inl = cv2.findFundamentalMat(k0, k1, cv2.FM_RANSAC, 2.0, 0.995)
+                if inl is None:
+                    continue
+                m_in = m[inl.ravel().astype(bool)]
+                if len(m_in) >= 15:
+                    db.write_matches(name_to_id[ni], name_to_id[nj], m_in)
+                    vlines.append(f"{ni} {nj}")
+        db.close()
+        if not vlines:
+            raise RuntimeError("Görseller eşleşmedi. Daha örtüşmeli çekim gerekli.")
+        pairs_txt = WORK / 'pairs.txt'
+        pairs_txt.write_text("\\n".join(vlines) + "\\n", encoding='utf-8')
+        pc.verify_matches(str(db_path), str(pairs_txt))
+        sraw = WORK / 'sparse_raw'
+        sraw.mkdir(parents=True, exist_ok=True)
+        maps = pc.incremental_mapping(str(db_path), str(IMG_DIR), str(sraw))
+        if not maps:
+            raise RuntimeError("COLMAP harita çıkaramadı.")
+        rec = maps[max(maps, key=lambda k: maps[k].num_reg_images())]
+        RECON_DIR = WORK / 'cluster_recon'
+        (RECON_DIR / 'sparse' / '0').mkdir(parents=True, exist_ok=True)
+        shutil.copytree(IMG_DIR, RECON_DIR / 'images', dirs_exist_ok=True)
+        rec.write(str(RECON_DIR / 'sparse' / '0'))
+        print(f"✅ Fotoğraf kümeleri hizalandı: {rec.num_reg_images()}/{N} kare | {rec.num_points3D()} nokta")"""
+    ),
+    code(
+        """#@title 4) (Opsiyonel) AI Netleştirme: Restormer Deblur + Real-ESRGAN 2x
+USE_DEBLUR = False #@param {type:"boolean"}
+USE_SR_2X = False #@param {type:"boolean"}
+
+OUT_3DGS = Path('/content/oda_3dgs_out')
+TRAIN_DATA = RECON_DIR
+if USE_DEBLUR or USE_SR_2X:
+    !python /content/hibrit/hybrid/train_3dgs.py --data "{RECON_DIR}" --out "{OUT_3DGS}" --dry-run
+    flags = ("--deblur " if USE_DEBLUR else "") + ("--sr2x" if USE_SR_2X else "")
+    !python /content/hibrit/enhancers/ai_restore.py "{OUT_3DGS}/undistorted/images" /content/oda_restored/images {flags}
+    !rm -rf /content/oda_restored/sparse && cp -r "{OUT_3DGS}/undistorted/sparse" /content/oda_restored/sparse
+    TRAIN_DATA = Path('/content/oda_restored')
+    print("✅ Netleştirilmiş kareler hazır!")
+else:
+    print("ℹ️ Orijinal keskin karelerle hızlı eğitim yapılacak (en hızlı ve en doğal mod).")"""
+    ),
+    code(
+        """#@title 5) Fotogerçekçi 3D Gaussian Splatting Eğit (~3 dk, L4 GPU)
+MAX_STEPS = 7000 #@param {type:"integer"}
+MAX_SIDE = 1600 #@param {type:"integer"}
+!python -u /content/hibrit/hybrid/train_3dgs.py \\
+    --data "{TRAIN_DATA}" \\
+    --out "{OUT_3DGS}" \\
+    --steps {MAX_STEPS} \\
+    --max-side {MAX_SIDE}"""
+    ),
+    code(
+        """#@title 6) Önizlemeyi Gör ve ODA_3DGS_MODELI.ply İndir
+from IPython.display import Image, display
+
+ply = OUT_3DGS / 'ODA_3DGS_MODELI.ply'
+prev = OUT_3DGS / 'onizleme_gercek_vs_3dgs.jpg'
+rep = OUT_3DGS / '3dgs_report.json'
+
+if not ply.exists():
+    raise FileNotFoundError("PLY bulunamadı! Hücre 5 çıktısına bak.")
+
+if rep.exists():
+    print("=== EĞİTİM RAPORU ===")
+    print(rep.read_text(encoding='utf-8'))
+if prev.exists():
+    print("Sol: Gerçek kare  |  Sağ: Üretilen 3DGS render")
+    display(Image(str(prev)))
+
+if DRIVE_OUT is not None:
+    dst = DRIVE_OUT / f"{SESSION_NAME}_3DGS.ply"
+    shutil.copy2(ply, dst)
+    print(f"💾 Google Drive yedeği: {dst}")
+
+print(f"✅ Hazır: {ply.name} ({ply.stat().st_size/1048576:.2f} MB)")
+print("👉 https://superspl.at/editor veya LichtFeld Studio / Brush içine sürükleyip fotoğraf gibi gez!")
+files.download(str(ply))"""
+    ),
+]
+
+nb = {
+    "nbformat": 4,
+    "nbformat_minor": 5,
+    "metadata": {
+        "kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
+        "language_info": {"name": "python", "version": "3.12"},
+        "accelerator": "GPU",
+    },
+    "cells": cells,
+}
+
+OUT.write_text(json.dumps(nb, ensure_ascii=False, indent=2), encoding="utf-8")
+check = json.loads(OUT.read_text(encoding="utf-8"))
+assert check["nbformat"] == 4 and len(check["cells"]) == 7
+print(f"VALID MASTER NOTEBOOK: {OUT} ({OUT.stat().st_size} bytes, {len(check['cells'])} cells)")
