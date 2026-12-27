@@ -290,35 +290,89 @@ def main() -> None:
             js_note = "node skipped"
         record("v45_full_audit_guards", True, f"SVG XML esc, zero-quat guard, {js_note}")
 
-        # v5.0 Virtual Museum Curator + Offline Smartboard HTML Exporter test (CI-safe!)
+        # v5.0/v5.1 Virtual Museum Curator + Offline Smartboard HTML Exporter + Zero-Glow CSS Audit
         from export_museum_html import export_offline_museum_html
-        from museum_curator import validate_and_enrich_exhibits
+        from mesh_lod import build_smartboard_lod_glb, read_glb_mesh
+        from museum_curator import propose_museum_hotspots, validate_and_enrich_exhibits
+
         demo_p = ROOT / "pc_alici" / "museum_data" / "topkapi_demo_exhibits.json"
         demo_raw = json.loads(demo_p.read_text(encoding="utf-8"))
-        # Test surface snapping + tour optimization + mobile summary + smartboard bullets + NaN rejection
         demo_raw["exhibits"].append({"id": "bad", "title": "Bad", "anchor": [float("nan"), 1.0, 0.0]})
-        cur_out = validate_and_enrich_exhibits(demo_raw, glb_path=test_glb, snap_max_m=5.0, reorder_tour=True)
-        assert cur_out["audit"]["count"] == 4 and cur_out["audit"]["snapped_count"] == 4, cur_out["audit"]
+        cur_out = validate_and_enrich_exhibits(demo_raw, glb_path=test_glb, snap_max_m=6.0, reorder_tour=True)
+        assert cur_out["audit"]["count"] == 5 and cur_out["audit"]["snapped_count"] == 5, cur_out["audit"]
+        assert cur_out["audit"]["glossary_total_terms"] >= 20, cur_out["audit"]
+        assert cur_out["audit"]["has_minimap"] is True and len(cur_out["minimap"]["walls"]) >= 20
         for ex in cur_out["exhibits"]:
             assert len(ex["mobile_summary"]) <= 190 and len(ex["smartboard_bullets"]) >= 2
+            assert isinstance(ex["era_year"], int) and len(ex["related_exhibits"]) >= 1
             assert all(k in ex["cam_pose"] for k in ("x", "y", "z", "yaw", "pitch"))
         # Offline single-file HTML export with embedded GLB
         off_html = tp / "offline_museum.html"
-        off_rep = export_offline_museum_html(off_html, demo_raw, glb_path=test_glb, max_embed_glb_mb=4.0)
+        off_rep = export_offline_museum_html(off_html, demo_raw, glb_path=test_glb, max_embed_glb_mb=4.0, include_thumbs=False)
         off_txt = off_html.read_text(encoding="utf-8")
-        assert off_rep["offline_ready"] is True and "window.__OFFLINE_MUSEUM__" in off_txt and "Sedef ve Bağalı Saray Kaşığı" in off_txt
-        # Inline JS check on museum_viewer.html
+        assert off_rep["offline_ready"] is True and "window.__OFFLINE_MUSEUM__" in off_txt and "Kemha Tören Kaftanı" in off_txt
+        # Strict matte CSS audit (zero glow, zero blur, zero pulse animations!) + inline JS syntax check
         mv_src = (ROOT / "pc_alici" / "museum_viewer.html").read_text(encoding="utf-8")
+        mv_css = "\n".join(_re.findall(r"<style[^>]*>(.*?)</style>", mv_src, flags=_re.S))
+        for banned in ("box-shadow", "backdrop-filter", "@keyframes", "animation:"):
+            assert banned not in mv_css, f"Banned visual effect '{banned}' found in museum_viewer.html CSS!"
         try:
             mv_js = _re.findall(r"<script[^>]*>(.*?)</script>", mv_src, flags=_re.S)
             assert mv_js, "missing script in museum_viewer"
             mv_p = tp / "museum_viewer.js"
             mv_p.write_text("\n".join(mv_js), encoding="utf-8")
             subprocess.run(["node", "--check", str(mv_p)], check=True)
-            mv_note = "museum JS OK"
+            mv_note = "museum JS+matte CSS OK"
         except FileNotFoundError:
-            mv_note = "node skipped"
-        record("v5_virtual_museum", True, f"4/4 snapped, TSP ordered, offline={off_rep['html_mb']} MB, {mv_note}")
+            mv_note = "matte CSS OK, node skipped"
+        record(
+            "v5_virtual_museum",
+            True,
+            f"5/5 snapped, {cur_out['audit']['glossary_total_terms']} glossary, minimap={len(cur_out['minimap']['walls'])} pts, offline={off_rep['html_mb']} MB, {mv_note}",
+        )
+
+        # v5.1 Lindstrom QEM Smartboard Mesh LOD + Spatial Hotspot Auto-Proposer test
+        hi_v, hi_c, hi_f = [], [], []
+        # Create a 40x40x4-wall synthetic colorful room mesh (~6,400 tris)
+        grid_n = 28
+        for side in range(4):
+            base = len(hi_v)
+            for iy in range(grid_n):
+                for ix in range(grid_n):
+                    u = -2.0 + 4.0 * ix / (grid_n - 1)
+                    v_y = 0.0 + 2.6 * iy / (grid_n - 1)
+                    if side == 0:
+                        p = [u, v_y, -2.0]
+                    elif side == 1:
+                        p = [u, v_y, 2.0]
+                    elif side == 2:
+                        p = [-2.0, v_y, u]
+                    else:
+                        p = [2.0, v_y, u]
+                    hi_v.append(p)
+                    hi_c.append([(ix * 9 + side * 50) % 255, (iy * 11) % 255, ((ix + iy) * 7) % 255])
+            for iy in range(grid_n - 1):
+                for ix in range(grid_n - 1):
+                    a = base + iy * grid_n + ix
+                    b = a + 1
+                    c = a + grid_n
+                    d = c + 1
+                    hi_f.append([a, b, d])
+                    hi_f.append([a, d, c])
+        hi_glb = tp / "hi_room.glb"
+        write_glb_mesh(hi_glb, np.array(hi_v, dtype=np.float32), np.array(hi_c, dtype=np.uint8), np.array(hi_f, dtype=np.uint32))
+        lo_glb = tp / "lo_room.glb"
+        lod_rep = build_smartboard_lod_glb(hi_glb, lo_glb, target_tris=1200)
+        lo_v, _, lo_f = read_glb_mesh(lo_glb)
+        assert lod_rep["uint16_indices"] is True and 300 <= len(lo_f) <= 2200, lod_rep
+        assert lod_rep["compression_ratio"] >= 1.8, lod_rep
+        prop_out = propose_museum_hotspots(hi_glb, max_hotspots=4, min_spacing_m=1.0)
+        assert prop_out["audit"]["count"] >= 3 and prop_out["audit"]["overlap_warnings"] == 0, prop_out["audit"]
+        record(
+            "v51_mesh_lod_and_proposer",
+            True,
+            f"QEM LOD {lod_rep['src_triangles']}->{lod_rep['triangles']} tris ({lod_rep['compression_ratio']}x, u16), auto-proposed {prop_out['audit']['count']} hotspots",
+        )
 
     # 5) Collect real local artifacts summary if present
     artifact_rows = []

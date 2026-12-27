@@ -345,6 +345,13 @@ def fuse_tsdf_to_glb(
         faces = faces[:, [0, 2, 1]]
 
     info = write_glb_mesh(out_glb, verts, cols_u8, faces, normals=normals)
+    lite_info = None
+    try:
+        from mesh_lod import build_smartboard_lod_glb
+        lite_glb = out_glb.with_name(out_glb.stem + "_LITE.glb")
+        lite_info = build_smartboard_lod_glb(out_glb, lite_glb, target_tris=32000)
+    except Exception:
+        lite_info = None
     return {
         "engine": "tsdf-marching-cubes-v2.1",
         "fused_views": fused_views,
@@ -359,6 +366,7 @@ def fuse_tsdf_to_glb(
         "bounds_min_m": [round(float(x), 2) for x in verts.min(axis=0)],
         "bounds_max_m": [round(float(x), 2) for x in verts.max(axis=0)],
         "out_glb": str(out_glb),
+        "smartboard_lod": lite_info,
         **info,
     }
 

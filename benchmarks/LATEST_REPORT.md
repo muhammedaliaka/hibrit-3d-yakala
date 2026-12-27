@@ -2,12 +2,12 @@
 
 | Kontrol | Durum | Detay |
 |---|---|---|
-| `py_compile` | ✅ | 38 Python files |
+| `py_compile` | ✅ | 39 Python files |
 | `colab_notebooks` | ✅ | 4 notebooks valid JSON |
 | `js_syntax` | ✅ | 4 JS files |
 | `metric_scale_ransac` | ✅ | RMSE=0.0 cm, inliers=120 |
 | `compress_splat` | ✅ | splat=9.49x, sh0=4.42x |
-| `export_mesh_glb` | ✅ | 400 tris, 0.02 MB |
+| `export_mesh_glb` | ✅ | 400 tris, 0.01 MB |
 | `prune_ply` | ✅ | 300/300 kept; free-space carved 22 floaters |
 | `imu_preintegration` | ✅ | 90 deg test -> 90.00 deg, pairs=1 |
 | `mask_occluders` | ✅ | 3 mixed-size frames OK |
@@ -19,7 +19,8 @@
 | `equirect_split_360` | ✅ | indoor8 cov=100.0%, 8 views, seam_diff=1.27 |
 | `feedforward_prep` | ✅ | L4 cap=181 views, reg=2/3 (NaN dropped), fx=200px, pts=64, traversal blocked |
 | `v45_full_audit_guards` | ✅ | SVG XML esc, zero-quat guard, dashboard+viewer JS OK |
-| `v5_virtual_museum` | ✅ | 4/4 snapped, TSP ordered, offline=0.1 MB, museum JS OK |
+| `v5_virtual_museum` | ✅ | 5/5 snapped, 24 glossary, minimap=154 pts, offline=0.13 MB, museum JS+matte CSS OK |
+| `v51_mesh_lod_and_proposer` | ✅ | QEM LOD 5832->1080 tris (3.49x, u16), auto-proposed 4 hotspots |
 
 ## Yerel Gerçek Veri Sonuçları
 

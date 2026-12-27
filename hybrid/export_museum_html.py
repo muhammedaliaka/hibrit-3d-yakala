@@ -1,8 +1,11 @@
 """Single-File Offline Virtual Museum HTML Exporter (Smartboard / WhatsApp / Zero-Server).
 
-Embeds `museum_viewer.html` + validated `museum_exhibits.json` (+ optional compact `ODA_TSDF_MESH.glb`)
-into ONE standalone `.html` file that opens directly in any browser on old smartboards, phones,
-or PCs without installing Python, Termux, USB drivers, or internet access!
+Embeds `museum_viewer.html` + enriched `museum_exhibits.json` (with offline glossary, era timeline,
+2D minimap wall outline & optional 3D->2D source photo thumbnails) + an automatically decimated
+Smartboard-fast `.glb` (~0.6 MB, ~32K tris, uint16 indices) into ONE standalone `.html` file!
+
+Opens directly in ANY browser on old classroom smartboards, phones, or PCs (~0.9–1.3 MB total)
+without installing Python, Termux, USB drivers, or internet access.
 """
 
 from __future__ import annotations
@@ -14,9 +17,20 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from mesh_lod import build_smartboard_lod_glb  # noqa: E402
 from museum_curator import validate_and_enrich_exhibits  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+def _resolve_lite_glb(glb_path: Path, target_tris: int = 32000) -> tuple[Path, bool]:
+    """Use cached sibling `ODA_TSDF_MESH_LITE.glb` or build it automatically for smartboard speed."""
+    if glb_path.name.endswith("_LITE.glb") or glb_path.stat().st_size <= 1.15 * 1048576:
+        return glb_path, False
+    lite_path = glb_path.with_name(glb_path.stem + "_LITE.glb")
+    if not lite_path.is_file() or lite_path.stat().st_mtime < glb_path.stat().st_mtime:
+        build_smartboard_lod_glb(glb_path, lite_path, target_tris=target_tris)
+    return lite_path, True
 
 
 def export_offline_museum_html(
@@ -25,22 +39,54 @@ def export_offline_museum_html(
     glb_path: Path | None = None,
     max_embed_glb_mb: float = 8.0,
     viewer_template: Path | None = None,
+    smartboard_lite: bool = True,
+    target_tris: int = 32000,
+    sparse_dir: Path | None = None,
+    images_dir: Path | None = None,
+    include_thumbs: bool = True,
 ) -> dict:
     tpl_path = viewer_template or (ROOT / "pc_alici" / "museum_viewer.html")
     if not tpl_path.is_file():
         raise FileNotFoundError(f"Şablon bulunamadı: {tpl_path}")
 
-    enriched = validate_and_enrich_exhibits(exhibits_data, glb_path=glb_path, reorder_tour=True)
+    # Auto-detect sibling COLMAP sparse/0 and images/ next to GLB for crisp real photo crops
+    if include_thumbs and glb_path is not None and glb_path.is_file():
+        pdir = glb_path.parent
+        if sparse_dir is None:
+            for cand in (pdir / "sparse" / "0", pdir / "sparse_metric"):
+                if cand.is_dir():
+                    sparse_dir = cand
+                    break
+        if images_dir is None and (pdir / "images").is_dir():
+            images_dir = pdir / "images"
+
+    enriched = validate_and_enrich_exhibits(
+        exhibits_data,
+        glb_path=glb_path,
+        reorder_tour=True,
+        sparse_dir=sparse_dir if include_thumbs else None,
+        images_dir=images_dir if include_thumbs else None,
+    )
     html_src = tpl_path.read_text(encoding="utf-8")
+
+    # Choose Smartboard-fast LOD mesh by default (~0.6 MB) so old boards & WhatsApp open instantly!
+    embed_glb = glb_path
+    used_lite_lod = False
+    if glb_path is not None and glb_path.is_file() and smartboard_lite:
+        try:
+            embed_glb, used_lite_lod = _resolve_lite_glb(glb_path, target_tris=target_tris)
+        except Exception:
+            embed_glb = glb_path
+            used_lite_lod = False
 
     # Neutralize `</script>` inside embedded JSON to guarantee safe HTML parsing
     ex_json = json.dumps(enriched, ensure_ascii=False).replace("</", "<\\/")
     glb_b64 = ""
     glb_embedded_mb = 0.0
-    if glb_path is not None and glb_path.is_file():
-        sz_mb = glb_path.stat().st_size / 1048576
+    if embed_glb is not None and embed_glb.is_file():
+        sz_mb = embed_glb.stat().st_size / 1048576
         if sz_mb <= max_embed_glb_mb:
-            glb_b64 = base64.b64encode(glb_path.read_bytes()).decode("ascii")
+            glb_b64 = base64.b64encode(embed_glb.read_bytes()).decode("ascii")
             glb_embedded_mb = round(sz_mb, 2)
 
     inject = (
@@ -61,6 +107,10 @@ def export_offline_museum_html(
     return {
         "out_html": str(out_html),
         "exhibits": len(enriched["exhibits"]),
+        "glossary_terms": enriched["audit"]["glossary_total_terms"],
+        "photo_thumbs": enriched["audit"]["photo_thumbs"],
+        "has_minimap": enriched["audit"]["has_minimap"],
+        "used_smartboard_lod": used_lite_lod,
         "glb_embedded_mb": glb_embedded_mb,
         "html_mb": round(out_html.stat().st_size / 1048576, 2),
         "offline_ready": True,
@@ -73,9 +123,21 @@ def main() -> None:
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--glb", type=Path, default=None)
     ap.add_argument("--max-glb-mb", type=float, default=8.0)
+    ap.add_argument("--full-mesh", action="store_true", help="Embed full-res GLB instead of Smartboard LOD")
+    ap.add_argument("--target-tris", type=int, default=32000)
+    ap.add_argument("--no-thumbs", action="store_true")
     args = ap.parse_args()
     data = json.loads(args.exhibits.read_text(encoding="utf-8"))
-    print(json.dumps(export_offline_museum_html(args.out, data, glb_path=args.glb, max_embed_glb_mb=args.max_glb_mb), indent=2, ensure_ascii=False))
+    rep = export_offline_museum_html(
+        args.out,
+        data,
+        glb_path=args.glb,
+        max_embed_glb_mb=args.max_glb_mb,
+        smartboard_lite=not args.full_mesh,
+        target_tris=args.target_tris,
+        include_thumbs=not args.no_thumbs,
+    )
+    print(json.dumps(rep, indent=2, ensure_ascii=False))
 
 
 if __name__ == "__main__":

@@ -34,7 +34,9 @@ def write_glb_mesh(
     """Write a valid binary glTF 2.0 (.glb) file with POSITION, COLOR_0, optional NORMAL, and uint32 indices."""
     pos = np.ascontiguousarray(positions, dtype="<f4")
     col = np.ascontiguousarray(colors_u8, dtype="u1")
-    idx = np.ascontiguousarray(indices.reshape(-1), dtype="<u4")
+    use_u16 = len(pos) <= 65535
+    idx = np.ascontiguousarray(indices.reshape(-1), dtype="<u2" if use_u16 else "<u4")
+    idx_comp_type = 5123 if use_u16 else 5125
 
     p_bytes = pos.tobytes()
     c_bytes = col.tobytes()
@@ -62,7 +64,7 @@ def write_glb_mesh(
     accessors = [
         {"bufferView": 0, "componentType": 5126, "count": len(pos), "type": "VEC3", "min": pmin, "max": pmax},
         {"bufferView": 1, "componentType": 5121, "normalized": True, "count": len(col), "type": "VEC3"},
-        {"bufferView": 2, "componentType": 5125, "count": len(idx), "type": "SCALAR"},
+        {"bufferView": 2, "componentType": idx_comp_type, "count": len(idx), "type": "SCALAR"},
     ]
     bin_parts = [b0, b1, b2]
 

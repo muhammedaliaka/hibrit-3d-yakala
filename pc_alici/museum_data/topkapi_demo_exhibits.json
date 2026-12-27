@@ -159,6 +159,44 @@
         "TDV İslâm Ansiklopedisi — 'İznik Çinileri' maddesi",
         "Topkapı Sarayı Müzesi — Mimari ve Çini Koleksiyonu"
       ]
+    },
+    {
+      "id": "fatih_kemha_toren_kaftani",
+      "title": "Kemha Tören Kaftanı (Erken Klasik Dönem)",
+      "category": "Padişah Elbiseleri",
+      "period": "15. yüzyıl sonu (Fatih / II. Bayezid dönemi)",
+      "material": "İpek kemha dokuma, altın klaptan, doğal kök boya, ipek astar",
+      "dimensions": "Yaklaşık 138–150 cm boy, geniş tören yenli",
+      "origin": "Bursa ve İstanbul Saray Dokuma Tezgâhları",
+      "gallery": "Padişah Elbiseleri Koleksiyonu Şablonu",
+      "anchor": [0.98, 1.29, 2.85],
+      "smartboard_bullets": [
+        "Osmanlı'da padişah kaftanları öldükten sonra bohçalanıp etiketlenerek saklanırdı.",
+        "Kemha kumaşı saf ipek üzerine altın/gümüş klaptan iplikle dokunur.",
+        "Kaftan yalnızca giysi değil, devlet protokolünde rütbe ve ödül (hil'at) simgesidir.",
+        "Topkapı Sarayı bu gelenek sayesinde dünyanın en eski kesintisiz saray giysi arşivine sahiptir."
+      ],
+      "summary": "İpek ve altın klaptanla dokunan kemha tören kaftanları, Osmanlı sarayında hem padişahın gücünü temsil eder hem de başarılı devlet adamlarına 'hil'at' (onur kaftanı) olarak armağan edilirdi.",
+      "full_history": "Topkapı Sarayı Müzesi Padişah Elbiseleri koleksiyonu, 15. yüzyıldan 20. yüzyıla uzanan yaklaşık 2.500 parçalık arşivle dünya müzeciliğinde benzersiz bir yere sahiptir. Osmanlı saray geleneğinde vefat eden padişahların ve şehzadelerin kıyafetleri temizlenip keten bohçalara sarılır, üzerine kime ait olduğunu belirten kâğıt etiketler eklenerek Hazine-i Hümâyun sandıklarında saklanırdı.\n\n15. yüzyıl sonuna tarihlenen erken klasik dönem kaftanlarında Bursa ve İstanbul tezgâhlarında üretilen ağır kemha ve seraser kumaşlar öne çıkar. İpek zemin üzerine altın ya da gümüş klaptan tellerle dokunan bu kumaşlar, güneş ve mum ışığında dingin ama görkemli bir parıltı verirdi. Motiflerde büyük stilize çiçekler, bulut kıvrımları ve simetrik madalyonlar tercih edilirdi.\n\nKaftan Osmanlı protokolünde sadece soğuktan koruyan bir üstlük değildir: yabancı elçilere, seferden zaferle dönen komutanlara ve yeni atanan vezirlere 'hil'at' adıyla kaftan giydirilmesi, padişahın himayesini ve devlet onayını somutlaştıran en güçlü diplomatik işaretti.",
+      "sections": [
+        {
+          "heading": "Neden Günümüze Kadar Sağlam Kaldı?",
+          "text": "Avrupa saraylarının çoğunda eski giysiler sökülüp yeniden kullanılırken Osmanlı'da padişah elbiselerinin sandıklarda saklanması, 500 yılı aşkın kumaş ve dokuma tekniklerinin bozulmadan incelenmesini mümkün kıldı."
+        },
+        {
+          "heading": "Kemha ve Klaptan Tekniği",
+          "text": "İpek ipliklerin çevresine saç telinden ince altın veya gümüş şeritler sarılarak klaptan üretilir; bu teller ağır el tezgâhlarında dokunduğunda kaftan dik duruşlu, heykelimsi bir siluet kazanır."
+        }
+      ],
+      "key_facts": [
+        "Topkapı koleksiyonunda yaklaşık 2.500 saray giysisi kayıtlıdır.",
+        "Bursa 15–16. yüzyıllarda Osmanlı ipek ve kemha dokumacılığının ana merkeziydi.",
+        "Resmî törenlerde kaftan giydirme (hil'at) geleneği en yüksek devlet nişanı sayılırdı."
+      ],
+      "sources": [
+        "Topkapı Sarayı Müzesi — Padişah Elbiseleri Koleksiyonu",
+        "TDV İslâm Ansiklopedisi — 'Kaftan' ve 'Kemha' maddeleri"
+      ]
     }
   ]
 }

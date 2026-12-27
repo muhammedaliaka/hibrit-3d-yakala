@@ -3,18 +3,20 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=2" />
-<title>Sanal Müze — Etkileşimli 3D &amp; Tarihçe Rehberi</title>
+<title>Sanal Müze — Akıllı 3D &amp; Tarihçe Rehberi</title>
 <!-- OFFLINE_BUNDLE_SLOT -->
 <style>
-  /* Deliberately matte, calm museum aesthetic: zero blur, zero glow, zero pulsing animations */
+  /* Strictly matte, calm museum aesthetic: ZERO glow, ZERO pulse, ZERO blur, ZERO shadow */
   :root {
     --bg: #0b0f17;
     --panel: #111827;
+    --panel2: #0c121e;
     --line: #2c3a4f;
     --text: #eef2f6;
     --muted: #9fb0c4;
     --brass: #d4b06a;
     --brass-ink: #0b0f17;
+    --visited: #6ee7b7;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body {
@@ -22,11 +24,11 @@
     background: var(--bg); color: var(--text);
     font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   }
-  canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
-  canvas:active { cursor: grabbing; }
-  body.curating canvas { cursor: crosshair; }
+  canvas#gl { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+  canvas#gl:active { cursor: grabbing; }
+  body.curating canvas#gl { cursor: crosshair; }
 
-  /* Hotspot overlay container — never blocks camera drag except on pins */
+  /* Hotspot overlay — never blocks camera drag except directly on pins */
   #pinsLayer { position: fixed; inset: 0; pointer-events: none; z-index: 8; overflow: hidden; }
   .pin {
     position: absolute; top: 0; left: 0; pointer-events: auto;
@@ -35,9 +37,9 @@
     border: 1.5px solid var(--brass); border-radius: 999px;
     padding: 3px 9px 3px 4px; font-size: 12px; font-weight: 700;
     cursor: pointer; white-space: nowrap;
-    /* No glow, no pulse, no blur, no shadow */
     will-change: transform;
   }
+  .pin.visited { border-color: var(--visited); }
   .pin-num {
     width: 22px; height: 22px; border-radius: 50%;
     background: #1f2937; color: var(--brass);
@@ -45,11 +47,14 @@
     display: inline-flex; align-items: center; justify-content: center;
     font-size: 12px; font-weight: 800; flex-shrink: 0;
   }
+  .pin.visited .pin-num { color: var(--visited); border-color: var(--visited); }
   .pin.active { background: var(--brass); color: var(--brass-ink); border-color: #f3dfb3; }
   .pin.active .pin-num { background: var(--brass-ink); color: var(--brass); border-color: var(--brass-ink); }
-  .pin-lbl { max-width: 170px; overflow: hidden; text-overflow: ellipsis; }
+  .pin-lbl { max-width: 175px; overflow: hidden; text-overflow: ellipsis; }
+  .pin-dist { font-size: 10.5px; color: var(--muted); font-weight: 600; }
+  .pin.active .pin-dist { color: #2b2110; }
   body.tier-mobile .pin { padding: 4px; gap: 0; min-width: 34px; min-height: 34px; justify-content: center; }
-  body.tier-mobile .pin-lbl { display: none; }
+  body.tier-mobile .pin-lbl, body.tier-mobile .pin-dist { display: none; }
   body.tier-smartboard .pin { padding: 4px 12px 4px 5px; font-size: 15px; border-width: 2px; }
   body.tier-smartboard .pin-num { width: 28px; height: 28px; font-size: 15px; }
 
@@ -61,7 +66,7 @@
   }
   .title-box, .tool-group {
     pointer-events: auto;
-    background: rgba(17, 24, 39, 0.94); border: 1px solid var(--line);
+    background: rgba(17, 24, 39, 0.95); border: 1px solid var(--line);
     border-radius: 10px; padding: 7px 11px;
   }
   .title-box { max-width: 360px; }
@@ -77,20 +82,40 @@
     font-family: inherit;
   }
   button.active { background: var(--brass); color: var(--brass-ink); border-color: var(--brass); }
-  body.tier-smartboard button, body.tier-smartboard a.btn { padding: 8px 13px; font-size: 14px; }
+  body.tier-smartboard button, body.tier-smartboard a.btn { padding: 8px 12px; font-size: 14px; }
   .tier-select {
     background: #0e1522; color: var(--brass); border: 1px solid var(--brass);
     border-radius: 8px; padding: 6px 8px; font-size: 12px; font-weight: 700; cursor: pointer;
   }
 
-  /* Bottom navigation strip (non-blocking tour controls) */
+  /* Interactive 2D Room Mini-Map (bottom-left above tour strip) */
+  .minimap-wrap {
+    position: fixed; bottom: 56px; left: 10px; z-index: 14;
+    background: rgba(17, 24, 39, 0.95); border: 1px solid var(--line);
+    border-radius: 10px; padding: 6px; display: flex; flex-direction: column; gap: 4px;
+  }
+  .minimap-wrap.hidden { display: none; }
+  .minimap-head {
+    display: flex; justify-content: space-between; align-items: center;
+    font-size: 10.5px; color: var(--muted); font-weight: 700; padding: 0 2px;
+  }
+  canvas#minimap { display: block; width: 176px; height: 140px; border-radius: 6px; background: #090d14; cursor: pointer; }
+  body.tier-smartboard canvas#minimap { width: 204px; height: 162px; }
+  body.tier-mobile .minimap-wrap { bottom: 58px; left: 8px; }
+  body.tier-mobile canvas#minimap { width: 146px; height: 116px; }
+
+  /* Bottom navigation & guided tour strip */
   .bottom-bar {
     position: fixed; bottom: 10px; left: 10px; z-index: 15;
     display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
-    background: rgba(17, 24, 39, 0.94); border: 1px solid var(--line);
+    background: rgba(17, 24, 39, 0.95); border: 1px solid var(--line);
     border-radius: 10px; padding: 6px 9px; max-width: calc(100vw - 20px);
   }
   .stat-txt { font-size: 11.5px; color: var(--muted); padding: 0 4px; }
+  .prog-pill {
+    font-size: 11px; font-weight: 800; color: var(--visited);
+    background: #0d221c; border: 1px solid #1f5c48; border-radius: 999px; padding: 2px 8px;
+  }
   body.tier-smartboard .stat-txt { font-size: 13.5px; }
 
   /* Exhibit History Panel — Device-adaptive (never locks PC navigation!) */
@@ -100,18 +125,14 @@
     display: flex; flex-direction: column; overflow: hidden;
   }
   .exhibit-panel.hidden { display: none; }
-
-  /* Desktop: non-blocking right-side dossier while camera remains 100% free! */
   body.tier-desktop .exhibit-panel {
-    top: 66px; right: 10px; bottom: 10px; width: min(410px, 38vw); border-radius: 12px;
+    top: 66px; right: 10px; bottom: 10px; width: min(425px, 39vw); border-radius: 12px;
   }
-  /* Smartboard: large high-contrast right panel, instant readability from back row */
   body.tier-smartboard .exhibit-panel {
-    top: 74px; right: 10px; bottom: 10px; width: min(470px, 44vw); border-radius: 12px; border-width: 2px;
+    top: 74px; right: 10px; bottom: 10px; width: min(480px, 45vw); border-radius: 12px; border-width: 2px;
   }
-  /* Mobile: compact bottom drawer with intentionally concise default history */
   body.tier-mobile .exhibit-panel {
-    left: 0; right: 0; bottom: 0; max-height: 58vh; border-radius: 14px 14px 0 0; border-left: none; border-right: none; border-bottom: none;
+    left: 0; right: 0; bottom: 0; max-height: 60vh; border-radius: 14px 14px 0 0; border-left: none; border-right: none; border-bottom: none;
   }
 
   .ep-head {
@@ -124,10 +145,17 @@
   body.tier-smartboard .ep-title { font-size: 23px; }
   .ep-body { padding: 14px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; line-height: 1.55; }
   .ep-meta { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
-  .meta-cell { background: #0c121e; border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; }
+  .meta-cell { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; }
   .meta-k { font-size: 10px; color: var(--muted); text-transform: uppercase; font-weight: 700; }
   .meta-v { font-size: 12px; color: #eef2f6; font-weight: 600; margin-top: 2px; }
   body.tier-smartboard .meta-v { font-size: 15px; }
+
+  .ep-photo {
+    display: flex; gap: 10px; align-items: center;
+    background: var(--panel2); border: 1px solid var(--line); border-radius: 9px; padding: 7px;
+  }
+  .ep-photo img { width: 78px; height: 78px; object-fit: cover; border-radius: 6px; border: 1px solid var(--line); flex-shrink: 0; }
+  .ep-photo-cap { font-size: 11.5px; color: var(--muted); line-height: 1.35; }
 
   .ep-summary { font-size: 14px; color: #f0f4f8; }
   body.tier-smartboard .ep-summary { font-size: 18px; line-height: 1.5; }
@@ -138,37 +166,57 @@
   .ep-src { font-size: 11px; color: var(--muted); border-top: 1px solid var(--line); padding-top: 8px; }
   .ep-actions { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 14px; border-top: 1px solid var(--line); background: #0e1522; }
 
-  /* Hide extra prose on phone by default (user expands manually if desired) */
+  /* Offline Contextual Glossary (zero web searching!) */
+  .gloss-box { background: var(--panel2); border: 1px solid var(--line); border-radius: 9px; padding: 9px 10px; display: flex; flex-direction: column; gap: 7px; }
+  .gloss-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+  .gloss-chip {
+    background: #172031; color: #f3e5c3; border: 1px solid #485872; border-radius: 999px;
+    padding: 3px 9px; font-size: 11.5px; font-weight: 700; cursor: pointer;
+  }
+  .gloss-chip.active { background: var(--brass); color: var(--brass-ink); border-color: var(--brass); }
+  .gloss-def { font-size: 12.5px; color: #dbe3ed; background: #090e17; border-left: 2px solid var(--brass); padding: 6px 9px; border-radius: 4px; }
+  body.tier-smartboard .gloss-chip { font-size: 13.5px; padding: 4px 11px; }
+  body.tier-smartboard .gloss-def { font-size: 15.5px; }
+
+  /* Related exhibits jump links */
+  .rel-list { display: flex; flex-direction: column; gap: 5px; }
+  .rel-btn { width: 100%; justify-content: space-between; text-align: left; background: var(--panel2); padding: 7px 10px; }
+  .rel-reason { font-size: 11px; color: var(--muted); font-weight: 600; }
+
   .mobile-details.collapsed { display: none; }
 
-  /* Curator form modal */
+  /* Curator bar & form */
   .curator-bar {
     position: fixed; top: 66px; left: 50%; transform: translateX(-50%); z-index: 25;
     background: #3d2e11; color: #fef3c7; border: 1px solid var(--brass);
     border-radius: 8px; padding: 6px 12px; font-size: 12.5px; font-weight: 700;
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
   }
   .curator-bar.hidden { display: none; }
   .form-field { display: flex; flex-direction: column; gap: 3px; }
   .form-field label { font-size: 11px; color: var(--muted); font-weight: 700; }
-  .form-field input, .form-field textarea {
+  .form-field input, .form-field textarea, .search-in {
     background: #090e18; color: var(--text); border: 1px solid var(--line);
-    border-radius: 8px; padding: 7px 9px; font-size: 13px; font-family: inherit;
+    border-radius: 8px; padding: 7px 9px; font-size: 13px; font-family: inherit; width: 100%;
   }
   .form-field textarea { min-height: 76px; resize: vertical; }
 
   .loading {
-    position: fixed; inset: 0; z-index: 40; background: rgba(11, 15, 23, 0.94);
+    position: fixed; inset: 0; z-index: 40; background: rgba(11, 15, 23, 0.95);
     display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
     font-size: 14px;
   }
   .loading.hidden { display: none; }
   .prog { width: 240px; height: 6px; background: #1e293b; border-radius: 999px; overflow: hidden; }
   .prog > div { width: 0%; height: 100%; background: var(--brass); }
-  .list-chip { display: flex; flex-direction: column; gap: 5px; }
+  .list-chip { display: flex; flex-direction: column; gap: 6px; }
   .list-row {
-    width: 100%; text-align: left; justify-content: space-between;
-    background: #0c121e; padding: 8px 10px; border-radius: 8px;
+    width: 100%; text-align: left; justify-content: space-between; align-items: flex-start;
+    background: var(--panel2); padding: 8px 10px; border-radius: 8px; flex-direction: column; gap: 3px;
   }
+  .list-row-top { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .list-snip { font-size: 11.5px; color: var(--muted); font-weight: 400; line-height: 1.35; }
+  .sort-tabs { display: flex; gap: 5px; }
 </style>
 </head>
 <body class="tier-desktop">
@@ -182,14 +230,15 @@
     <div class="demo-note hidden" id="demoNote"></div>
   </div>
   <div class="tool-group">
-    <select id="tierSelect" class="tier-select" title="Cihaz Performans & Tarihçe Profili">
+    <select id="tierSelect" class="tier-select" title="Cihaz Performans &amp; Tarihçe Profili">
       <option value="desktop">Bilgisayar (Tam Detay)</option>
       <option value="smartboard">Akıllı Tahta (Ultra Hafif)</option>
       <option value="mobile">Telefon (Kısıtlı Özet)</option>
     </select>
     <button id="btnMesh" class="active">Katı Oda</button>
     <button id="btnSplat">3DGS</button>
-    <button id="btnList">Eser Listesi</button>
+    <button id="btnList">Eserler &amp; Ara</button>
+    <button id="btnMap" class="active">Harita</button>
     <button id="btnCurate">Eser Ekle</button>
     <button id="btnGrid">Izgara</button>
     <button id="btnCenter">Merkez</button>
@@ -197,15 +246,28 @@
   </div>
 </div>
 
-<div class="curator-bar hidden" id="curatorBar">Küratör Modu: 3D sahnede eserin bulunduğu duvara/masaya tıklayın (Çıkmak için tekrar "Eser Ekle")</div>
+<div class="curator-bar hidden" id="curatorBar">
+  <span>Küratör Modu: 3D sahnede eserin bulunduğu duvara/vitrine tıklayın</span>
+  <button id="btnAutoPropose" style="background:#1a2436;color:#f3dfb3;border-color:#d4b06a;">Otomatik Nokta Öner</button>
+</div>
+
+<div class="minimap-wrap hidden" id="minimapWrap">
+  <div class="minimap-head">
+    <span>Kat Haritası</span>
+    <span id="minimapDims">—</span>
+  </div>
+  <canvas id="minimap" width="176" height="140"></canvas>
+</div>
 
 <div class="bottom-bar">
   <button id="btnPrev">◀ Önceki</button>
   <button id="btnNext">Sonraki ▶</button>
+  <button id="btnTour">▶ Rehberli Tur</button>
+  <span class="prog-pill" id="progPill">0/0 gezildi</span>
   <span class="stat-txt" id="statTxt">Hazırlanıyor…</span>
 </div>
 
-<!-- Exhibit History / List / Curator Panel -->
+<!-- Exhibit History / Search List / Curator Panel -->
 <aside class="exhibit-panel hidden" id="exhibitPanel">
   <div class="ep-head">
     <div>
@@ -230,7 +292,13 @@
   const offlineMode = Boolean(window.__OFFLINE_MODE__ && window.__OFFLINE_MUSEUM__);
   const sid = qs.get('sid') || decodeURIComponent(location.pathname.replace(/^\/museum\/?/, '').split('/')[0] || '');
 
-  // Auto-detect device tier honestly (smartboard vs phone vs desktop)
+  function trLower(s) {
+    return String(s ?? '').replace(/İ/g, 'i').replace(/I/g, 'ı').toLowerCase();
+  }
+  function esc(s) {
+    return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
   function detectInitialTier() {
     const forced = qs.get('tier');
     if (forced === 'smartboard' || forced === 'mobile' || forced === 'desktop') return forced;
@@ -244,26 +312,70 @@
     return 'desktop';
   }
 
-  let tier = detectInitialTier(); // 'desktop' | 'smartboard' | 'mobile'
-  let museum = { museum_title: 'Sanal Müze', museum_subtitle: '', demo_template: false, demo_note: '', room_center: [0, 1.35, 0], exhibits: [] };
+  let tier = detectInitialTier();
+  let museum = { museum_title: 'Sanal Müze', museum_subtitle: '', demo_template: false, demo_note: '', room_center: [0, 1.35, 0], minimap: null, exhibits: [] };
   let activeExhibitId = null;
+  let activeGlossIdx = 0;
   let panelMode = null; // 'exhibit' | 'list' | 'curator' | null
+  let listSort = 'tour'; // 'tour' | 'era'
+  let listQuery = '';
   let curating = false;
   let renderMode = 'mesh'; // 'mesh' | 'splat'
+  let meshQuality = ''; // 'lite' | 'full'
   let showGrid = false;
-  let dirty = true; // Smartboard idle-sleep redraw flag (0% idle GPU!)
+  let showMinimap = tier !== 'mobile';
+  let dirty = true; // Idle-sleep flag (0% idle GPU on smartboards!)
   let mobileExpanded = false;
   let pendingAnchor = null;
+  let editingExhibitId = null;
+  let tourRunning = false;
+  let tourTimer = null;
+
+  // Smooth camera glide state (used on Desktop/Mobile; instant crisp jump on Smartboard!)
+  let glide = null; // { startT, dur, from, to }
+
+  // Visited exhibit tracker persisted per museum title/sid
+  const visitedKey = 'hibrit_museum_visited_' + (sid || 'offline');
+  let visitedIds = new Set();
+  try {
+    const saved = JSON.parse(localStorage.getItem(visitedKey) || '[]');
+    if (Array.isArray(saved)) visitedIds = new Set(saved);
+  } catch (_) {}
+  function markVisited(id) {
+    if (!id) return;
+    visitedIds.add(id);
+    try { localStorage.setItem(visitedKey, JSON.stringify([...visitedIds])); } catch (_) {}
+    updateProgressBadge();
+  }
 
   const canvas = document.getElementById('gl');
   const gl = canvas.getContext('webgl2', { antialias: tier === 'desktop', alpha: true, depth: true, premultipliedAlpha: true });
   const pinsLayer = document.getElementById('pinsLayer');
   const panel = document.getElementById('exhibitPanel');
   const statTxt = document.getElementById('statTxt');
+  const progPill = document.getElementById('progPill');
   const tierSelect = document.getElementById('tierSelect');
+  const minimapWrap = document.getElementById('minimapWrap');
+  const minimapCanvas = document.getElementById('minimap');
+  const minimapCtx = minimapCanvas.getContext('2d');
 
-  function esc(s) {
-    return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  function updateProgressBadge() {
+    const total = museum.exhibits.length;
+    let done = 0;
+    for (const ex of museum.exhibits) if (visitedIds.has(ex.id)) done++;
+    progPill.textContent = `${done}/${total} gezildi`;
+  }
+
+  function updateMinimapVisibility() {
+    const hasMap = Boolean(museum.minimap && Array.isArray(museum.minimap.walls) && museum.minimap.walls.length > 0);
+    const vis = showMinimap && hasMap;
+    minimapWrap.classList.toggle('hidden', !vis);
+    document.getElementById('btnMap').classList.toggle('active', vis);
+    document.getElementById('btnMap').style.display = hasMap ? 'inline-flex' : 'none';
+    if (hasMap) {
+      document.getElementById('minimapDims').textContent = `${museum.minimap.width_m}×${museum.minimap.depth_m} m`;
+    }
+    dirty = true;
   }
 
   function applyTierClasses() {
@@ -273,6 +385,7 @@
     if (offlineMode) {
       document.getElementById('backPanelBtn').style.display = 'none';
       document.getElementById('btnSplat').style.display = 'none';
+      document.getElementById('btnAutoPropose').style.display = 'none';
     }
     resize();
     if (panelMode === 'exhibit' && activeExhibitId) {
@@ -280,6 +393,7 @@
       if (ex) renderExhibitPanel(ex);
     }
     updateModeBtns();
+    updateMinimapVisibility();
     dirty = true;
   }
 
@@ -288,7 +402,7 @@
     document.getElementById('loadClose').classList.remove('hidden');
   }
 
-  // ---- Minimal high-efficiency WebGL2 shaders (solid mesh + metric grid + 3DGS splats) ----
+  // ---- WebGL2 Shaders ----
   function compile(t, src) {
     const sh = gl.createShader(t);
     gl.shaderSource(sh, src);
@@ -308,8 +422,8 @@
   let meshProg, mProj, mView, mPosA, mColA, mNrmA;
   let gridProg, gProj, gView, gAlpha, gPremult, gridVao, gridCount = 0;
   let splatProg, uProj, uView, uFocal, uViewport, uTex, splatVao, idxBuf, splatTex;
-  let meshVao = null, meshBufs = [], meshIdxCount = 0, meshIdxType = 0, meshVertCount = 0, meshVertsCpu = null, meshSizeMb = 0;
-  let splatCount = 0, splatPositions = null, splatSizeMb = 0, splatLoaded = false;
+  let meshVao = null, meshBufs = [], meshIdxCount = 0, meshIdxType = 0, meshVertCount = 0, meshVertsCpu = null;
+  let splatCount = 0, splatPositions = null, splatLoaded = false;
   let sortWorker = null, workerBusy = false, pendingSortView = null, lastSortKey = '';
   let roomCenter = [0, 1.35, 0];
   const cam = { x: 0, y: 1.35, z: 0.4, yaw: 0, pitch: -0.05 };
@@ -361,7 +475,6 @@
     gl.bindVertexArray(null);
     gridCount = gv.length / 3;
 
-    // 3DGS shader (loaded strictly on demand so smartboards allocate ZERO splat VRAM!)
     splatProg = makeProg(
       `#version 300 es
        precision highp float; precision highp int;
@@ -456,7 +569,23 @@
     ];
   }
 
-  // ---- GLB parser & surface ray-pick (for accurate Curator pin placement!) ----
+  // Fast base64 -> ArrayBuffer decode (chunked so smartboard main thread never stalls)
+  function b64ToBuffer(b64) {
+    const bin = atob(b64);
+    const len = bin.length;
+    const u8 = new Uint8Array(len);
+    let i = 0;
+    for (; i + 7 < len; i += 8) {
+      u8[i] = bin.charCodeAt(i); u8[i+1] = bin.charCodeAt(i+1);
+      u8[i+2] = bin.charCodeAt(i+2); u8[i+3] = bin.charCodeAt(i+3);
+      u8[i+4] = bin.charCodeAt(i+4); u8[i+5] = bin.charCodeAt(i+5);
+      u8[i+6] = bin.charCodeAt(i+6); u8[i+7] = bin.charCodeAt(i+7);
+    }
+    for (; i < len; i++) u8[i] = bin.charCodeAt(i);
+    return u8.buffer;
+  }
+
+  // ---- GLB parser ----
   function parseGlbBuffer(buf) {
     const dv = new DataView(buf);
     if (dv.getUint32(0, true) !== 0x46546C67 || dv.getUint32(4, true) !== 2) throw new Error('Geçersiz GLB');
@@ -493,7 +622,7 @@
     meshIdxCount = idxArr.length;
     meshVertCount = pa.count;
     meshVertsCpu = pos;
-    meshSizeMb = buf.byteLength / 1048576;
+    meshQuality = (meshIdxCount / 3 <= 45000) ? 'lite' : 'full';
     renderMode = 'mesh';
     updateModeBtns();
     dirty = true;
@@ -516,7 +645,9 @@
         if(d.t==='s'&&pos&&n>0){let mn=1e9,mx=-1e9;for(let i=0;i<n;i++){const k=(-(d.v2*pos[3*i]+d.v6*pos[3*i+1]+d.v10*pos[3*i+2]+d.v14)*4096)|0;keys[i]=k;if(k<mn)mn=k;if(k>mx)mx=k;}
         const inv=65535/Math.max(1,mx-mn);cnt.fill(0);for(let i=0;i<n;i++){const b=Math.min(65535,Math.max(0,((keys[i]-mn)*inv)|0));keys[i]=b;cnt[b]++;}
         let a=0;for(let i=0;i<65536;i++){st[i]=a;a+=cnt[i];}const o=new Int32Array(n);for(let i=0;i<n;i++)o[st[keys[i]]++]=i;self.postMessage(o.buffer,[o.buffer]);}};`;
-      sortWorker = new Worker(URL.createObjectURL(new Blob([code], { type: 'application/javascript' })));
+      const workerUrl = URL.createObjectURL(new Blob([code], { type: 'application/javascript' }));
+      sortWorker = new Worker(workerUrl);
+      URL.revokeObjectURL(workerUrl);
       sortWorker.onmessage = e => {
         const sorted = new Int32Array(e.data);
         if (sorted.length === splatCount) {
@@ -550,7 +681,6 @@
       if (!r.ok) throw new Error('HTTP ' + r.status);
       const buf = await r.arrayBuffer();
       const rawN = Math.floor(buf.byteLength / 32);
-      // Respect strict device LOD caps (Smartboard 100K, Mobile 180K, Desktop full!)
       const capN = tier === 'smartboard' ? 100000 : (tier === 'mobile' ? 180000 : rawN);
       const n = Math.min(rawN, capN);
       const fB = new Float32Array(buf), uB = new Uint8Array(buf);
@@ -574,7 +704,7 @@
       }
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, splatTex);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32UI, texW, texH, 0, gl.RGBA_INTEGER, gl.UNSIGNED_INT, td);
-      splatCount = n; splatSizeMb = buf.byteLength / 1048576; splatLoaded = true;
+      splatCount = n; splatLoaded = true;
       initSortWorker();
       renderMode = 'splat'; updateModeBtns(); bar.style.width = '100%';
       load.classList.add('hidden'); dirty = true;
@@ -591,9 +721,84 @@
     document.getElementById('btnSplat').classList.toggle('active', renderMode === 'splat');
     document.getElementById('btnGrid').classList.toggle('active', showGrid);
     const tierLbl = tier === 'smartboard' ? 'Akıllı Tahta (Uyku Modlu)' : (tier === 'mobile' ? 'Telefon (Özet)' : 'Bilgisayar (Tam)');
-    const geomLbl = renderMode === 'splat' && splatCount ? `${splatCount.toLocaleString('tr-TR')} Gaussian` : (meshIdxCount ? `${(meshIdxCount/3).toLocaleString('tr-TR')} üçgen` : 'Veri');
+    const lodTag = meshQuality === 'lite' ? ' LOD' : '';
+    const geomLbl = renderMode === 'splat' && splatCount
+      ? `${splatCount.toLocaleString('tr-TR')} Gaussian`
+      : (meshIdxCount ? `${(meshIdxCount/3).toLocaleString('tr-TR')} üçgen${lodTag}` : 'Veri');
     statTxt.textContent = `${tierLbl} • ${geomLbl} • ${museum.exhibits.length} eser`;
+    updateProgressBadge();
   }
+
+  // ---- Interactive 2D Room Mini-Map (zero idle CPU: drawn only when dirty!) ----
+  let minimapHits = [];
+  function drawMinimap() {
+    if (!showMinimap || !museum.minimap || !museum.minimap.walls) return;
+    const mm = museum.minimap;
+    const [xmin, xmax, zmin, zmax] = mm.bounds;
+    const W = minimapCanvas.width, H = minimapCanvas.height, pad = 14;
+    const spanX = Math.max(0.5, xmax - xmin), spanZ = Math.max(0.5, zmax - zmin);
+    const sc = Math.min((W - 2 * pad) / spanX, (H - 2 * pad) / spanZ);
+    const ox = (W - spanX * sc) * 0.5, oy = (H - spanZ * sc) * 0.5;
+    const toX = x => ox + (x - xmin) * sc;
+    const toY = z => oy + (z - zmin) * sc;
+
+    minimapCtx.fillStyle = '#090d14';
+    minimapCtx.fillRect(0, 0, W, H);
+
+    // Subtle wall outline dots
+    minimapCtx.fillStyle = '#475569';
+    for (const pt of mm.walls) {
+      minimapCtx.fillRect(Math.round(toX(pt[0])) - 1, Math.round(toY(pt[1])) - 1, 3, 3);
+    }
+
+    // Live visitor FOV wedge + position dot
+    const cx = toX(cam.x), cy = toY(cam.z);
+    const fx = Math.sin(cam.yaw), fz = -Math.cos(cam.yaw);
+    const ang = Math.atan2(fz, fx);
+    minimapCtx.fillStyle = 'rgba(212, 176, 106, 0.22)';
+    minimapCtx.beginPath();
+    minimapCtx.moveTo(cx, cy);
+    minimapCtx.arc(cx, cy, 24, ang - 0.52, ang + 0.52);
+    minimapCtx.closePath();
+    minimapCtx.fill();
+    minimapCtx.fillStyle = '#f8fafc';
+    minimapCtx.beginPath();
+    minimapCtx.arc(cx, cy, 3.5, 0, Math.PI * 2);
+    minimapCtx.fill();
+
+    // Numbered exhibit dots (matte brass = unvisited, sage = visited, bright brass = active)
+    minimapHits = [];
+    minimapCtx.font = 'bold 9.5px system-ui, sans-serif';
+    minimapCtx.textAlign = 'center';
+    minimapCtx.textBaseline = 'middle';
+    museum.exhibits.forEach((ex, i) => {
+      const px = toX(ex.anchor[0]), py = toY(ex.anchor[2]);
+      const isAct = ex.id === activeExhibitId && panelMode === 'exhibit';
+      const isVis = visitedIds.has(ex.id);
+      minimapHits.push({ id: ex.id, x: px, y: py });
+      minimapCtx.fillStyle = isAct ? '#d4b06a' : '#111827';
+      minimapCtx.strokeStyle = isAct ? '#f3dfb3' : (isVis ? '#6ee7b7' : '#d4b06a');
+      minimapCtx.lineWidth = isAct ? 2 : 1.5;
+      minimapCtx.beginPath();
+      minimapCtx.arc(px, py, isAct ? 8.5 : 7.5, 0, Math.PI * 2);
+      minimapCtx.fill();
+      minimapCtx.stroke();
+      minimapCtx.fillStyle = isAct ? '#0b0f17' : (isVis ? '#6ee7b7' : '#f5f2ea');
+      minimapCtx.fillText(String(ex.order || i + 1), px, py + 0.5);
+    });
+  }
+
+  minimapCanvas.addEventListener('click', e => {
+    const r = minimapCanvas.getBoundingClientRect();
+    const mx = (e.clientX - r.left) * (minimapCanvas.width / Math.max(1, r.width));
+    const my = (e.clientY - r.top) * (minimapCanvas.height / Math.max(1, r.height));
+    let best = null, bestD = 18;
+    for (const h of minimapHits) {
+      const d = Math.hypot(mx - h.x, my - h.y);
+      if (d < bestD) { bestD = d; best = h; }
+    }
+    if (best) { stopTour(); openExhibit(best.id, true); }
+  });
 
   // ---- Matte, non-glowing hotspot pins projected from 3D space ----
   let pinEls = [];
@@ -602,11 +807,13 @@
     pinEls = museum.exhibits.map((ex, i) => {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'pin' + (ex.id === activeExhibitId ? ' active' : '');
-      btn.innerHTML = `<span class="pin-num">${ex.order || (i + 1)}</span><span class="pin-lbl">${esc(ex.title)}</span>`;
-      btn.onclick = ev => { ev.stopPropagation(); openExhibit(ex.id, true); };
+      const isVis = visitedIds.has(ex.id);
+      btn.className = 'pin' + (isVis ? ' visited' : '') + (ex.id === activeExhibitId ? ' active' : '');
+      const num = ex.order || (i + 1);
+      btn.innerHTML = `<span class="pin-num">${isVis ? '✓' : num}</span><span class="pin-lbl">${esc(ex.title)}</span><span class="pin-dist"></span>`;
+      btn.onclick = ev => { ev.stopPropagation(); stopTour(); openExhibit(ex.id, true); };
       pinsLayer.appendChild(btn);
-      return { ex, el: btn };
+      return { ex, num, el: btn, distEl: btn.querySelector('.pin-dist'), numEl: btn.querySelector('.pin-num') };
     });
     updateModeBtns();
     dirty = true;
@@ -623,51 +830,126 @@
       if (ndcX < -1.05 || ndcX > 1.05 || ndcY < -1.05 || ndcY > 1.05) { item.el.style.display = 'none'; continue; }
       let sx = (ndcX * 0.5 + 0.5) * W;
       let sy = (0.5 - ndcY * 0.5) * H;
-      // Gentle anti-overlap nudge so calm pins never stack unreadably
       for (const p of placed) {
-        if (Math.abs(sx - p.x) < 110 && Math.abs(sy - p.y) < 30) sy = p.y - 34;
+        if (Math.abs(sx - p.x) < 116 && Math.abs(sy - p.y) < 30) sy = p.y - 34;
       }
       placed.push({ x: sx, y: sy });
+      const dist = Math.hypot(x - cam.x, y - cam.y, z - cam.z);
+      const isVis = visitedIds.has(item.ex.id);
+      const isAct = item.ex.id === activeExhibitId && panelMode === 'exhibit';
       item.el.style.display = 'inline-flex';
+      item.el.style.opacity = dist > 4.8 && !isAct ? '0.80' : '1';
       item.el.style.transform = `translate3d(${Math.round(sx - 14)}px, ${Math.round(sy - 14)}px, 0)`;
-      item.el.classList.toggle('active', item.ex.id === activeExhibitId && panelMode === 'exhibit');
+      item.el.classList.toggle('active', isAct);
+      item.el.classList.toggle('visited', isVis);
+      item.numEl.textContent = isVis && !isAct ? '✓' : String(item.num);
+      if (item.distEl) item.distEl.textContent = `${dist.toFixed(1)} m`;
+      item.el.title = `${item.ex.title} (${dist.toFixed(1)} m) — Tarihçeyi aç`;
     }
   }
 
-  // ---- Turkish offline Audio Guide (Web Speech API) ----
+  // ---- Smooth camera glide (disabled on Smartboard for 1-frame zero-lag response!) ----
+  function moveToPose(pose) {
+    if (!pose) return;
+    if (tier === 'smartboard') {
+      glide = null;
+      cam.x = pose.x; cam.y = pose.y; cam.z = pose.z; cam.yaw = pose.yaw; cam.pitch = pose.pitch;
+      dirty = true;
+      return;
+    }
+    let dyaw = pose.yaw - cam.yaw;
+    while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+    while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+    glide = {
+      startT: performance.now(),
+      dur: 360,
+      from: { x: cam.x, y: cam.y, z: cam.z, yaw: cam.yaw, pitch: cam.pitch },
+      to: { x: pose.x, y: pose.y, z: pose.z, yaw: cam.yaw + dyaw, pitch: pose.pitch },
+    };
+    dirty = true;
+  }
+
+  // ---- Turkish Offline Audio Guide + 1-Click Guided Auto-Tour ----
   function stopSpeech() { try { window.speechSynthesis?.cancel(); } catch (_) {} }
-  function speakExhibit(ex) {
+  function speakExhibit(ex, onDone) {
     stopSpeech();
-    if (!('speechSynthesis' in window)) return;
+    if (!('speechSynthesis' in window)) {
+      if (onDone) tourTimer = setTimeout(onDone, 7500);
+      return;
+    }
     const txt = `${ex.title}. ${ex.period ? ex.period + '. ' : ''}${ex.audio_script || ex.summary || ex.full_history}`;
     const u = new SpeechSynthesisUtterance(txt);
     u.lang = 'tr-TR';
-    u.rate = 0.96;
+    u.rate = 0.97;
+    if (onDone) {
+      let called = false;
+      const done = () => { if (!called) { called = true; onDone(); } };
+      u.onend = () => { tourTimer = setTimeout(done, 1400); };
+      u.onerror = () => { tourTimer = setTimeout(done, 4500); };
+      // Safety ceiling in case speechSynthesis never fires onend on headless/muted OS
+      tourTimer = setTimeout(done, Math.min(28000, Math.max(8000, txt.length * 85)));
+    }
     speechSynthesis.speak(u);
+  }
+
+  function stopTour() {
+    tourRunning = false;
+    if (tourTimer) { clearTimeout(tourTimer); tourTimer = null; }
+    stopSpeech();
+    const bt = document.getElementById('btnTour');
+    bt.classList.remove('active');
+    bt.textContent = '▶ Rehberli Tur';
+  }
+
+  function runTourStep(idx) {
+    if (!tourRunning || !museum.exhibits.length) { stopTour(); return; }
+    if (idx >= museum.exhibits.length) { stopTour(); return; }
+    const ex = museum.exhibits[idx];
+    openExhibit(ex.id, true);
+    speakExhibit(ex, () => {
+      if (tourRunning) runTourStep(idx + 1);
+    });
+  }
+
+  function toggleTour() {
+    if (tourRunning) { stopTour(); return; }
+    if (!museum.exhibits.length) return;
+    tourRunning = true;
+    const bt = document.getElementById('btnTour');
+    bt.classList.add('active');
+    bt.textContent = '⏹ Turu Durdur';
+    const curIdx = museum.exhibits.findIndex(e => e.id === activeExhibitId);
+    runTourStep(curIdx >= 0 ? curIdx : 0);
   }
 
   // ---- Exhibit Dossier / Mobile Concise / Smartboard Classroom Renderer ----
   function openExhibit(id, moveCam) {
     const ex = museum.exhibits.find(e => e.id === id);
     if (!ex) return;
-    stopSpeech();
+    if (!tourRunning) stopSpeech();
     activeExhibitId = ex.id;
+    activeGlossIdx = 0;
     panelMode = 'exhibit';
     mobileExpanded = false;
-    if (moveCam && ex.cam_pose) {
-      cam.x = ex.cam_pose.x; cam.y = ex.cam_pose.y; cam.z = ex.cam_pose.z;
-      cam.yaw = ex.cam_pose.yaw; cam.pitch = ex.cam_pose.pitch;
-    }
+    markVisited(ex.id);
+    if (moveCam && ex.cam_pose) moveToPose(ex.cam_pose);
     renderExhibitPanel(ex);
     panel.classList.remove('hidden');
     dirty = true;
   }
 
   function renderExhibitPanel(ex) {
-    document.getElementById('epCat').textContent = `${ex.order || 1}/${museum.exhibits.length} • ${ex.category || 'Eser'}`;
+    const eraTag = ex.era_short ? ` • ${ex.era_short}` : '';
+    document.getElementById('epCat').textContent = `${ex.order || 1}/${museum.exhibits.length} • ${ex.category || 'Eser'}${eraTag}`;
     document.getElementById('epTitle').textContent = ex.title;
     const body = document.getElementById('epBody');
     const acts = document.getElementById('epActions');
+
+    const photoHtml = ex.photo_thumb ? `
+      <div class="ep-photo">
+        <img src="${esc(ex.photo_thumb)}" alt="${esc(ex.title)}" />
+        <div class="ep-photo-cap"><b>Konum Fotoğrafı</b><br/>${esc(ex.photo_caption || 'Taranan kameradan kırpılmış görünüm')}</div>
+      </div>` : '';
 
     const metaHtml = `
       <div class="ep-meta">
@@ -677,51 +959,89 @@
         ${ex.origin ? `<div class="meta-cell"><div class="meta-k">Köken</div><div class="meta-v">${esc(ex.origin)}</div></div>` : ''}
       </div>`;
 
+    const hits = Array.isArray(ex.glossary_hits) ? ex.glossary_hits : [];
+    const curHit = hits[activeGlossIdx] || hits[0];
+    const glossHtml = hits.length ? `
+      <div class="ep-section">
+        <h4>Kavram Sözlüğü (Web'e Bakmadan Anla)</h4>
+        <div class="gloss-box">
+          <div class="gloss-chips">${hits.map((g, i) => `<button type="button" class="gloss-chip ${i === activeGlossIdx ? 'active' : ''}" data-gidx="${i}">${esc(g.term)}</button>`).join('')}</div>
+          <div class="gloss-def"><b>${esc(curHit.term)}:</b> ${esc(curHit.def)}</div>
+        </div>
+      </div>` : '';
+
+    const rels = Array.isArray(ex.related_exhibits) ? ex.related_exhibits : [];
+    const relHtml = rels.length ? `
+      <div class="ep-section">
+        <h4>İlgili / Yakın Eserler</h4>
+        <div class="rel-list">${rels.map(r => `
+          <button type="button" class="rel-btn" data-jump="${esc(r.id)}">
+            <span><b>${r.order}.</b> ${esc(r.title)}</span>
+            <span class="rel-reason">${esc(r.reason)}</span>
+          </button>`).join('')}</div>
+      </div>` : '';
+
     const sectionsHtml = (ex.sections || []).map(s => `<div class="ep-section"><h4>${esc(s.heading)}</h4><p>${esc(s.text)}</p></div>`).join('');
     const factsHtml = (ex.key_facts || []).length ? `<div class="ep-section"><h4>Öne Çıkan Bilgiler</h4><ul class="ep-facts">${ex.key_facts.map(f => `<li>${esc(f)}</li>`).join('')}</ul></div>` : '';
     const srcHtml = (ex.sources || []).length ? `<div class="ep-src"><b>Kaynakça:</b> ${ex.sources.map(esc).join(' • ')}</div>` : '';
 
     if (tier === 'smartboard') {
-      // Classroom high-legibility bullets + expandable full dossier
       const bul = (ex.smartboard_bullets || []).map(b => `<li>${esc(b)}</li>`).join('');
       body.innerHTML = `
         <ul class="ep-bullets">${bul}</ul>
+        ${photoHtml}
         <div class="ep-summary">${esc(ex.summary || ex.mobile_summary)}</div>
         ${metaHtml}
+        ${glossHtml}
         ${sectionsHtml}
+        ${relHtml}
         ${srcHtml}`;
     } else if (tier === 'mobile') {
-      // Intentionally concise on phones! User taps to expand deep history.
+      // Intentionally concise on phones by default; user expands full history & glossary on tap
       body.innerHTML = `
         <div class="ep-summary">${esc(ex.mobile_summary || ex.summary)}</div>
         ${metaHtml}
-        <button id="toggleMobMore">${mobileExpanded ? '▲ Detayı Gizle' : '▼ Detaylı Tarihçeyi Oku'}</button>
+        <button type="button" id="toggleMobMore">${mobileExpanded ? '▲ Detayı Gizle' : '▼ Detaylı Tarihçeyi & Sözlüğü Oku'}</button>
         <div class="mobile-details ${mobileExpanded ? '' : 'collapsed'}">
+          ${photoHtml}
           <div class="ep-section"><h4>Tarihçe</h4><p>${esc(ex.full_history)}</p></div>
+          ${glossHtml}
           ${sectionsHtml}
           ${factsHtml}
+          ${relHtml}
           ${srcHtml}
         </div>`;
       const tm = document.getElementById('toggleMobMore');
       if (tm) tm.onclick = () => { mobileExpanded = !mobileExpanded; renderExhibitPanel(ex); };
     } else {
-      // Desktop: full encyclopedic dossier, camera remains 100% unlocked!
       const readMin = Math.max(1, Math.round((ex.reading_time_sec || 60) / 60));
       body.innerHTML = `
+        ${photoHtml}
         <div class="ep-summary">${esc(ex.summary)}</div>
         ${metaHtml}
+        ${glossHtml}
         <div class="ep-section"><h4>Tarihçe (~${readMin} dk okuma)</h4><p>${esc(ex.full_history)}</p></div>
         ${sectionsHtml}
         ${factsHtml}
+        ${relHtml}
         ${srcHtml}`;
     }
 
+    body.querySelectorAll('[data-gidx]').forEach(b => {
+      b.onclick = () => { activeGlossIdx = Number(b.dataset.gidx) || 0; renderExhibitPanel(ex); };
+    });
+    body.querySelectorAll('[data-jump]').forEach(b => {
+      b.onclick = () => { stopTour(); openExhibit(b.dataset.jump, true); };
+    });
+
     acts.innerHTML = `
-      <button id="actSpeak">🔊 Sesli Dinle</button>
-      <button id="actStop">⏹ Dur</button>
-      ${!offlineMode ? `<button id="actDel" style="margin-left:auto;color:#fca5a5;">Sil</button>` : ''}`;
+      <button type="button" id="actSpeak">🔊 Sesli Dinle</button>
+      <button type="button" id="actStop">⏹ Dur</button>
+      ${!offlineMode ? `<button type="button" id="actEdit">Düzenle</button><button type="button" id="actDel" style="margin-left:auto;color:#fca5a5;">Sil</button>` : ''}`;
     document.getElementById('actSpeak').onclick = () => speakExhibit(ex);
     document.getElementById('actStop').onclick = stopSpeech;
+    const editBtn = document.getElementById('actEdit');
+    if (editBtn) editBtn.onclick = () => openCuratorForm(ex.anchor, ex);
     const delBtn = document.getElementById('actDel');
     if (delBtn) delBtn.onclick = async () => {
       museum.exhibits = museum.exhibits.filter(e => e.id !== ex.id);
@@ -731,18 +1051,79 @@
     };
   }
 
+  // ---- Offline Turkish-Aware Search + Spatial/Chronological Exhibit Index ----
+  function findSnippet(ex, qLow) {
+    if (!qLow) return ex.mobile_summary || ex.summary || '';
+    const pools = [ex.summary, ex.material, ex.full_history, ...(ex.glossary_hits || []).map(g => `${g.term}: ${g.def}`)];
+    for (const txt of pools) {
+      const lo = trLower(txt);
+      const pos = lo.indexOf(qLow);
+      if (pos >= 0) {
+        const s = Math.max(0, pos - 38), e = Math.min(txt.length, pos + qLow.length + 78);
+        return (s > 0 ? '…' : '') + txt.slice(s, e).trim() + (e < txt.length ? '…' : '');
+      }
+    }
+    return ex.mobile_summary || '';
+  }
+
+  function renderListResults() {
+    const qLow = trLower(listQuery.trim());
+    let rows = museum.exhibits.slice();
+    if (listSort === 'era') {
+      rows.sort((a, b) => (a.era_year ?? 9999) - (b.era_year ?? 9999));
+    } else {
+      rows.sort((a, b) => (a.order ?? 999) - (b.order ?? 999));
+    }
+    if (qLow) {
+      rows = rows.filter(ex => {
+        const blob = trLower([
+          ex.title, ex.category, ex.period, ex.material, ex.origin, ex.summary, ex.full_history,
+          ...(ex.key_facts || []),
+          ...(ex.glossary_hits || []).map(g => g.term + ' ' + g.def),
+          ...(ex.sections || []).map(s => s.heading + ' ' + s.text),
+        ].join(' '));
+        return blob.includes(qLow);
+      });
+    }
+    const listWrap = document.getElementById('exListRows');
+    if (!listWrap) return;
+    if (!rows.length) {
+      listWrap.innerHTML = `<div class="stat-txt">"${esc(listQuery)}" ile eşleşen eser bulunamadı.</div>`;
+      return;
+    }
+    listWrap.innerHTML = rows.map(ex => {
+      const visMark = visitedIds.has(ex.id) ? '✓ ' : '';
+      return `
+        <button type="button" class="list-row" data-eid="${esc(ex.id)}">
+          <div class="list-row-top">
+            <span><b>${visMark}${ex.order}.</b> ${esc(ex.title)}</span>
+            <span style="font-size:11px;color:#d4b06a;white-space:nowrap;">${esc(ex.era_short || ex.period || '')}</span>
+          </div>
+          <div class="list-snip">${esc(findSnippet(ex, qLow))}</div>
+        </button>`;
+    }).join('');
+    listWrap.querySelectorAll('[data-eid]').forEach(b => b.onclick = () => { stopTour(); openExhibit(b.dataset.eid, true); });
+  }
+
   function openListPanel() {
     stopSpeech(); panelMode = 'list';
-    document.getElementById('epCat').textContent = 'REHBER';
+    document.getElementById('epCat').textContent = 'REHBER & ÇEVRİMDIŞI ARAMA';
     document.getElementById('epTitle').textContent = `Müze Eserleri (${museum.exhibits.length})`;
     const body = document.getElementById('epBody');
-    body.innerHTML = `<div class="list-chip">${museum.exhibits.map((ex, i) => `
-      <button class="list-row" data-eid="${esc(ex.id)}">
-        <span><b>${ex.order || i+1}.</b> ${esc(ex.title)}</span>
-        <span style="font-size:11px;color:#9fb0c4;">${esc(ex.period || '')}</span>
-      </button>`).join('')}</div>`;
-    body.querySelectorAll('[data-eid]').forEach(b => b.onclick = () => openExhibit(b.dataset.eid, true));
-    document.getElementById('epActions').innerHTML = `<button id="dlJsonBtn">⬇ JSON İndir</button>`;
+    body.innerHTML = `
+      <input id="searchExInput" class="search-in" placeholder="Eserlerde ara (kaşık, şimşir, zümrüt, İznik, kemha…)" value="${esc(listQuery)}" />
+      <div class="sort-tabs">
+        <button type="button" id="sortTour" class="${listSort === 'tour' ? 'active' : ''}">Mekânsal Tur</button>
+        <button type="button" id="sortEra" class="${listSort === 'era' ? 'active' : ''}">Kronolojik (15.→19. yy)</button>
+      </div>
+      <div class="list-chip" id="exListRows"></div>`;
+    const inp = document.getElementById('searchExInput');
+    inp.oninput = () => { listQuery = inp.value; renderListResults(); };
+    document.getElementById('sortTour').onclick = () => { listSort = 'tour'; openListPanel(); };
+    document.getElementById('sortEra').onclick = () => { listSort = 'era'; openListPanel(); };
+    renderListResults();
+
+    document.getElementById('epActions').innerHTML = `<button type="button" id="dlJsonBtn">⬇ JSON İndir</button>`;
     document.getElementById('dlJsonBtn').onclick = () => {
       const a = document.createElement('a');
       const url = URL.createObjectURL(new Blob([JSON.stringify(museum, null, 2)], { type: 'application/json' }));
@@ -753,27 +1134,29 @@
     panel.classList.remove('hidden');
   }
 
-  function openCuratorForm(anchor) {
+  function openCuratorForm(anchor, existing = null) {
     pendingAnchor = anchor;
+    editingExhibitId = existing ? existing.id : null;
     panelMode = 'curator';
     document.getElementById('epCat').textContent = 'KÜRATÖR';
-    document.getElementById('epTitle').textContent = 'Yeni Eser Pini Ekle';
+    document.getElementById('epTitle').textContent = existing ? 'Eseri Düzenle' : 'Yeni Eser Pini Ekle';
     document.getElementById('epBody').innerHTML = `
-      <div class="stat-txt">Seçilen 3D nokta: [${anchor.map(v => v.toFixed(2)).join(', ')}] m</div>
-      <div class="form-field"><label>Eser Başlığı *</label><input id="cfTitle" placeholder="ör. Gümüş Şamdan"/></div>
-      <div class="form-field"><label>Kategori</label><input id="cfCat" placeholder="ör. Hazine / Mutfak"/></div>
-      <div class="form-field"><label>Dönem / Tarih</label><input id="cfPeriod" placeholder="ör. 18. yüzyıl, Osmanlı"/></div>
-      <div class="form-field"><label>Malzeme</label><input id="cfMat" placeholder="ör. Gümüş, sedef, şimşir"/></div>
-      <div class="form-field"><label>Ölçüler</label><input id="cfDim" placeholder="ör. 24 cm"/></div>
-      <div class="form-field"><label>Köken</label><input id="cfOrig" placeholder="ör. İstanbul"/></div>
-      <div class="form-field"><label>Kısa Özet</label><textarea id="cfSum" placeholder="Telefon ve hızlı bakış için 1–2 cümle…"></textarea></div>
-      <div class="form-field"><label>Detaylı Tarihçe</label><textarea id="cfHist" style="min-height:110px;" placeholder="Eserin tüm tarihçesini buraya yazın…"></textarea></div>`;
-    document.getElementById('epActions').innerHTML = `<button id="cfSave" class="active">Kaydet ve Sabitle</button>`;
+      <div class="stat-txt">3D nokta: [${anchor.map(v => Number(v).toFixed(2)).join(', ')}] m</div>
+      <div class="form-field"><label>Eser Başlığı *</label><input id="cfTitle" placeholder="ör. Gümüş Şamdan" value="${esc(existing?.title || '')}"/></div>
+      <div class="form-field"><label>Kategori</label><input id="cfCat" placeholder="ör. Hazine / Mutfak" value="${esc(existing?.category || '')}"/></div>
+      <div class="form-field"><label>Dönem / Tarih</label><input id="cfPeriod" placeholder="ör. 18. yüzyıl, Osmanlı" value="${esc(existing?.period || '')}"/></div>
+      <div class="form-field"><label>Malzeme</label><input id="cfMat" placeholder="ör. Gümüş, sedef, şimşir" value="${esc(existing?.material || '')}"/></div>
+      <div class="form-field"><label>Ölçüler</label><input id="cfDim" placeholder="ör. 24 cm" value="${esc(existing?.dimensions || '')}"/></div>
+      <div class="form-field"><label>Köken</label><input id="cfOrig" placeholder="ör. İstanbul" value="${esc(existing?.origin || '')}"/></div>
+      <div class="form-field"><label>Kısa Özet</label><textarea id="cfSum" placeholder="Telefon ve hızlı bakış için 1–2 cümle…">${esc(existing?.summary || '')}</textarea></div>
+      <div class="form-field"><label>Detaylı Tarihçe</label><textarea id="cfHist" style="min-height:110px;" placeholder="Eserin tüm tarihçesini buraya yazın…">${esc(existing?.full_history || '')}</textarea></div>`;
+    document.getElementById('epActions').innerHTML = `<button type="button" id="cfSave" class="active">Kaydet ve Sabitle</button>`;
     document.getElementById('cfSave').onclick = async () => {
       const title = document.getElementById('cfTitle').value.trim();
       if (!title) { alert('Eser başlığı zorunludur.'); return; }
       const item = {
-        id: title.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 32) || ('eser_' + Date.now()),
+        ...(existing || {}),
+        id: existing ? existing.id : (title.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 32) || ('eser_' + Date.now())),
         title,
         category: document.getElementById('cfCat').value.trim() || 'Eser',
         period: document.getElementById('cfPeriod').value.trim(),
@@ -782,16 +1165,24 @@
         origin: document.getElementById('cfOrig').value.trim(),
         summary: document.getElementById('cfSum').value.trim(),
         full_history: document.getElementById('cfHist').value.trim() || document.getElementById('cfSum').value.trim(),
-        anchor: pendingAnchor
+        anchor: pendingAnchor,
+        auto_proposed: false,
       };
-      museum.exhibits.push(item);
+      if (editingExhibitId) {
+        const idx = museum.exhibits.findIndex(e => e.id === editingExhibitId);
+        if (idx >= 0) museum.exhibits[idx] = item; else museum.exhibits.push(item);
+      } else {
+        museum.exhibits.push(item);
+      }
       await saveExhibits();
       curating = false;
       document.body.classList.remove('curating');
       document.getElementById('btnCurate').classList.remove('active');
       document.getElementById('curatorBar').classList.add('hidden');
       rebuildPinDom();
-      openExhibit(museum.exhibits[museum.exhibits.length - 1].id, false);
+      const targetId = editingExhibitId || museum.exhibits[museum.exhibits.length - 1].id;
+      editingExhibitId = null;
+      openExhibit(targetId, false);
     };
     panel.classList.remove('hidden');
   }
@@ -806,7 +1197,6 @@
     } catch (_) {}
   }
 
-  // Pick nearest visible 3D mesh surface along a clicked screen pixel (zero floating pins!)
   function pickSurfaceAt(clientX, clientY) {
     const rect = canvas.getBoundingClientRect();
     const nx = ((clientX - rect.left) / rect.width) * 2 - 1;
@@ -838,68 +1228,141 @@
     return [cam.x + dx * 1.6, cam.y + dy * 1.6, cam.z + dz * 1.6];
   }
 
-  // ---- Input controls (camera stays 100% unlocked while reading on Desktop!) ----
+  // ---- Input controls (Desktop camera stays 100% unlocked + full 2-finger touch pinch/pan!) ----
   const keys = new Set();
   addEventListener('keydown', e => {
     const tag = (e.target && e.target.tagName) || '';
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if (e.code === 'Escape') { stopTour(); panel.classList.add('hidden'); panelMode = null; dirty = true; return; }
+    if (e.code === 'KeyM') { showMinimap = !showMinimap; updateMinimapVisibility(); return; }
+    if (e.key === ',') { document.getElementById('btnPrev').click(); return; }
+    if (e.key === '.') { document.getElementById('btnNext').click(); return; }
+    glide = null;
     keys.add(e.code);
   });
   addEventListener('keyup', e => keys.delete(e.code));
 
-  let dragging = false, downX = 0, downY = 0, lx = 0, ly = 0;
+  const ptrs = new Map();
+  let downX = 0, downY = 0, prevPinchDist = 0, prevMidX = 0, prevMidY = 0;
+
   canvas.addEventListener('pointerdown', e => {
-    dragging = true; downX = lx = e.clientX; downY = ly = e.clientY;
+    glide = null;
+    ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
     canvas.setPointerCapture(e.pointerId);
+    if (ptrs.size === 1) {
+      downX = e.clientX; downY = e.clientY;
+    } else if (ptrs.size === 2) {
+      const [a, b] = [...ptrs.values()];
+      prevPinchDist = Math.hypot(a.x - b.x, a.y - b.y);
+      prevMidX = (a.x + b.x) * 0.5;
+      prevMidY = (a.y + b.y) * 0.5;
+    }
   });
   canvas.addEventListener('pointerup', e => {
+    const wasSingle = ptrs.size === 1;
     const moved = Math.hypot(e.clientX - downX, e.clientY - downY);
-    dragging = false;
-    if (curating && moved < 6) openCuratorForm(pickSurfaceAt(e.clientX, e.clientY));
+    ptrs.delete(e.pointerId);
+    if (ptrs.size < 2) prevPinchDist = 0;
+    if (wasSingle && curating && moved < 6) openCuratorForm(pickSurfaceAt(e.clientX, e.clientY));
   });
+  canvas.addEventListener('pointercancel', e => { ptrs.delete(e.pointerId); if (ptrs.size < 2) prevPinchDist = 0; });
   canvas.addEventListener('pointermove', e => {
-    if (!dragging) return;
-    cam.yaw += (e.clientX - lx) * 0.0045;
-    cam.pitch = Math.max(-1.42, Math.min(1.42, cam.pitch + (e.clientY - ly) * 0.0045));
-    lx = e.clientX; ly = e.clientY; dirty = true;
+    const prev = ptrs.get(e.pointerId);
+    if (!prev) return;
+    const dx = e.clientX - prev.x, dy = e.clientY - prev.y;
+    ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (ptrs.size === 1) {
+      cam.yaw += dx * 0.0045;
+      cam.pitch = Math.max(-1.42, Math.min(1.42, cam.pitch + dy * 0.0045));
+      dirty = true;
+    } else if (ptrs.size === 2) {
+      const [a, b] = [...ptrs.values()];
+      const dist = Math.hypot(a.x - b.x, a.y - b.y);
+      const midX = (a.x + b.x) * 0.5, midY = (a.y + b.y) * 0.5;
+      if (prevPinchDist > 0) {
+        const walk = (dist - prevPinchDist) * 0.0085;
+        cam.x += Math.sin(cam.yaw) * walk;
+        cam.z += -Math.cos(cam.yaw) * walk;
+        const strafe = -(midX - prevMidX) * 0.004;
+        cam.x += Math.cos(cam.yaw) * strafe;
+        cam.z += Math.sin(cam.yaw) * strafe;
+        cam.y = Math.max(0.45, Math.min(2.55, cam.y + (midY - prevMidY) * 0.004));
+      }
+      prevPinchDist = dist; prevMidX = midX; prevMidY = midY;
+      dirty = true;
+    }
   });
   canvas.addEventListener('wheel', e => {
-    e.preventDefault();
+    e.preventDefault(); glide = null;
     const step = -Math.sign(e.deltaY) * 0.22;
     cam.x += Math.sin(cam.yaw) * step; cam.z += -Math.cos(cam.yaw) * step; dirty = true;
   }, { passive: false });
 
   tierSelect.onchange = () => { tier = tierSelect.value; applyTierClasses(); };
-  document.getElementById('epClose').onclick = () => { stopSpeech(); panel.classList.add('hidden'); panelMode = null; dirty = true; };
+  document.getElementById('epClose').onclick = () => { stopTour(); panel.classList.add('hidden'); panelMode = null; dirty = true; };
   document.getElementById('btnMesh').onclick = () => { renderMode = 'mesh'; updateModeBtns(); dirty = true; };
   document.getElementById('btnSplat').onclick = () => ensureSplatLoaded();
   document.getElementById('btnGrid').onclick = () => { showGrid = !showGrid; updateModeBtns(); dirty = true; };
+  document.getElementById('btnMap').onclick = () => { showMinimap = !showMinimap; updateMinimapVisibility(); };
   document.getElementById('btnList').onclick = openListPanel;
-  document.getElementById('btnCenter').onclick = () => { cam.x = roomCenter[0]; cam.y = 1.35; cam.z = roomCenter[2]; cam.yaw = 0; cam.pitch = -0.04; dirty = true; };
+  document.getElementById('btnTour').onclick = toggleTour;
+  document.getElementById('btnCenter').onclick = () => { stopTour(); moveToPose({ x: roomCenter[0], y: 1.35, z: roomCenter[2], yaw: 0, pitch: -0.04 }); };
   document.getElementById('btnCurate').onclick = () => {
     curating = !curating;
     document.body.classList.toggle('curating', curating);
     document.getElementById('btnCurate').classList.toggle('active', curating);
     document.getElementById('curatorBar').classList.toggle('hidden', !curating);
   };
+  document.getElementById('btnAutoPropose').onclick = async () => {
+    if (offlineMode || !sid) return;
+    try {
+      const r = await fetch(`/api/propose_exhibits/${encodeURIComponent(sid)}`, { method: 'POST' });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const prop = await r.json();
+      if (prop.exhibits) {
+        museum = prop;
+        document.getElementById('museumTitle').textContent = museum.museum_title;
+        document.getElementById('museumSubtitle').textContent = museum.museum_subtitle;
+        rebuildPinDom();
+        updateMinimapVisibility();
+        openListPanel();
+      }
+    } catch (e) { alert('Otomatik öneri başarısız: ' + e.message); }
+  };
   document.getElementById('btnPrev').onclick = () => {
     if (!museum.exhibits.length) return;
+    stopTour();
     const i = museum.exhibits.findIndex(e => e.id === activeExhibitId);
     const n = i <= 0 ? museum.exhibits.length - 1 : i - 1;
     openExhibit(museum.exhibits[n].id, true);
   };
   document.getElementById('btnNext').onclick = () => {
     if (!museum.exhibits.length) return;
+    stopTour();
     const i = museum.exhibits.findIndex(e => e.id === activeExhibitId);
     openExhibit(museum.exhibits[(i + 1) % museum.exhibits.length].id, true);
   };
   document.getElementById('loadClose').onclick = () => document.getElementById('loading').classList.add('hidden');
 
-  // ---- Render Loop (IDLE-SLEEP on smartboards & when camera is stationary!) ----
+  // ---- Render Loop (IDLE-SLEEP on smartboards & whenever camera is still!) ----
   let prevT = performance.now();
   function drawFrame(now) {
     const dt = Math.min(0.05, (now - prevT) / 1000);
     prevT = now;
+
+    if (glide) {
+      const t = Math.min(1, (now - glide.startT) / glide.dur);
+      const ease = 1 - Math.pow(1 - t, 3);
+      cam.x = glide.from.x + (glide.to.x - glide.from.x) * ease;
+      cam.y = glide.from.y + (glide.to.y - glide.from.y) * ease;
+      cam.z = glide.from.z + (glide.to.z - glide.from.z) * ease;
+      cam.yaw = glide.from.yaw + (glide.to.yaw - glide.from.yaw) * ease;
+      cam.pitch = glide.from.pitch + (glide.to.pitch - glide.from.pitch) * ease;
+      dirty = true;
+      if (t >= 1) glide = null;
+    }
+
     if (keys.size > 0) {
       const spd = (keys.has('ShiftLeft') || keys.has('ShiftRight') ? 2.5 : 1.25) * dt;
       const fx = Math.sin(cam.yaw), fz = -Math.cos(cam.yaw), rx = Math.cos(cam.yaw), rz = Math.sin(cam.yaw);
@@ -910,6 +1373,7 @@
       if (keys.has('KeyE')) { cam.y += spd; dirty = true; }
       if (keys.has('KeyQ')) { cam.y -= spd; dirty = true; }
     }
+
     if (dirty && gl) {
       dirty = false;
       const view = getViewMatrix();
@@ -939,6 +1403,7 @@
         }
       }
       projectPins(proj, view);
+      drawMinimap();
     }
     requestAnimationFrame(drawFrame);
   }
@@ -952,19 +1417,30 @@
         museum = window.__OFFLINE_MUSEUM__;
         if (window.__OFFLINE_GLB_B64__) {
           loadBar.style.width = '50%'; loadMsg.textContent = 'Gömülü 3D oda açılıyor…';
-          const bin = atob(window.__OFFLINE_GLB_B64__);
-          const u8 = new Uint8Array(bin.length);
-          for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
-          if (gl) parseGlbBuffer(u8.buffer);
+          if (gl) {
+            meshQuality = 'lite';
+            parseGlbBuffer(b64ToBuffer(window.__OFFLINE_GLB_B64__));
+          }
         }
       } else {
-        loadBar.style.width = '20%'; loadMsg.textContent = 'Eser tarihçeleri yükleniyor…';
+        loadBar.style.width = '20%'; loadMsg.textContent = 'Eser tarihçeleri ve sözlük yükleniyor…';
         const er = await fetch(`/api/exhibits/${encodeURIComponent(sid)}`);
         if (er.ok) museum = await er.json();
         loadBar.style.width = '55%'; loadMsg.textContent = '3D oda modeli yükleniyor…';
         if (gl) {
-          const mr = await fetch(`/api/recon_file/${encodeURIComponent(sid)}/ODA_TSDF_MESH.glb`);
-          if (mr.ok) parseGlbBuffer(await mr.arrayBuffer());
+          // Smartboard & Mobile automatically prefer ultra-fast LOD mesh (~0.6 MB vs 4.9 MB!)
+          const preferLite = tier !== 'desktop';
+          let mr = preferLite ? await fetch(`/api/recon_file/${encodeURIComponent(sid)}/ODA_TSDF_MESH_LITE.glb`) : null;
+          if (mr && mr.ok) {
+            meshQuality = 'lite';
+            parseGlbBuffer(await mr.arrayBuffer());
+          } else {
+            mr = await fetch(`/api/recon_file/${encodeURIComponent(sid)}/ODA_TSDF_MESH.glb`);
+            if (mr.ok) {
+              meshQuality = 'full';
+              parseGlbBuffer(await mr.arrayBuffer());
+            }
+          }
         }
       }
     } catch (e) {
@@ -982,8 +1458,8 @@
       cam.x = roomCenter[0]; cam.y = 1.35; cam.z = roomCenter[2] + 0.4;
     }
     rebuildPinDom();
+    updateMinimapVisibility();
     if (museum.exhibits.length) {
-      // Face Exhibit #1 cleanly on first load without opening modal automatically
       const p0 = museum.exhibits[0].cam_pose;
       if (p0) { cam.x = p0.x; cam.y = p0.y; cam.z = p0.z; cam.yaw = p0.yaw; cam.pitch = p0.pitch; }
     }
@@ -995,8 +1471,22 @@
   }
 
   window.__museumQA = {
-    openExhibit, setTier: t => { tier = t; applyTierClasses(); },
-    getState: () => ({ tier, renderMode, exhibits: museum.exhibits.length, activeExhibitId, panelMode, offlineMode })
+    openExhibit,
+    openList: openListPanel,
+    search: q => { listQuery = q; openListPanel(); },
+    setTier: t => { tier = t; applyTierClasses(); },
+    toggleMinimap: () => { showMinimap = !showMinimap; updateMinimapVisibility(); },
+    startTour: () => { if (!tourRunning) toggleTour(); },
+    stopTour,
+    getState: () => ({
+      tier, renderMode, meshQuality,
+      exhibits: museum.exhibits.length,
+      visited: visitedIds.size,
+      activeExhibitId, panelMode, offlineMode,
+      hasMinimap: Boolean(museum.minimap),
+      statTxt: statTxt.textContent,
+      tourRunning,
+    }),
   };
   boot();
 })();

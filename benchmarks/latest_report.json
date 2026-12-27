@@ -2,7 +2,7 @@
   {
     "check": "py_compile",
     "ok": true,
-    "detail": "38 Python files"
+    "detail": "39 Python files"
   },
   {
     "check": "colab_notebooks",
@@ -27,7 +27,7 @@
   {
     "check": "export_mesh_glb",
     "ok": true,
-    "detail": "400 tris, 0.02 MB"
+    "detail": "400 tris, 0.01 MB"
   },
   {
     "check": "prune_ply",
@@ -87,6 +87,11 @@
   {
     "check": "v5_virtual_museum",
     "ok": true,
-    "detail": "4/4 snapped, TSP ordered, offline=0.1 MB, museum JS OK"
+    "detail": "5/5 snapped, 24 glossary, minimap=154 pts, offline=0.13 MB, museum JS+matte CSS OK"
+  },
+  {
+    "check": "v51_mesh_lod_and_proposer",
+    "ok": true,
+    "detail": "QEM LOD 5832->1080 tris (3.49x, u16), auto-proposed 4 hotspots"
   }
 ]

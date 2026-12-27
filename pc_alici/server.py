@@ -993,14 +993,38 @@ class YakalaHandler(BaseHTTPRequestHandler):
             demo_file = Path(__file__).resolve().parent / "museum_data" / "topkapi_demo_exhibits.json"
             src_file = ex_file if ex_file.is_file() else demo_file
             if not src_file.is_file():
-                self._send_json(200, {"schema": "hibrit-museum-v1", "museum_title": sid, "exhibits": []})
+                self._send_json(200, {"schema": "hibrit-museum-v2", "museum_title": sid, "exhibits": []})
                 return
             try:
+                glb_p = find_session_file(sdir, "ODA_TSDF_MESH.glb")
+                cache_key = (
+                    sid,
+                    str(src_file),
+                    src_file.stat().st_mtime_ns,
+                    glb_p.stat().st_mtime_ns if glb_p and glb_p.is_file() else 0,
+                )
+                cached = getattr(YakalaHandler, "_museum_cache", {}).get(cache_key)
+                if cached is not None:
+                    self._send_json(200, cached)
+                    return
                 sys.path.insert(0, str(ROOT / "hybrid"))
                 from museum_curator import validate_and_enrich_exhibits
                 raw_ex = json.loads(src_file.read_text(encoding="utf-8"))
-                glb_p = find_session_file(sdir, "ODA_TSDF_MESH.glb")
-                enriched = validate_and_enrich_exhibits(raw_ex, glb_path=glb_p, reorder_tour=(src_file == demo_file))
+                rdir = glb_p.parent if glb_p else best_recon_dir(sdir)
+                sp_dir = next((c for c in (rdir / "sparse" / "0", rdir / "sparse_metric") if c.is_dir()), None)
+                im_dir = (rdir / "images") if (rdir / "images").is_dir() else None
+                enriched = validate_and_enrich_exhibits(
+                    raw_ex,
+                    glb_path=glb_p,
+                    reorder_tour=(src_file == demo_file),
+                    sparse_dir=sp_dir,
+                    images_dir=im_dir,
+                )
+                if not hasattr(YakalaHandler, "_museum_cache"):
+                    YakalaHandler._museum_cache = {}
+                if len(YakalaHandler._museum_cache) > 16:
+                    YakalaHandler._museum_cache.clear()
+                YakalaHandler._museum_cache[cache_key] = enriched
                 self._send_json(200, enriched)
             except Exception as exc:
                 self._send_json(400, {"error": str(exc)})
@@ -1012,18 +1036,27 @@ class YakalaHandler(BaseHTTPRequestHandler):
             if not sdir.is_dir() or SESSIONS_DIR.resolve() not in sdir.parents:
                 self._send_json(404, {"error": "Oturum bulunamadı"})
                 return
+            qparams = urllib.parse.parse_qs(parsed.query)
+            full_mesh = (qparams.get("quality", ["lite"])[0] == "full")
             ex_file = sdir / "museum_exhibits.json"
             demo_file = Path(__file__).resolve().parent / "museum_data" / "topkapi_demo_exhibits.json"
             src_file = ex_file if ex_file.is_file() else demo_file
             raw_ex = json.loads(src_file.read_text(encoding="utf-8")) if src_file.is_file() else {"museum_title": sid, "exhibits": []}
             glb_p = find_session_file(sdir, "ODA_TSDF_MESH.glb")
             out_dir = best_recon_dir(sdir)
-            out_html = out_dir / "SANAL_MUZE_CEVRIMDISI.html"
+            out_name = "SANAL_MUZE_TAM_DETAY.html" if full_mesh else "SANAL_MUZE_CEVRIMDISI.html"
+            out_html = out_dir / out_name
             try:
                 sys.path.insert(0, str(ROOT / "hybrid"))
                 from export_museum_html import export_offline_museum_html
-                export_offline_museum_html(out_html, raw_ex, glb_path=glb_p, max_embed_glb_mb=8.0)
-                self._send_file(200, out_html, "text/html; charset=utf-8", {"Content-Disposition": f'attachment; filename="{sid}_SANAL_MUZE.html"'})
+                export_offline_museum_html(
+                    out_html,
+                    raw_ex,
+                    glb_path=glb_p,
+                    max_embed_glb_mb=8.0,
+                    smartboard_lite=not full_mesh,
+                )
+                self._send_file(200, out_html, "text/html; charset=utf-8", {"Content-Disposition": f'attachment; filename="{sid}_{out_name}"'})
             except Exception as exc:
                 self._send_json(400, {"error": str(exc)})
             return
@@ -1061,7 +1094,7 @@ class YakalaHandler(BaseHTTPRequestHandler):
             fname = safe_filename(urllib.parse.unquote(rest[1]))
             allowed = {
                 "ODA_3D_ONIZLEME.html", "EKSIKLIK_ANALIZ_RAPORU.html", "ODA_3DGS_TEMIZ.ply", "ODA_3DGS_METRIK.ply", "ODA_3DGS_SUPERSPLAT.ply",
-                "ODA_3DGS_SH0.ply", "ODA_3DGS_KOMPAKT.splat", "ODA_3DGS_HAVASIZ_TEMIZ.ply", "ODA_3DGS_HAVASIZ_KOMPAKT.splat", "ODA_MESH.glb", "ODA_TSDF_MESH.glb", "ODA_KAT_PLANI.svg",
+                "ODA_3DGS_SH0.ply", "ODA_3DGS_KOMPAKT.splat", "ODA_3DGS_HAVASIZ_TEMIZ.ply", "ODA_3DGS_HAVASIZ_KOMPAKT.splat", "ODA_MESH.glb", "ODA_TSDF_MESH.glb", "ODA_TSDF_MESH_LITE.glb", "ODA_KAT_PLANI.svg",
                 "ODA_3DGS_MODELI.ply", "room_points.ply", "ODA_COLMAP_GSPLAT_HAZIR.zip",
                 "ODA_COLMAP_GSPLAT_V2_HAZIR.zip", "ODA_COLMAP_GSPLAT_V3_HAZIR.zip", "ODA_V2_ULTRA_HAZIR.zip", "ODA_V2_ULTRA_MASKELI_HAZIR.zip", "ODA_V3_FUSED_HAZIR.zip",
                 "completeness_report.json", "report.json", "metric_scale_report.json", "occlusion_preview.jpg", "occlusion_report.json",
@@ -1173,18 +1206,53 @@ class YakalaHandler(BaseHTTPRequestHandler):
                 return
             try:
                 length = int(self.headers.get("Content-Length", "0"))
-                if length <= 0 or length > 262144:
-                    raise ValueError("Geçersiz müze JSON boyutu (max 256 KB)")
+                if length <= 0 or length > 524288:
+                    raise ValueError("Geçersiz müze JSON boyutu (max 512 KB)")
                 raw_ex = json.loads(self.rfile.read(length).decode("utf-8"))
                 sys.path.insert(0, str(ROOT / "hybrid"))
                 from museum_curator import validate_and_enrich_exhibits
                 glb_p = find_session_file(sdir, "ODA_TSDF_MESH.glb")
-                enriched = validate_and_enrich_exhibits(raw_ex, glb_path=glb_p, reorder_tour=False)
+                rdir = glb_p.parent if glb_p else best_recon_dir(sdir)
+                sp_dir = next((c for c in (rdir / "sparse" / "0", rdir / "sparse_metric") if c.is_dir()), None)
+                im_dir = (rdir / "images") if (rdir / "images").is_dir() else None
+                enriched = validate_and_enrich_exhibits(raw_ex, glb_path=glb_p, reorder_tour=False, sparse_dir=sp_dir, images_dir=im_dir)
                 ex_file = sdir / "museum_exhibits.json"
                 tmp_file = sdir / "museum_exhibits.json.tmp"
                 tmp_file.write_text(json.dumps(enriched, ensure_ascii=False, indent=2), encoding="utf-8")
                 tmp_file.replace(ex_file)
+                if hasattr(YakalaHandler, "_museum_cache"):
+                    YakalaHandler._museum_cache.clear()
                 self._send_json(200, enriched)
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
+            return
+
+        if path.startswith("/api/propose_exhibits/"):
+            sid = safe_filename(urllib.parse.unquote(path.removeprefix("/api/propose_exhibits/")))
+            sdir = (SESSIONS_DIR / sid).resolve()
+            if not sdir.is_dir() or SESSIONS_DIR.resolve() not in sdir.parents:
+                self._send_json(404, {"error": "Oturum bulunamadı"})
+                return
+            glb_p = find_session_file(sdir, "ODA_TSDF_MESH.glb")
+            if glb_p is None:
+                self._send_json(404, {"error": "Öneri için önce 3D TSDF oda modeli (.glb) üretilmeli"})
+                return
+            try:
+                sys.path.insert(0, str(ROOT / "hybrid"))
+                from museum_curator import attach_real_photo_thumbs, propose_museum_hotspots
+                prop = propose_museum_hotspots(glb_p, max_hotspots=5)
+                rdir = glb_p.parent
+                sp_dir = next((c for c in (rdir / "sparse" / "0", rdir / "sparse_metric") if c.is_dir()), None)
+                im_dir = (rdir / "images") if (rdir / "images").is_dir() else None
+                if sp_dir and im_dir:
+                    prop["audit"]["photo_thumbs"] = attach_real_photo_thumbs(prop, glb_p, sp_dir, im_dir)
+                ex_file = sdir / "museum_exhibits.json"
+                tmp_file = sdir / "museum_exhibits.json.tmp"
+                tmp_file.write_text(json.dumps(prop, ensure_ascii=False, indent=2), encoding="utf-8")
+                tmp_file.replace(ex_file)
+                if hasattr(YakalaHandler, "_museum_cache"):
+                    YakalaHandler._museum_cache.clear()
+                self._send_json(200, prop)
             except Exception as exc:
                 self._send_json(400, {"error": str(exc)})
             return
