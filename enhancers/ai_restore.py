@@ -43,7 +43,15 @@ def ensure_weight(name: str) -> Path:
     p = WEIGHTS / name
     if not p.exists() or p.stat().st_size < 1_000_000:
         print(f"[weights] indiriliyor: {name}")
-        urllib.request.urlretrieve(URLS[name], p)
+        tmp = p.with_suffix(p.suffix + ".part")
+        try:
+            urllib.request.urlretrieve(URLS[name], tmp)
+            if tmp.stat().st_size < 1_000_000:
+                raise RuntimeError(f"Indirilen agirlik eksik: {name}")
+            tmp.replace(p)
+        except Exception:
+            tmp.unlink(missing_ok=True)
+            raise
     return p
 
 

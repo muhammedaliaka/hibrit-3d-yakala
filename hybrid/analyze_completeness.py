@@ -15,6 +15,7 @@ Outputs:
 from __future__ import annotations
 
 import argparse
+import html as _html
 import json
 import math
 from pathlib import Path
@@ -37,7 +38,10 @@ def read_ply_fast(ply_path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray, l
         hdr = hdr_bytes.decode("ascii")
         props = [l.split()[-1] for l in hdr.splitlines() if l.startswith("property float ")]
         verts = int([l for l in hdr.splitlines() if l.startswith("element vertex ")][0].split()[-1])
-        data = np.fromfile(f, dtype=np.float32, count=verts * len(props)).reshape(verts, len(props))
+        raw = np.fromfile(f, dtype=np.float32, count=verts * len(props))
+        if raw.size != verts * len(props):
+            raise ValueError(f"PLY boyutu uyusmuyor: {raw.size} != {verts * len(props)}")
+        data = raw.reshape(verts, len(props))
     idx = {name: i for i, name in enumerate(props)}
     xyz = data[:, [idx["x"], idx["y"], idx["z"]]]
     opac_logit = data[:, idx["opacity"]]
@@ -344,7 +348,7 @@ def write_html_report(rep: dict, out_html: Path) -> None:
     cs = rep["camera_stats"]
     sb = rep["subscores"]
     act_html = "".join(
-        f'<div class="act act-{a["priority"].lower()}"><div class="act-h"><span>{a["priority"]}</span><b>{a["title"]}</b></div><p>{a["detail"]}</p></div>'
+        f'<div class="act act-{_html.escape(a["priority"].lower())}"><div class="act-h"><span>{_html.escape(a["priority"])}</span><b>{_html.escape(a["title"])}</b></div><p>{_html.escape(a["detail"])}</p></div>'
         for a in rep["actions"]
     ) or '<div class="act act-ok"><b>✅ Büyük eksiklik bulunmadı!</b></div>'
 
@@ -363,7 +367,7 @@ def write_html_report(rep: dict, out_html: Path) -> None:
         </div>"""
 
     html = f"""<!doctype html><html lang="tr"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>3D Eksiklik Analizi — {rep['session_id']}</title>
+<title>3D Eksiklik Analizi — {_html.escape(str(rep['session_id']))}</title>
 <style>
   body{{margin:0;font-family:system-ui,sans-serif;background:#070a10;color:#e2e8f0;padding:22px;}}
   .wrap{{max-width:980px;margin:0 auto;}}

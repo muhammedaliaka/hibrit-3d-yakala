@@ -2,6 +2,7 @@
 window.ZipBuilder = class ZipBuilder {
   constructor() {
     this.entries = [];
+    this.seenNames = new Set();
     this.encoder = new TextEncoder();
   }
 
@@ -25,7 +26,17 @@ window.ZipBuilder = class ZipBuilder {
   }
 
   addBytes(name, uint8) {
-    this.entries.push({ nameBytes: this.encoder.encode(name), data: uint8, crc: ZipBuilder.crc32(uint8) });
+    let finalName = String(name || 'item.bin');
+    if (this.seenNames.has(finalName)) {
+      const dot = finalName.lastIndexOf('.');
+      const stem = dot > 0 ? finalName.slice(0, dot) : finalName;
+      const ext = dot > 0 ? finalName.slice(dot) : '';
+      let k = 2;
+      while (this.seenNames.has(`${stem}_${k}${ext}`)) k++;
+      finalName = `${stem}_${k}${ext}`;
+    }
+    this.seenNames.add(finalName);
+    this.entries.push({ nameBytes: this.encoder.encode(finalName), data: uint8, crc: ZipBuilder.crc32(uint8) });
   }
 
   addText(name, text) {

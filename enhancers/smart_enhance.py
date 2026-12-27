@@ -176,6 +176,9 @@ def run_smart_enhance(
             continue
         profiles.append((p, analyze_frame_metrics(bgr)))
 
+    if not profiles:
+        raise RuntimeError(f"Okunabilir gorsel bulunamadi: {input_dir}")
+
     sharp_all = np.array([m["sharpness"] for _, m in profiles])
     tex_all = np.array([m["texture"] for _, m in profiles])
     noise_all = np.array([m["noise_sigma"] for _, m in profiles])

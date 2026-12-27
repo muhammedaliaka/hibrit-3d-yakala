@@ -532,9 +532,10 @@
     if (vision.textureScore < 18) warnings.push('düz_duvar');
 
     const url = URL.createObjectURL(blob);
+    active.nextPhotoSeq = Math.max(active.nextPhotoSeq || 0, active.photos.length) + 1;
     const photo = {
       id: `p_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      name: `img_${String(active.photos.length + 1).padStart(4, '0')}.jpg`,
+      name: `img_${String(active.nextPhotoSeq).padStart(4, '0')}.jpg`,
       ts: new Date().toISOString(),
       source,
       blob,
@@ -719,6 +720,7 @@
           const im = new Image();
           await new Promise((res, rej) => { im.onload = res; im.onerror = rej; im.src = url; });
           const va = window.VisionAnalyzer.analyzeFrame(im);
+          im.onload = null; im.onerror = null; im.src = '';
           vision = { ...va, sharpness: d.sharpness || va.sharpness, meanLuma: d.meanLuma || va.meanLuma };
           const ch = window.VisionAnalyzer.assessClusterCompatibility(vision, active.photos, others);
           health = { ...ch, label: `${ch.label} • f=${d.focalMm.toFixed(2)}mm ${d.locked ? '🔒' : ''}` };
@@ -890,10 +892,16 @@
       if (file.type.startsWith('image/')) {
         const img = new Image();
         const url = URL.createObjectURL(file);
-        await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = url; });
-        const vision = window.VisionAnalyzer.analyzeFrame(img);
-        URL.revokeObjectURL(url);
-        registerPhotoBlob(file, vision, 'gallery');
+        try {
+          await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = url; });
+          const vision = window.VisionAnalyzer.analyzeFrame(img);
+          registerPhotoBlob(file, vision, 'gallery');
+        } catch (_) {
+          showToast(`⚠️ Görsel okunamadı: ${file.name}`);
+        } finally {
+          img.onload = null; img.onerror = null; img.src = '';
+          URL.revokeObjectURL(url);
+        }
       } else if (file.type.startsWith('video/')) {
         state.videos.push({
           id: `v_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
@@ -970,7 +978,7 @@
       box.className = 'gal-cluster';
       const head = document.createElement('div');
       head.className = 'gal-cluster-head';
-      head.innerHTML = `<span>${c.name} (${c.photos.length} foto)</span><span style="font-size:11px;color:${c.health?.level === 'danger' ? '#fca5a5' : c.health?.level === 'warn' ? '#fde68a' : '#6ee7b7'}">${c.health?.label || ''}</span>`;
+      head.innerHTML = `<span>${escHtml(c.name)} (${c.photos.length} foto)</span><span style="font-size:11px;color:${c.health?.level === 'danger' ? '#fca5a5' : c.health?.level === 'warn' ? '#fde68a' : '#6ee7b7'}">${escHtml(c.health?.label || '')}</span>`;
       box.appendChild(head);
 
       const grid = document.createElement('div');
@@ -978,14 +986,16 @@
       c.photos.forEach((p, idx) => {
         const item = document.createElement('div');
         item.className = 'gal-item';
-        const tag = p.warnings.length ? `⚠️ ${p.warnings[0]}` : `N:${p.vision.sharpness}`;
-        item.innerHTML = `<img src="${p.url}" alt="" /><span class="gal-tag">${tag}</span>`;
+        const tag = (p.warnings && p.warnings.length) ? `⚠️ ${escHtml(p.warnings[0])}` : `N:${escHtml(p.vision?.sharpness ?? '—')}`;
+        item.innerHTML = `<img src="${escHtml(p.url)}" alt="" /><span class="gal-tag">${tag}</span>`;
         const del = document.createElement('button');
         del.className = 'gal-del';
         del.textContent = '×';
         del.onclick = () => {
           if (isNativeCam2 && p.nativeFile) fetch(`/__cam/media/${encodeURIComponent(p.nativeFile)}`, { method: 'DELETE' }).catch(() => {});
+          if (p.url && p.url.startsWith('blob:')) URL.revokeObjectURL(p.url);
           c.photos.splice(idx, 1);
+          if (!c.photos.length) c.health = { level: 'warn', label: 'Boş küme — köprü kare çek!' };
           saveSession();
           renderGalleryModal();
           renderUI();
@@ -1003,7 +1013,7 @@
       state.videos.forEach((v, idx) => {
         const row = document.createElement('div');
         row.style.cssText = 'display:flex;justify-content:space-between;align-items:center;font-size:12px;color:#cbd5e1;';
-        row.innerHTML = `<span>🎥 ${v.name} ${v.durationSec ? `(${v.durationSec} sn)` : ''} ${v.codec === 'HEVC' ? '• 4K' : ''} ${v.imuSamples ? `• ${v.imuSamples} IMU` : ''}</span>`;
+        row.innerHTML = `<span>🎥 ${escHtml(v.name)} ${v.durationSec ? `(${escHtml(v.durationSec)} sn)` : ''} ${v.codec === 'HEVC' ? '• 4K' : ''} ${v.imuSamples ? `• ${escHtml(v.imuSamples)} IMU` : ''}</span>`;
         const del = document.createElement('button');
         del.className = 'btn-secondary';
         del.style.cssText = 'padding:4px 8px;font-size:11px;';
@@ -1011,6 +1021,7 @@
         del.onclick = () => {
           if (isNativeCam2 && v.nativeFile) fetch(`/__cam/media/${encodeURIComponent(v.nativeFile)}`, { method: 'DELETE' }).catch(() => {});
           if (isNativeCam2 && v.imuFile) fetch(`/__cam/media/${encodeURIComponent(v.imuFile)}`, { method: 'DELETE' }).catch(() => {});
+          if (v.url && v.url.startsWith('blob:')) URL.revokeObjectURL(v.url);
           state.videos.splice(idx, 1); saveSession(); renderGalleryModal(); renderUI();
         };
         row.appendChild(del);
@@ -1126,7 +1137,8 @@
         if (!p.nativeFile && p.blob) {
           const fname = `gal_${p.id}_${p.name}`.replace(/[^A-Za-z0-9._-]/g, '_');
           const r = await fetch(`/__cam/stage?name=${encodeURIComponent(fname)}`, { method: 'POST', body: p.blob });
-          if (r.ok) p.nativeFile = fname;
+          if (!r.ok) throw new Error(`Foto hazırlanamadı (${p.name}): HTTP ${r.status}`);
+          p.nativeFile = fname;
         }
       }
     }
@@ -1134,7 +1146,8 @@
       if (!v.nativeFile && v.blob) {
         const fname = `gal_${v.id}_${v.name}`.replace(/[^A-Za-z0-9._-]/g, '_');
         const r = await fetch(`/__cam/stage?name=${encodeURIComponent(fname)}`, { method: 'POST', body: v.blob });
-        if (r.ok) v.nativeFile = fname;
+        if (!r.ok) throw new Error(`Video hazırlanamadı (${v.name}): HTTP ${r.status}`);
+        v.nativeFile = fname;
       }
     }
   }
@@ -1389,10 +1402,12 @@
         return;
       } catch (_) {}
     }
+    const dlUrl = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
+    a.href = dlUrl;
     a.download = filename;
     a.click();
+    setTimeout(() => URL.revokeObjectURL(dlUrl), 10000);
     $('zipStatus').textContent = `✅ İndirildi: ${filename} (${(blob.size / 1048576).toFixed(2)} MB) — Drive’a atabilirsin!`;
   };
 
@@ -1468,6 +1483,9 @@
     state.nextClusterNum = 2;
     state.loopClosed = false;
     state.startAzimuthDeg = null;
+    state.recSpinDeg = 0;
+    state.whipPanCount = 0;
+    state.maxRecSpeed = 0;
     resetDomeUI();
     saveSession();
     renderUI();

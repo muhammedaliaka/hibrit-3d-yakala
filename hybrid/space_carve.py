@@ -142,9 +142,12 @@ def space_carve_ply(
         ir = {p: i for i, p in enumerate(p_raw)}
         xyz_raw = a_raw[:, [ir["x"], ir["y"], ir["z"]]].astype(np.float64)
         raw_rot = (xyz_raw * s_fac) @ R_lvl.T
-        shift_y = float(np.median(xyz_ply[:, 1]) - np.median(raw_rot[:, 1]))
-        # Invert: xyz_ply = (xyz_colmap * s_fac) @ R_lvl.T + [0, shift_y, 0]
-        xyz_col = ((xyz_ply - np.array([0.0, shift_y, 0.0])) @ R_lvl) / s_fac
+        # Invert full 3D shift [dx, dy, dz] applied by metric_scale.py --yup (not just Y!)
+        if len(xyz_ply) == len(raw_rot):
+            shift_xyz = np.median(xyz_ply - raw_rot, axis=0)
+        else:
+            shift_xyz = np.median(xyz_ply, axis=0) - np.median(raw_rot, axis=0)
+        xyz_col = ((xyz_ply - shift_xyz[None, :]) @ R_lvl) / s_fac
     else:
         xyz_col = xyz_ply
 

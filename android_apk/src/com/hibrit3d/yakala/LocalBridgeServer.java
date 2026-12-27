@@ -169,6 +169,7 @@ public class LocalBridgeServer {
             String fullTarget = parts[1];
 
             long contentLength = 0;
+            String reqOrigin = null;
             String line;
             while ((line = readLine(in)) != null && !line.isEmpty()) {
                 int colon = line.indexOf(':');
@@ -177,8 +178,15 @@ public class LocalBridgeServer {
                     String hv = line.substring(colon + 1).trim();
                     if ("content-length".equals(hk)) {
                         try { contentLength = Long.parseLong(hv); } catch (NumberFormatException ignored) {}
+                    } else if ("origin".equals(hk)) {
+                        reqOrigin = hv;
                     }
                 }
+            }
+            // Block cross-site pages from invoking local camera/upload endpoints on loopback!
+            if (reqOrigin != null && !reqOrigin.isEmpty() && !reqOrigin.startsWith("http://127.0.0.1") && !reqOrigin.startsWith("http://localhost")) {
+                sendResponse(out, 403, "Forbidden", "application/json; charset=utf-8", "{\"error\":\"Harici origin engellendi\"}".getBytes(StandardCharsets.UTF_8));
+                return;
             }
 
             String path = fullTarget;
@@ -247,7 +255,7 @@ public class LocalBridgeServer {
             }
         }
         File outFile = new File(dir, safe);
-        long remaining = contentLength;
+        long remaining = Math.min(contentLength, 2L * 1024L * 1024L * 1024L);
         byte[] buf = new byte[65536];
         try (FileOutputStream fos = new FileOutputStream(outFile)) {
             while (remaining > 0) {
@@ -257,6 +265,9 @@ public class LocalBridgeServer {
                 fos.write(buf, 0, r);
                 remaining -= r;
             }
+        } catch (IOException e) {
+            outFile.delete();
+            throw e;
         }
         return outFile;
     }
@@ -281,20 +292,22 @@ public class LocalBridgeServer {
 
     private boolean isPrivateLanHost(String host) {
         if (host == null) return false;
-        String h = host.toLowerCase(Locale.ROOT);
-        if (h.equals("localhost") || h.startsWith("127.") || h.startsWith("192.168.") || h.startsWith("10.")) {
-            return true;
-        }
-        if (h.startsWith("172.")) {
-            String[] p = h.split("\\.");
-            if (p.length >= 2) {
-                try {
-                    int sec = Integer.parseInt(p[1]);
-                    return sec >= 16 && sec <= 31;
-                } catch (NumberFormatException ignored) {}
+        String h = host.toLowerCase(Locale.ROOT).trim();
+        if (h.equals("localhost")) return true;
+        // Strict IPv4 literal parsing blocks spoofed hostnames like "192.168.1.evil.com"!
+        String[] parts = h.split("\\.");
+        if (parts.length != 4) return false;
+        int[] o = new int[4];
+        try {
+            for (int i = 0; i < 4; i++) {
+                if (parts[i].isEmpty() || parts[i].length() > 3) return false;
+                o[i] = Integer.parseInt(parts[i]);
+                if (o[i] < 0 || o[i] > 255) return false;
             }
+        } catch (NumberFormatException e) {
+            return false;
         }
-        return false;
+        return o[0] == 127 || o[0] == 10 || (o[0] == 192 && o[1] == 168) || (o[0] == 172 && o[1] >= 16 && o[1] <= 31);
     }
 
     private String getPhoneLanIp() {
@@ -562,8 +575,10 @@ public class LocalBridgeServer {
 
         try {
             JSONObject manifest = new JSONObject(reqBuf.toString("UTF-8"));
+            java.util.Set<String> seenEntries = new java.util.HashSet<>();
             try (ZipOutputStream zos = new ZipOutputStream(new FileOutputStream(zipFile))) {
                 addBytesStored(zos, "session_manifest.json", manifest.toString(2).getBytes(StandardCharsets.UTF_8));
+                seenEntries.add("session_manifest.json");
                 JSONArray clusters = manifest.optJSONArray("clusters");
                 if (clusters != null) {
                     for (int ci = 0; ci < clusters.length(); ci++) {
@@ -573,9 +588,10 @@ public class LocalBridgeServer {
                         for (int pi = 0; pi < photos.length(); pi++) {
                             JSONObject p = photos.getJSONObject(pi);
                             String nf = p.optString("nativeFile", "");
-                            if (!nf.isEmpty()) {
+                            String ep = p.optString("path", "");
+                            if (!nf.isEmpty() && !ep.isEmpty() && seenEntries.add(ep)) {
                                 File src = new File(cam2.getMediaDir(), nf.replaceAll("[^A-Za-z0-9._-]", "_"));
-                                if (src.exists()) addFileStored(zos, p.getString("path"), src);
+                                if (src.exists()) addFileStored(zos, ep, src);
                             }
                         }
                     }
@@ -585,15 +601,17 @@ public class LocalBridgeServer {
                     for (int vi = 0; vi < videos.length(); vi++) {
                         JSONObject v = videos.getJSONObject(vi);
                         String nf = v.optString("nativeFile", "");
-                        if (!nf.isEmpty()) {
+                        String ep = v.optString("path", "");
+                        if (!nf.isEmpty() && !ep.isEmpty() && seenEntries.add(ep)) {
                             File src = new File(cam2.getMediaDir(), nf.replaceAll("[^A-Za-z0-9._-]", "_"));
-                            if (src.exists()) addFileStored(zos, v.getString("path"), src);
+                            if (src.exists()) addFileStored(zos, ep, src);
                         }
                         if (v.has("imuFile")) {
-                            String imf = v.optString("imuFile", "");
-                            if (!imf.isEmpty()) {
-                                File imSrc = new File(cam2.getMediaDir(), imf.replaceAll("[^A-Za-z0-9._-]", "_"));
-                                if (imSrc.exists()) addFileStored(zos, "videos/" + imf, imSrc);
+                            String imf = v.optString("imuFile", "").replaceAll("[^A-Za-z0-9._-]", "_");
+                            String imEp = "videos/" + imf;
+                            if (!imf.isEmpty() && seenEntries.add(imEp)) {
+                                File imSrc = new File(cam2.getMediaDir(), imf);
+                                if (imSrc.exists()) addFileStored(zos, imEp, imSrc);
                             }
                         }
                     }

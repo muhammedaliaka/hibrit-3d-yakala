@@ -179,6 +179,8 @@ public class NativeCamera2Controller implements SensorEventListener {
 
     // Still capture latch
     private final Object photoLock = new Object();
+    private final java.util.concurrent.atomic.AtomicBoolean photoInFlight = new java.util.concurrent.atomic.AtomicBoolean(false);
+    private boolean surfaceCallbackAdded = false;
     private CountDownLatch pendingPhotoLatch;
     private AtomicReference<String> pendingPhotoResult;
     private String pendingPhotoName;
@@ -405,7 +407,10 @@ public class NativeCamera2Controller implements SensorEventListener {
         hasHwStepDetector = stepDet != null;
         if (stepDet != null) sensorManager.registerListener(this, stepDet, SensorManager.SENSOR_DELAY_FASTEST);
 
-        surfaceView.getHolder().addCallback(surfaceCallback);
+        if (!surfaceCallbackAdded) {
+            surfaceView.getHolder().addCallback(surfaceCallback);
+            surfaceCallbackAdded = true;
+        }
         if (surfaceReady || (surfaceView.getHolder().getSurface() != null && surfaceView.getHolder().getSurface().isValid())) {
             surfaceReady = true;
             configureTransform(surfaceView.getWidth(), surfaceView.getHeight());
@@ -1021,12 +1026,49 @@ public class NativeCamera2Controller implements SensorEventListener {
         return capturePhoto(false);
     }
 
+    private int clampEncoderBitrate(boolean hevc, int desiredBps) {
+        try {
+            String mime = hevc ? "video/hevc" : "video/avc";
+            android.media.MediaCodecList list = new android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS);
+            int bestMax = 0;
+            for (android.media.MediaCodecInfo info : list.getCodecInfos()) {
+                if (!info.isEncoder()) continue;
+                for (String t : info.getSupportedTypes()) {
+                    if (t.equalsIgnoreCase(mime)) {
+                        android.media.MediaCodecInfo.VideoCapabilities vc = info.getCapabilitiesForType(t).getVideoCapabilities();
+                        if (vc != null && vc.getBitrateRange() != null) {
+                            bestMax = Math.max(bestMax, vc.getBitrateRange().getUpper());
+                        }
+                    }
+                }
+            }
+            if (bestMax > 0) return Math.min(desiredBps, bestMax);
+        } catch (Exception ignored) {}
+        return desiredBps;
+    }
+
+    private boolean hasHardwareEncoder(String mime) {
+        try {
+            android.media.MediaCodecList list = new android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS);
+            for (android.media.MediaCodecInfo info : list.getCodecInfos()) {
+                if (!info.isEncoder()) continue;
+                for (String t : info.getSupportedTypes()) {
+                    if (t.equalsIgnoreCase(mime)) return true;
+                }
+            }
+        } catch (Exception ignored) {}
+        return false;
+    }
+
     public String capturePhoto(boolean smartWait) {
         if (!active || cameraDevice == null || captureSession == null || jpegReader == null) {
             return "{\"ok\":false,\"error\":\"Native Camera2 hazır değil\"}";
         }
         if (recording) {
             return "{\"ok\":false,\"error\":\"Video kaydı sırasında fotoğraf çekilemez\"}";
+        }
+        if (!photoInFlight.compareAndSet(false, true)) {
+            return "{\"ok\":false,\"error\":\"Önceki kare kaydediliyor, 1 sn bekle\"}";
         }
         // Smart sharp shutter: if moving fast (>20 deg/s), wait up to 450 ms for shake to settle!
         if (smartWait && gyroDegS > 20f) {
@@ -1052,6 +1094,8 @@ public class NativeCamera2Controller implements SensorEventListener {
             latch.await(6000, TimeUnit.MILLISECONDS);
         } catch (Exception e) {
             return "{\"ok\":false,\"error\":\"" + safeEsc(e.getMessage()) + "\"}";
+        } finally {
+            photoInFlight.set(false);
         }
         return ref.get();
     }
@@ -1112,6 +1156,8 @@ public class NativeCamera2Controller implements SensorEventListener {
             currentImuName = "vid2_" + stamp + "_imu.csv";
             maxRecSpeedDegS = 0f;
             walkSteps = 0;
+            lastStepMs = 0L;
+            gravMagEma = 9.81f;
             imuSampleCount = 0L;
 
             try {
@@ -1122,12 +1168,16 @@ public class NativeCamera2Controller implements SensorEventListener {
                 imuWriter = null;
             }
 
+            boolean realHevc = useHevc && hasHardwareEncoder("video/hevc");
+            int safeBitrate = clampEncoderBitrate(realHevc, videoBitrate);
+            videoBitrate = safeBitrate;
             mediaRecorder = new MediaRecorder();
             mediaRecorder.setVideoSource(MediaRecorder.VideoSource.SURFACE);
             mediaRecorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
             mediaRecorder.setOutputFile(currentVideoFile.getAbsolutePath());
-            mediaRecorder.setVideoEncoder(useHevc ? MediaRecorder.VideoEncoder.HEVC : MediaRecorder.VideoEncoder.H264);
-            mediaRecorder.setVideoEncodingBitRate(videoBitrate);
+            mediaRecorder.setVideoEncoder(realHevc ? MediaRecorder.VideoEncoder.HEVC : MediaRecorder.VideoEncoder.H264);
+            useHevc = realHevc;
+            mediaRecorder.setVideoEncodingBitRate(safeBitrate);
             mediaRecorder.setVideoFrameRate(targetVideoFps);
             mediaRecorder.setVideoSize(videoW, videoH);
             mediaRecorder.setOrientationHint(sensorOrientation);
@@ -1141,7 +1191,10 @@ public class NativeCamera2Controller implements SensorEventListener {
             synchronized (camLock) {
                 myEpoch = cameraEpoch;
                 dev = cameraDevice;
-                if (dev == null) return "{\"ok\":false,\"error\":\"Camera2 hazır değil\"}";
+                if (dev == null) {
+                    releaseRecorder();
+                    return "{\"ok\":false,\"error\":\"Camera2 hazır değil\"}";
+                }
             }
             final CaptureRequest.Builder req = dev.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
             req.addTarget(previewSurface);
@@ -1325,7 +1378,15 @@ public class NativeCamera2Controller implements SensorEventListener {
 
     private String safeEsc(String s) {
         if (s == null) return "";
-        return s.replace("\\", "\\\\").replace("\"", "'").replace("\n", " ");
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '\\') sb.append("\\\\");
+            else if (c == '"') sb.append('\'');
+            else if (c < 0x20) sb.append(' ');
+            else sb.append(c);
+        }
+        return sb.toString();
     }
 
     @Override

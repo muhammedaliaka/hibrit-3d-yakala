@@ -25,8 +25,11 @@ import argparse
 import json
 import math
 import shutil
+import sys
 import time
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import cv2
 import numpy as np
@@ -55,7 +58,9 @@ def undistort_to_pinhole(data: Path, work: Path) -> Path:
         return data
 
     out = work / "undistorted"
-    sig = f"{sparse.resolve()}|{len(list((data / 'images').glob('*')))}"
+    sig_src = sparse / "points3D.bin" if (sparse / "points3D.bin").is_file() else (sparse / "cameras.bin" if (sparse / "cameras.bin").is_file() else sparse)
+    mtime_tag = int(sig_src.stat().st_mtime) if sig_src.exists() else 0
+    sig = f"{sparse.resolve()}|{len(list((data / 'images').glob('*')))}|{mtime_tag}"
     sig_file = out / ".source_sig"
     if (out / "sparse").exists() and (out / "images").exists() and sig_file.exists() and sig_file.read_text(encoding="utf-8").strip() == sig:
         print("[data] Onceki undistort ciktisi yeniden kullaniliyor.")
@@ -545,7 +550,9 @@ def train(args) -> None:
         if use_2dgs and render_distort is not None and step >= 1000:
             loss = loss + 0.01 * render_distort.mean()
         if use_2dgs and render_normals is not None and surf_normals is not None and step >= 1500:
-            n_err = (1.0 - (render_normals * surf_normals).sum(dim=-1)) * (alphas[..., 0] > 0.5).float()
+            rn = render_normals if render_normals.ndim == 4 else render_normals[None]
+            sn = surf_normals if surf_normals.ndim == 4 else surf_normals[None]
+            n_err = (1.0 - (rn * sn).sum(dim=-1)) * (alphas[..., 0] > 0.5).float()
             loss = loss + 0.05 * n_err.mean()
         # Camera free-space carving loss: forbids spawning opaque wall pieces inside empty camera air!
         if free_space_r > 0:

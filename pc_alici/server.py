@@ -19,6 +19,7 @@ import ipaddress
 import json
 import mimetypes
 import re
+import shutil
 import socket
 import ssl
 import subprocess
@@ -154,15 +155,17 @@ def safe_filename(name: str) -> str:
     return clean or f"oturum_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.zip"
 
 
-def safe_extract_zip(zip_path: Path, dest_dir: Path) -> None:
-    """Extract ZIP archive strictly inside dest_dir (blocks zip-slip paths)."""
+def safe_extract_zip(zip_path: Path, dest_dir: Path, max_total_bytes: int = 6 * 1024 * 1024 * 1024) -> None:
+    """Extract ZIP archive strictly inside dest_dir (blocks zip-slip paths & zip bombs)."""
     dest_resolved = dest_dir.resolve()
+    total_out = 0
     with zipfile.ZipFile(zip_path, "r") as zf:
         for member in zf.infolist():
+            total_out += max(0, int(member.file_size))
+            if total_out > max_total_bytes:
+                raise ValueError("ZIP açılmış boyutu güvenlik sınırını (6 GiB) aşıyor")
             member_path = (dest_dir / member.filename).resolve()
-            if not str(member_path).startswith(str(dest_resolved) + "\\") and not str(
-                member_path
-            ).startswith(str(dest_resolved) + "/") and member_path != dest_resolved:
+            if dest_resolved not in member_path.parents and member_path != dest_resolved:
                 raise ValueError(f"Güvenli olmayan ZIP yolu engellendi: {member.filename}")
             if member.is_dir():
                 member_path.mkdir(parents=True, exist_ok=True)
@@ -998,7 +1001,13 @@ class YakalaHandler(BaseHTTPRequestHandler):
             if fpath is None:
                 self._send_json(404, {"error": "Dosya bulunamadı"})
                 return
-            ctype = "text/html; charset=utf-8" if fname.endswith(".html") else "application/json; charset=utf-8" if fname.endswith(".json") else "application/octet-stream"
+            ctype = (
+                "text/html; charset=utf-8" if fname.endswith(".html")
+                else "application/json; charset=utf-8" if fname.endswith(".json")
+                else "image/jpeg" if fname.endswith((".jpg", ".jpeg"))
+                else "model/gltf-binary" if fname.endswith(".glb")
+                else "application/octet-stream"
+            )
             extra = {"Content-Disposition": f'attachment; filename="{fname}"'} if fname.endswith((".ply", ".zip")) else None
             self._send_bytes(200, fpath.read_bytes(), ctype, extra)
             return
@@ -1062,9 +1071,10 @@ class YakalaHandler(BaseHTTPRequestHandler):
             try:
                 length = int(self.headers.get("Content-Length", "0"))
                 body = json.loads(self.rfile.read(length).decode("utf-8")) if length > 0 else {}
+                target_m = float(body.get("floor_to_ceiling_m") or 0.0)
             except Exception:
-                body = {}
-            target_m = float(body.get("floor_to_ceiling_m") or 0.0)
+                self._send_json(400, {"error": "Geçersiz JSON veya yükseklik değeri"})
+                return
             if target_m <= 0 and (sdir / "session_manifest.json").is_file():
                 try:
                     mf = json.loads((sdir / "session_manifest.json").read_text(encoding="utf-8"))
@@ -1136,12 +1146,14 @@ class YakalaHandler(BaseHTTPRequestHandler):
                 remaining -= len(chunk)
 
         if remaining != 0:
+            shutil.rmtree(session_dir, ignore_errors=True)
             self._send_json(400, {"error": "Yükleme yarıda kesildi"})
             return
 
         try:
             safe_extract_zip(zip_path, session_dir)
         except (zipfile.BadZipFile, ValueError) as exc:
+            shutil.rmtree(session_dir, ignore_errors=True)
             self._send_json(400, {"error": f"Geçersiz ZIP: {exc}"})
             return
 

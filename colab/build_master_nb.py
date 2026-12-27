@@ -236,7 +236,10 @@ elif AUTO_MASK_HAND:
     MASK_ARG = '--mask-dir /content/oda_masks'
     print("✅ Otomatik el/parmak maskeleri hazır (3DGS'te hayalet bulutlar engellenecek)!")
 
-if USE_SMART_ENHANCE:
+ALREADY_ENHANCED = (RECON_DIR / 'v3_package_report.json').is_file() or (RECON_DIR / 'smart_enhance_report.json').is_file() or ('V3' in ZIP_PATH.name and (RECON_DIR / 'depths').is_dir())
+if USE_SMART_ENHANCE and ALREADY_ENHANCED and not USE_SR_2X:
+    print("⏩ Görseller V3 paketinde zaten SmartEnhance + Çok-Açılı Tutarlılık işleminden geçmiş (çift keskinleştirme atlandı)!")
+elif USE_SMART_ENHANCE:
     !python /content/hibrit/hybrid/train_3dgs.py --data "{RECON_DIR}" --out "{OUT_3DGS}" --dry-run
     src_imgs = OUT_3DGS / 'undistorted' / 'images'
     src_sparse = OUT_3DGS / 'undistorted' / 'sparse'
@@ -390,7 +393,8 @@ if Path('/content/oda_depths').is_dir():
     if not (d_sp_m / 'cameras.bin').exists() and not (d_sp_m / 'cameras.txt').exists():
         d_sp_m = (TRAIN_DATA / 'sparse' / '0') if (TRAIN_DATA / 'sparse' / '0').is_dir() else (TRAIN_DATA / 'sparse')
     d_img_m = OUT_3DGS / 'undistorted' / 'images' if (OUT_3DGS / 'undistorted' / 'images').is_dir() else (TRAIN_DATA / 'images')
-    !python /content/hibrit/hybrid/tsdf_mesh.py --sparse "{d_sp_m}" --images "{d_img_m}" --depths /content/oda_depths --out "{OUT_3DGS}/ODA_TSDF_MESH.glb" --floor-to-ceiling-m {scale_m if scale_m > 0 else 2.70} --voxel-res 112 --min-weight 2.5
+    tsdf_mask_arg = '--masks /content/oda_masks' if MASK_ARG == '--mask-dir /content/oda_masks' else (f'--masks "{RECON_DIR}/masks"' if (RECON_DIR / 'masks').is_dir() else '')
+    !python /content/hibrit/hybrid/tsdf_mesh.py --sparse "{d_sp_m}" --images "{d_img_m}" --depths /content/oda_depths --out "{OUT_3DGS}/ODA_TSDF_MESH.glb" --floor-to-ceiling-m {scale_m if scale_m > 0 else 2.70} --voxel-res 148 --min-weight 2.0 {tsdf_mask_arg}
 
 # Otomatik 360° kapsama & Gaussian eksiklik raporu
 try:

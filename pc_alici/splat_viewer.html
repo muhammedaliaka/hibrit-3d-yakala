@@ -63,6 +63,7 @@
 <div class="loader" id="loader">
   <div id="loadMsg">3DGS modeli indiriliyor...</div>
   <div class="prog"><div id="loadFill"></div></div>
+  <button id="loadCloseBtn" style="display:none;margin-top:6px;">Kapat</button>
 </div>
 
 <script>
@@ -283,7 +284,18 @@
 
   let renderMode = 'splat'; // 'splat' | 'mesh'
   let showGrid = false;
-  let meshVao = null, meshIdxCount = 0, meshVertCount = 0;
+  let meshVao = null, meshBufs = [], meshIdxCount = 0, meshVertCount = 0, meshIdxType = gl.UNSIGNED_INT;
+  let loadToken = 0;
+
+  function showLoadErr(txt) {
+    document.getElementById('loadMsg').textContent = txt;
+    const cb = document.getElementById('loadCloseBtn');
+    if (cb) cb.style.display = 'inline-flex';
+  }
+  document.getElementById('loadCloseBtn').onclick = () => {
+    document.getElementById('loader').classList.add('hidden');
+    document.getElementById('loadCloseBtn').style.display = 'none';
+  };
 
   function parseAndUploadGlb(buf, labelName, sizeMb) {
     const dv = new DataView(buf);
@@ -296,38 +308,59 @@
     const prim = gltf.meshes[0].primitives[0];
     const acc = i => gltf.accessors[i];
     const bv = i => gltf.bufferViews[i];
-    const posBv = bv(acc(prim.attributes.POSITION).bufferView);
-    const colBv = bv(acc(prim.attributes.COLOR_0).bufferView);
-    const nrmBv = prim.attributes.NORMAL !== undefined ? bv(acc(prim.attributes.NORMAL).bufferView) : null;
-    const idxBv = bv(acc(prim.indices).bufferView);
+    const posAcc = acc(prim.attributes.POSITION);
+    const colAcc = prim.attributes.COLOR_0 !== undefined ? acc(prim.attributes.COLOR_0) : null;
+    const nrmAcc = prim.attributes.NORMAL !== undefined ? acc(prim.attributes.NORMAL) : null;
+    const idxAcc = acc(prim.indices);
 
-    const pos = new Float32Array(buf, binOff + (posBv.byteOffset || 0), acc(prim.attributes.POSITION).count * 3);
-    const colU8 = new Uint8Array(buf, binOff + (colBv.byteOffset || 0), acc(prim.attributes.COLOR_0).count * 3);
-    const colF = new Float32Array(colU8.length);
-    for (let i = 0; i < colU8.length; i++) colF[i] = colU8[i] / 255;
+    const posStart = binOff + (bv(posAcc.bufferView).byteOffset || 0) + (posAcc.byteOffset || 0);
+    const pos = new Float32Array(buf.slice(posStart, posStart + posAcc.count * 12));
+    let colF = new Float32Array(posAcc.count * 3);
+    if (colAcc) {
+      const colStart = binOff + (bv(colAcc.bufferView).byteOffset || 0) + (colAcc.byteOffset || 0);
+      if (colAcc.componentType === 5126) {
+        colF = new Float32Array(buf.slice(colStart, colStart + colAcc.count * 12));
+      } else {
+        const colU8 = new Uint8Array(buf, colStart, colAcc.count * 3);
+        for (let i = 0; i < colU8.length; i++) colF[i] = colU8[i] / 255;
+      }
+    } else {
+      colF.fill(0.75);
+    }
     let nrm = null;
-    if (nrmBv) {
-      nrm = new Float32Array(buf, binOff + (nrmBv.byteOffset || 0), acc(prim.attributes.NORMAL).count * 3);
+    if (nrmAcc) {
+      const nrmStart = binOff + (bv(nrmAcc.bufferView).byteOffset || 0) + (nrmAcc.byteOffset || 0);
+      nrm = new Float32Array(buf.slice(nrmStart, nrmStart + nrmAcc.count * 12));
     } else {
       nrm = new Float32Array(pos.length);
       for (let i = 1; i < nrm.length; i += 3) nrm[i] = 1;
     }
-    const idxArr = new Uint32Array(buf, binOff + (idxBv.byteOffset || 0), acc(prim.indices).count);
+    const idxStart = binOff + (bv(idxAcc.bufferView).byteOffset || 0) + (idxAcc.byteOffset || 0);
+    let idxArr;
+    if (idxAcc.componentType === 5123) {
+      idxArr = new Uint16Array(buf.slice(idxStart, idxStart + idxAcc.count * 2));
+      meshIdxType = gl.UNSIGNED_SHORT;
+    } else {
+      idxArr = new Uint32Array(buf.slice(idxStart, idxStart + idxAcc.count * 4));
+      meshIdxType = gl.UNSIGNED_INT;
+    }
 
     if (meshVao) gl.deleteVertexArray(meshVao);
+    for (const mb of meshBufs) gl.deleteBuffer(mb);
+    meshBufs = [];
     meshVao = gl.createVertexArray();
     gl.bindVertexArray(meshVao);
-    const pb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, pb); gl.bufferData(gl.ARRAY_BUFFER, pos, gl.STATIC_DRAW);
+    const pb = gl.createBuffer(); meshBufs.push(pb); gl.bindBuffer(gl.ARRAY_BUFFER, pb); gl.bufferData(gl.ARRAY_BUFFER, pos, gl.STATIC_DRAW);
     gl.enableVertexAttribArray(mPosA); gl.vertexAttribPointer(mPosA, 3, gl.FLOAT, false, 0, 0);
-    const cb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, cb); gl.bufferData(gl.ARRAY_BUFFER, colF, gl.STATIC_DRAW);
+    const cb = gl.createBuffer(); meshBufs.push(cb); gl.bindBuffer(gl.ARRAY_BUFFER, cb); gl.bufferData(gl.ARRAY_BUFFER, colF, gl.STATIC_DRAW);
     gl.enableVertexAttribArray(mColA); gl.vertexAttribPointer(mColA, 3, gl.FLOAT, false, 0, 0);
-    const nb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, nb); gl.bufferData(gl.ARRAY_BUFFER, nrm, gl.STATIC_DRAW);
+    const nb = gl.createBuffer(); meshBufs.push(nb); gl.bindBuffer(gl.ARRAY_BUFFER, nb); gl.bufferData(gl.ARRAY_BUFFER, nrm, gl.STATIC_DRAW);
     gl.enableVertexAttribArray(mNrmA); gl.vertexAttribPointer(mNrmA, 3, gl.FLOAT, false, 0, 0);
-    const ib = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idxArr, gl.STATIC_DRAW);
+    const ib = gl.createBuffer(); meshBufs.push(ib); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idxArr, gl.STATIC_DRAW);
     gl.bindVertexArray(null);
 
     meshIdxCount = idxArr.length;
-    meshVertCount = acc(prim.attributes.POSITION).count;
+    meshVertCount = posAcc.count;
     renderMode = 'mesh';
     activeModelName = labelName;
     currentSizeMb = sizeMb;
@@ -339,9 +372,11 @@
   }
 
   async function loadGlbMesh(filename) {
+    const myTok = ++loadToken;
     const loader = document.getElementById('loader');
     const fill = document.getElementById('loadFill');
     const msg = document.getElementById('loadMsg');
+    document.getElementById('loadCloseBtn').style.display = 'none';
     loader.classList.remove('hidden');
     fill.style.width = '20%';
     msg.textContent = `${filename} yükleniyor...`;
@@ -349,11 +384,12 @@
       const resp = await fetch(`/api/recon_file/${encodeURIComponent(sid)}/${encodeURIComponent(filename)}`);
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const raw = await resp.arrayBuffer();
+      if (myTok !== loadToken) return;
       fill.style.width = '95%';
       parseAndUploadGlb(raw, filename, raw.byteLength / 1048576);
       loader.classList.add('hidden');
     } catch (err) {
-      msg.textContent = `Mesh yüklenemedi: ${err.message}`;
+      if (myTok === loadToken) showLoadErr(`Mesh yüklenemedi: ${err.message}`);
     }
   }
 
@@ -610,7 +646,8 @@
     for (const r of req) if (idx[r] === undefined) throw new Error(`Eksik PLY özelliği: ${r}`);
 
     const stride = props.length;
-    const fArr = new Float32Array(buf, bodyOff, n * stride);
+    // Slice to a fresh ArrayBuffer so odd-length ASCII PLY headers never trigger Float32Array alignment RangeError!
+    const fArr = new Float32Array(buf.slice(bodyOff, bodyOff + n * stride * 4));
     const out = new ArrayBuffer(n * 32);
     const oF = new Float32Array(out);
     const oU = new Uint8Array(out);
@@ -675,16 +712,19 @@
   let fpsFrames = 0, fpsLast = performance.now(), curFps = 0;
 
   async function loadLocalFile(file) {
+    const myTok = ++loadToken;
     const loader = document.getElementById('loader');
     const msg = document.getElementById('loadMsg');
+    document.getElementById('loadCloseBtn').style.display = 'none';
     loader.classList.remove('hidden');
     if (file.size > 220 * 1024 * 1024) {
-      msg.textContent = `Dosya çok büyük (${(file.size / 1048576).toFixed(1)} MB > 220 MB OOM sınırı).`;
+      showLoadErr(`Dosya çok büyük (${(file.size / 1048576).toFixed(1)} MB > 220 MB OOM sınırı).`);
       return;
     }
     msg.textContent = `${file.name} okunuyor...`;
     try {
       const raw = await file.arrayBuffer();
+      if (myTok !== loadToken) return;
       const lower = file.name.toLowerCase();
       if (lower.endsWith('.glb')) {
         parseAndUploadGlb(raw, file.name, raw.byteLength / 1048576);
@@ -702,13 +742,15 @@
       document.getElementById('btnRaw').classList.remove('active');
       document.getElementById('btnMesh').classList.remove('active');
       document.getElementById('titleLbl').textContent = `📂 ${file.name}`;
+      document.getElementById('statLbl').textContent = `${splatCount.toLocaleString('tr-TR')} Gaussian • ${currentSizeMb.toFixed(2)} MB`;
       loader.classList.add('hidden');
     } catch (err) {
-      msg.textContent = `Dosya açılamadı: ${err.message}`;
+      if (myTok === loadToken) showLoadErr(`Dosya açılamadı: ${err.message}`);
     }
   }
 
   async function loadSplat(filename) {
+    const myTok = ++loadToken;
     renderMode = 'splat';
     activeModelName = filename;
     document.getElementById('btnClean').classList.toggle('active', filename === cleanFile);
@@ -717,6 +759,7 @@
     const loader = document.getElementById('loader');
     const fill = document.getElementById('loadFill');
     const msg = document.getElementById('loadMsg');
+    document.getElementById('loadCloseBtn').style.display = 'none';
     loader.classList.remove('hidden');
     fill.style.width = '5%';
     msg.textContent = `${filename} yükleniyor...`;
@@ -731,10 +774,12 @@
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
+        if (myTok !== loadToken) return;
         chunks.push(value);
         got += value.byteLength;
         if (total > 0) fill.style.width = `${Math.min(98, Math.round(100 * got / total))}%`;
       }
+      if (myTok !== loadToken) return;
       const all = new Uint8Array(got);
       let off = 0;
       for (const c of chunks) { all.set(c, off); off += c.byteLength; }
@@ -746,7 +791,7 @@
       loader.classList.add('hidden');
       sortSplats(getViewMatrix());
     } catch (err) {
-      msg.textContent = `Yüklenemedi (${filename}): ${err.message}`;
+      if (myTok === loadToken) showLoadErr(`Yüklenemedi (${filename}): ${err.message}`);
     }
   }
 
@@ -822,7 +867,7 @@
       gl.uniformMatrix4fv(mProj, false, proj);
       gl.uniformMatrix4fv(mView, false, view);
       gl.bindVertexArray(meshVao);
-      gl.drawElements(gl.TRIANGLES, meshIdxCount, gl.UNSIGNED_INT, 0);
+      gl.drawElements(gl.TRIANGLES, meshIdxCount, meshIdxType, 0);
       gl.bindVertexArray(null);
       if (showGrid) {
         gl.enable(gl.BLEND);
