@@ -245,8 +245,15 @@ if USE_SMART_ENHANCE:
     se_flags = ("--sr2x " if USE_SR_2X else "") + ("" if (USE_DEBLUR or SELECTIVE_DEBLUR) else "--no-ai-deblur")
     !python /content/hibrit/enhancers/smart_enhance.py "{src_imgs}" /content/oda_restored/images {se_flags} --preview /content/smart_enhance_preview.jpg
     !rm -rf /content/oda_restored/sparse && cp -r "{src_sparse}" /content/oda_restored/sparse
+    # Çok-açılı tutarlılık koruması: komşu karelerle >%2 çelişen AI/pozlama karelerini yumuşakça ham kareyle harmanlar
+    !python /content/hibrit/enhancers/multiview_check.py --sparse /content/oda_restored/sparse --before "{src_imgs}" --after /content/oda_restored/images --blend-out /content/oda_restored/images_mv --report /content/multiview_report.json
+    if Path('/content/oda_restored/images_mv').is_dir():
+        if Path('/content/oda_restored/images/frame_weights.json').is_file():
+            shutil.copy2('/content/oda_restored/images/frame_weights.json', '/content/oda_restored/images_mv/frame_weights.json')
+        shutil.rmtree('/content/oda_restored/images')
+        Path('/content/oda_restored/images_mv').rename('/content/oda_restored/images')
     TRAIN_DATA = Path('/content/oda_restored')
-    print("✅ SmartEnhanceEngine kareleri hazır (boş tavanlar korundu, pozlama eşitlendi, hareket bulanık karelerde seçici Restormer: +6.40 dB PSNR / 0.59 GiB VRAM)!")
+    print("✅ SmartEnhanceEngine + Çok-Açılı Tutarlılık Koruması hazır (boş tavanlar korundu, seçici Restormer +6.40 dB PSNR / 0.59 GiB VRAM)!")
 elif USE_DEBLUR or SELECTIVE_DEBLUR or USE_SR_2X:
     !python /content/hibrit/hybrid/train_3dgs.py --data "{RECON_DIR}" --out "{OUT_3DGS}" --dry-run
     src_imgs = OUT_3DGS / 'undistorted' / 'images'

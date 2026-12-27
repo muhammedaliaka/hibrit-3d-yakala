@@ -2,7 +2,7 @@
   {
     "check": "py_compile",
     "ok": true,
-    "detail": "27 Python files"
+    "detail": "29 Python files"
   },
   {
     "check": "colab_notebooks",
@@ -43,5 +43,15 @@
     "check": "mask_occluders",
     "ok": true,
     "detail": "3 mixed-size frames OK"
+  },
+  {
+    "check": "camera_model_select",
+    "ok": true,
+    "detail": "5 distortion models OK"
+  },
+  {
+    "check": "multiview_check",
+    "ok": true,
+    "detail": "COLMAP track verifier ready"
   }
 ]

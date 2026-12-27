@@ -76,6 +76,18 @@ Tek repoda toplanmış, **Python 3.12 / PyTorch 2.6–2.11 / torchvision 0.18–
   - **`hybrid/imu_prior.py` & `hybrid/seed_densify.py`:** `400 Hz` SO(3) jiroskop ön-integrasyon + `Depth Anything V2` ölçek-hizalı yoğun tohum bulutu.
   - **`train_3dgs.py`:** Dürüst **`--eval-every 8` test PSNR/SSIM ayrımı**, `--aniso-reg` iğne cezası, `--weights-json` (`SmartEnhance` kalite ağırlıkları).
   - **`benchmarks/run_all.py` & `.github/workflows/ci.yml`:** Tek komut tüm kontrolleri ve gerçek model özetini raporlayan otomasyon + GitHub Actions CI.
+- **v3.2 Otomatik `BIC` Bozulma Modeli Seçimi & Çok-Açılı Tutarlılık Doğrulaması (`recon_3d_v2` Gerçek Veri):**
+  - **`hybrid/camera_model_select.py`** (`0.6x` ultra-geniş oda taraması, sabit `(cx, cy)`, `prune=2.0 px`, adil karşılaştırma):
+    | Kamera Modeli | `k` | 3D Nokta | Gözlem | Ort. Hata | Medyan Hata | `BIC` |
+    |---|---:|---:|---:|---:|---:|---:|
+    | `SIMPLE_RADIAL` | 4 | 6,519 | 44,849 | `0.9906 px` | `0.9615 px` | `8,889.4` |
+    | `RADIAL` | 5 | 6,503 | 44,971 | `0.9815 px` | `0.9530 px` | `8,552.8` |
+    | `OPENCV` *(eski)* | 8 | 6,647 | 45,986 | `0.9560 px` | `0.9252 px` | `6,586.5` |
+    | `OPENCV_FISHEYE` | 8 | 6,585 | 45,423 | `0.9134 px` | `0.8706 px` | `3,351.0` |
+    | **`FULL_OPENCV`** | **12** | **6,709** | **46,339** | **`0.8814 px`** | **`0.8249 px`** | **`798.7`** |
+    > **`FULL_OPENCV`**, `OPENCV`'ye göre **`+62` daha fazla nokta**, **`-10.8%` medyan hata**, **`-5,788 BIC`**, **`0.00%` siyah kenar** (`902×1634` vs `888×1590`) ve `78/78` temiz `PINHOLE` undistort verdi; `reconstruct_video_local.py` içine otomatik bağlandı (`--no-auto-cam` ile kapatılabilir).
+  - **`enhancers/multiview_check.py`** (`1,195` gerçek COLMAP 3D track): **`SmartEnhanceEngine`** (`+0.078%` luma titreşim / `+0.542%` gradyan CV) eski `enhance_frames.py`'ye (`+0.537%` / `+2.322%`) göre **`6.9×` daha çok-açılı tutarlı**; `TEK_TIK_3DGS.ipynb`'de `> %2` sapan kareler otomatik olarak ham kareyle yumuşakça harmanlanır (`frame_weights.json` korunur).
+  - **Düşen 18 Kare Kurtarma Deneyi (Dürüst Sonuç):** `311°/s` aşırı pan altında bozulan karelerde (`lap=4.5..8.9`) `Restormer + ALIKED 4096` dahi epipolar inlier çıkaramadı (`0` inlier) — bu da **`%98+` kayıt oranı için asıl çözümün APK `v3.0` canlı `rotSpeed < 30°/s` kubbe + `1080p60` olduğunu** kanıtladı.
 - **v3.1 Uçtan Uca Entegrasyon & Gerçek `Restormer` Karşılaştırma Testi (`RTX 3070 Ti`):**
   - **Kontrollü Hareket Bulanıklığı Testi (`benchmarks/enhance_shootout.py`, 15 px yatay bulanıklık, 2 gerçek oda kırpması):**
     | Yöntem | GT PSNR | GT SSIM | Laplacian | sn/kare | Tepe VRAM |

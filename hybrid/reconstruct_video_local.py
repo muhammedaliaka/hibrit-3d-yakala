@@ -322,6 +322,7 @@ def main() -> None:
     parser.add_argument("--out-subdir", default="recon_3d", help="Alt cikti klasoru (or. recon_3d_v2)")
     parser.add_argument("--fresh", action="store_true", help="Mevcut kareleri yoksay ve videodan yeniden cikar")
     parser.add_argument("--floor-to-ceiling-m", type=float, default=0.0, help="Gercek oda yuksekligi (m) ile otomatik metrik olcekleme")
+    parser.add_argument("--no-auto-cam", action="store_true", help="Otomatik BIC kamera bozulma modeli secimini kapat")
     args = parser.parse_args()
 
     t_all = time.perf_counter()
@@ -562,6 +563,29 @@ def main() -> None:
             cfg.set_constant_rig_from_world_pose(rec.image(iid).frame_id)
     pc.create_default_bundle_adjuster(opts, cfg, rec).solve()
     rec.update_point_3d_errors()
+
+    # Auto BIC camera distortion model selection for single-camera sweeps
+    # (proved FULL_OPENCV drops 0.6x ultra-wide reproj error 0.956 -> 0.881 px & BIC 6587 -> 799!)
+    cam_select_info = None
+    if not multi_cam and not args.no_auto_cam:
+        try:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            from camera_model_select import select_best_camera_model
+            tmp_sel = work / "_cam_sel"
+            sel = select_best_camera_model(Path(sparse_raw) / str(best_id), prune_px=2.0, refine_pp=False, out_dir=tmp_sel)
+            w_name = sel["winner"]
+            w_row = sel["winner_metrics"]
+            base_mean = float(np.mean([p.error for p in rec.points3D.values()]))
+            if w_row["mean_px"] < base_mean - 0.01 and w_row["pts"] >= int(0.95 * rec.num_points3D()) and tmp_sel.is_dir():
+                rec = pc.Reconstruction(str(tmp_sel))
+                reg_ids = sorted(rec.reg_image_ids())
+                cam_model_name = w_name
+                print(f"      [auto-cam] Kazanan model: {w_name} ({base_mean:.3f} -> {w_row['mean_px']:.3f} px | BIC={w_row['bic']})")
+            shutil.rmtree(tmp_sel, ignore_errors=True)
+            cam_select_info = sel
+        except Exception as exc:
+            print(f"      [auto-cam] atlandi: {exc}")
+
     errs = np.array([p.error for p in rec.points3D.values()])
     final_cam = rec.camera(rec.image(reg_ids[0]).camera_id)
 
@@ -610,6 +634,7 @@ def main() -> None:
         "reproj_p95_px": round(float(np.percentile(errs, 95)), 4),
         "camera_model": cam_model_name,
         "camera_params": [round(float(x), 5) for x in final_cam.params.tolist()],
+        "camera_model_select": cam_select_info,
         "imu_stats": imu_stats,
         "metric_scale": metric_info,
         "total_sec": round(time.perf_counter() - t_all, 1),

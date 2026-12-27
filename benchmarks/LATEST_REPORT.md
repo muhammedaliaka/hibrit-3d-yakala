@@ -2,7 +2,7 @@
 
 | Kontrol | Durum | Detay |
 |---|---|---|
-| `py_compile` | ✅ | 27 Python files |
+| `py_compile` | ✅ | 29 Python files |
 | `colab_notebooks` | ✅ | 3 notebooks valid JSON |
 | `js_syntax` | ✅ | 4 JS files |
 | `metric_scale_ransac` | ✅ | RMSE=0.0 cm, inliers=120 |
@@ -11,6 +11,8 @@
 | `prune_ply` | ✅ | 300/300 kept |
 | `imu_preintegration` | ✅ | 90 deg test -> 90.00 deg, pairs=1 |
 | `mask_occluders` | ✅ | 3 mixed-size frames OK |
+| `camera_model_select` | ✅ | 5 distortion models OK |
+| `multiview_check` | ✅ | COLMAP track verifier ready |
 
 ## Yerel Gerçek Veri Sonuçları
 

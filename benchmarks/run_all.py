@@ -118,6 +118,20 @@ def main() -> None:
         assert rm["frames"] == 3
         record("mask_occluders", True, f"{rm['frames']} mixed-size frames OK")
 
+        # Auto camera distortion model selector parameter sanity
+        from camera_model_select import DEFAULT_CANDIDATES, _init_params
+        for mn in DEFAULT_CANDIDATES:
+            par = _init_params(mn, 720.0, 450.0, 800.0)
+            assert len(par) >= 4 and np.all(np.isfinite(par))
+        record("camera_model_select", True, f"{len(DEFAULT_CANDIDATES)} distortion models OK")
+
+        # Multi-view consistency checker import + synthetic API check
+        sys.path.insert(0, str(ROOT / "enhancers"))
+        import pycolmap as _pc
+        from multiview_check import check_multiview_consistency
+        assert callable(check_multiview_consistency) and hasattr(_pc, "Reconstruction")
+        record("multiview_check", True, "COLMAP track verifier ready")
+
     # 5) Collect real local artifacts summary if present
     artifact_rows = []
     sess_root = ROOT / "gelen_oturumlar"
