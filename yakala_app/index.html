@@ -9,7 +9,7 @@
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="icon.svg" />
   <title>Hibrit 3D Yakala — Kamera, Kümeleme &amp; Aktarım</title>
-  <link rel="stylesheet" href="styles.css?v=7" />
+  <link rel="stylesheet" href="styles.css?v=8" />
 </head>
 <body>
   <!-- Üst Kontrol Çubuğu -->
@@ -73,6 +73,7 @@
 
     <!-- Sol Üst Canlı Kalite Rozetleri -->
     <div class="hud-left">
+      <button type="button" class="hud-chip tier-pill" id="deviceTierBtn" title="Cihaz sınıfını ve açılan donanım özelliklerini gör">📱 Cihaz Analizi…</button>
       <div class="hud-chip" id="camModeChip">📷 Hazır</div>
       <div class="hud-chip" id="sharpChip">Netlik: —</div>
       <div class="hud-chip" id="speedChip">Hız: 0°/s</div>
@@ -145,6 +146,17 @@
       </button>
     </div>
   </section>
+
+  <!-- Cihaz Yetenekleri & Sınıf Modalı -->
+  <div class="modal hidden" id="deviceModal">
+    <div class="modal-sheet">
+      <div class="modal-head">
+        <h3>📱 Cihaz Gücü &amp; Açılan Özellikler</h3>
+        <button type="button" class="close-btn" data-close="deviceModal">✕</button>
+      </div>
+      <div class="modal-body" id="deviceModalBody"></div>
+    </div>
+  </div>
 
   <!-- Çekilenler & Küme Sağlık Modalı -->
   <div class="modal hidden" id="galleryModal">

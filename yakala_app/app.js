@@ -148,7 +148,165 @@
   if (isNativeCam2) {
     document.documentElement.classList.add('native-cam2');
   }
-  const cam2State = { active: false, lens: 'wide', hasUltra: false, has4k: false, quality: '1080p', codec: 'H264', bitrateMbps: 20, locked: false, fps: 0, photoW: 0, photoH: 0, focalMm: 0, fxPx: 0, azimuthDeg: 0, imuSamples: 0 };
+  const cam2State = {
+    active: false, lens: 'wide', hasUltra: false, hasTele: false, teleZoomRatio: 2.0,
+    has4k: false, has4k60: false, has60fps: false, hasHardwareDepth: false, hasOis: false,
+    hasRaw: false, hasManualSensor: false, hasLogicalMultiCam: false, hasHwStep: false, hasGyro: false, hasRotVec: false,
+    focusCalib: 'uncalibrated', hwLevel: 'UNKNOWN', deviceTier: 'BALANCED', tierLabel: 'Orta Sınıf',
+    capScore: 0, unlockedCount: 0, recommendedMode: '1080p', deviceModel: '', androidSdk: 0,
+    ramGb: 0, cpuCores: 0, jpegQuality: 94, imuDiv: 4, maxSensorMp: 0,
+    quality: '1080p', codec: 'H264', bitrateMbps: 16, locked: false, fps: 0, photoW: 0, photoH: 0,
+    focalMm: 0, fxPx: 0, azimuthDeg: 0, imuSamples: 0
+  };
+  let tierToastShown = false;
+
+  function tierMeta(tier) {
+    if (tier === 'ULTRA') return { icon: '💎', label: 'Amiral Gemisi', cls: 'tier-ultra' };
+    if (tier === 'PRO') return { icon: '🚀', label: 'Üst Sınıf', cls: 'tier-pro' };
+    if (tier === 'BALANCED') return { icon: '⚡', label: 'Orta Sınıf', cls: 'tier-balanced' };
+    return { icon: '🪶', label: 'Ekonomik', cls: 'tier-lite' };
+  }
+
+  function escHtml(s) {
+    return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  function getActiveDeviceProfile() {
+    if (isNativeCam2 && cam2State.capScore > 0) return cam2State;
+    // Honest web-browser capability probe (works even before installing APK!)
+    const cores = navigator.hardwareConcurrency || 4;
+    const ram = navigator.deviceMemory || 4;
+    const track = state.stream?.getVideoTracks?.()[0];
+    const caps = track?.getCapabilities?.() || {};
+    const has4k = Boolean((caps.width?.max || 0) >= 3840);
+    const has60 = Boolean((caps.frameRate?.max || 0) >= 58);
+    const hasZoom = Boolean(caps.zoom && caps.zoom.max > caps.zoom.min);
+    const hasFocus = Boolean(caps.focusMode?.includes?.('manual') || caps.focusDistance);
+    const hasGyro = typeof DeviceMotionEvent !== 'undefined';
+    const score = Math.min(100,
+      (ram >= 8 ? 11 : ram >= 6 ? 8 : ram >= 4 ? 5 : 2) +
+      (cores >= 8 ? 10 : cores >= 6 ? 7 : 4) +
+      (has4k ? 11 : has60 ? 7 : 4) +
+      (hasZoom ? 6 : 0) + (hasFocus ? 4 : 0) + (hasGyro ? 4 : 0) + 5);
+    const tier = score >= 78 ? 'ULTRA' : score >= 58 ? 'PRO' : score >= 36 ? 'BALANCED' : 'LITE';
+    const tm = tierMeta(tier);
+    return {
+      native: false,
+      deviceTier: tier, tierLabel: tm.label, capScore: score,
+      deviceModel: 'Web Tarayıcı Modu',
+      ramGb: ram, cpuCores: cores, hwLevel: 'WEB',
+      has4k, has4k60: false, has60fps: has60,
+      hasUltra: false, hasTele: hasZoom, teleZoomRatio: 2.0,
+      hasHardwareDepth: false, hasOis: false, hasRaw: false, hasManualSensor: hasFocus,
+      hasHwStep: false, hasGyro, focusCalib: hasFocus ? 'approx' : 'uncalibrated',
+      recommendedMode: has4k ? '4k' : (has60 ? '1080p60' : '1080p'),
+      quality: '1080p', codec: 'VP9/MP4', bitrateMbps: 6, jpegQuality: 92, imuDiv: 0, maxSensorMp: 0,
+      unlockedCount: [has4k, has60, hasZoom, hasFocus, hasGyro].filter(Boolean).length
+    };
+  }
+
+  function updateDeviceTierPill(profile) {
+    const btn = $('deviceTierBtn');
+    if (!btn) return;
+    const tm = tierMeta(profile.deviceTier);
+    const perks = [];
+    if (profile.hasHardwareDepth) perks.push('ToF');
+    if (profile.has4k60) perks.push('4K60');
+    else if (profile.has4k) perks.push('4K');
+    else if (profile.has60fps) perks.push('60fps');
+    if (profile.hasOis) perks.push('OIS');
+    const txt = `${tm.icon} ${tm.label} ${profile.capScore}` + (perks.length ? ` • ${perks.slice(0, 2).join('•')}` : '');
+    if (btn.textContent !== txt) btn.textContent = txt;
+    const cls = `hud-chip tier-pill ${tm.cls}`;
+    if (btn.className !== cls) btn.className = cls;
+
+    if (!tierToastShown && profile.capScore > 0 && (!isNativeCam2 || profile.native)) {
+      tierToastShown = true;
+      const hi = [];
+      if (profile.hasHardwareDepth) hi.push('ToF DEPTH16');
+      if (profile.has4k60) hi.push('4K60 70M');
+      else if (profile.has4k) hi.push(`4K ${profile.deviceTier === 'ULTRA' ? '60M' : profile.deviceTier === 'PRO' ? '40M' : '30M'}`);
+      if (profile.hasUltra) hi.push('0.6x');
+      if (profile.hasTele) hi.push(`${profile.teleZoomRatio || 2}x Tele`);
+      if (profile.hasOis) hi.push('OIS');
+      if (profile.hasRaw) hi.push('RAW');
+      showToast(`${tm.icon} ${tm.label} (${profile.capScore}/100): ${hi.length ? hi.join(' • ') + ' açıldı!' : 'Güvenli 1080p profili aktif'}`, 3800);
+    }
+  }
+
+  function renderDeviceModal() {
+    const body = $('deviceModalBody');
+    if (!body) return;
+    const p = getActiveDeviceProfile();
+    const tm = tierMeta(p.deviceTier);
+    const recText = p.recommendedMode === '4k60' ? '4K 60 FPS HEVC (70 Mbps)'
+      : p.recommendedMode === '4k' ? `4K 30 FPS HEVC (${p.deviceTier === 'ULTRA' ? 60 : p.deviceTier === 'PRO' ? 40 : 30} Mbps)`
+      : p.recommendedMode === '1080p60' ? `1080p 60 FPS (${p.deviceTier === 'ULTRA' ? 36 : p.deviceTier === 'PRO' ? 28 : 22} Mbps)`
+      : `1080p 30 FPS H.264 (${p.deviceTier === 'BALANCED' ? 16 : 12} Mbps)`;
+
+    const feats = [
+      { on: p.hasHardwareDepth, name: 'ToF / LiDAR (DEPTH16)', ok: 'Canlı lazer derinlik & metre CSV', off: 'Bu cihazda yok — AF/Colab Depth V2 kullanılır' },
+      { on: p.has4k60, name: '4K 60 FPS HEVC', ok: 'Akıcı sinematik keskin kayıt (70M)', off: 'Desteklenmiyor — 4K30/1080p güvenli mod' },
+      { on: p.has4k, name: '4K 30 FPS HEVC', ok: p.deviceTier === 'ULTRA' ? 'Açık — 60 Mbps yüksek detay' : 'Açık — 30-40 Mbps HEVC', off: 'Yok — 1080p H.264 kullanılıyor' },
+      { on: p.has60fps, name: '1080p 60 FPS', ok: 'Hızlı yürüyüşte hareket bulanıklığı azalır', off: 'Yok — sabit 30 FPS kilitli' },
+      { on: p.hasUltra, name: '0.6x Ultra-Geniş', ok: 'Dar odada tüm duvarları tek karede alır', off: 'Yok — ana 1x lens kullanılıyor' },
+      { on: p.hasTele, name: `Telefoto (${p.teleZoomRatio || 2}x)`, ok: 'Uzak detay & tablo için optik yakınlaşma', off: 'Bu cihazda ayrı tele lens yok' },
+      { on: p.hasOis, name: 'Optik Sabitleme (OIS)', ok: 'Fotoğrafta el titremesini sıfırlar', off: 'Yok — akıllı net deklanşör devrede' },
+      { on: p.focusCalib === 'calibrated' || p.focusCalib === 'approx', name: 'Kalibreli AF Mesafe', ok: `Canlı metre ölçümü (${p.focusCalib})`, off: 'Kalibresiz — sahte mesafe gösterilmez' },
+      { on: p.hasManualSensor, name: 'Manuel ISP / Sensör', ok: 'Sabit ISO/odak kilidi tam destekli', off: 'Otomatik AE/AWB kilidi kullanılıyor' },
+      { on: p.hasRaw, name: 'RAW / DNG Sensör', ok: 'Sensörde ham veri mevcut (pro rozet)', off: 'Standart yüksek kalite JPEG aktif' },
+      { on: p.hasHwStep, name: 'Donanım Adım Sayacı', ok: 'Paralaks koçunda hassas yürüyüş ölçümü', off: 'İvmeölçer EMA adım filtresi devrede' },
+      { on: p.hasGyro, name: 'Jiroskop & Pusula', ok: p.native ? `${Math.round(400 / Math.max(1, p.imuDiv || 2))} Hz IMU CSV kaydı` : 'Tarayıcı sensör izleme', off: 'Hareket sensörü algılanamadı' }
+    ];
+
+    const unlockedReal = feats.filter(f => f.on).length;
+    const imuHzLbl = p.native ? `${Math.round(400 / Math.max(1, p.imuDiv || 2))} Hz` : 'Web';
+    body.innerHTML = `
+      <div class="device-hero ${tm.cls}">
+        <div class="device-hero-top">
+          <div>
+            <div class="device-tier-name">${tm.icon} ${tm.label}</div>
+            <div class="device-model">${escHtml(p.deviceModel || 'Bilinmeyen Cihaz')} • ${p.ramGb ? p.ramGb.toFixed(1) + ' GB RAM' : '?'} • ${p.cpuCores || '?'} çekirdek • ${escHtml(p.hwLevel || '')}${p.maxSensorMp ? ' • ' + Math.round(p.maxSensorMp) + 'MP sensör' : ''}</div>
+          </div>
+          <div class="device-score-big">${p.capScore}<span style="font-size:12px;color:#94a3b8;">/100</span></div>
+        </div>
+        <div class="score-track"><div class="score-fill" style="width:${Math.max(4, p.capScore)}%;"></div></div>
+        <div class="transfer-status">${unlockedReal}/12 donanım özelliği açık • ${isNativeCam2 ? 'Gerçek Camera2 donanım ölçümü' : 'Tam donanım kilidi & yüksek bitrate için Android APK önerilir.'}</div>
+      </div>
+
+      <div class="profile-strip">
+        <div class="prof-box"><div class="prof-val">${p.bitrateMbps || 16} Mbps</div><div class="prof-lbl">Aktif Bitrate</div></div>
+        <div class="prof-box"><div class="prof-val">JPEG ${p.jpegQuality || 94}</div><div class="prof-lbl">Foto Kalitesi</div></div>
+        <div class="prof-box"><div class="prof-val">${imuHzLbl}</div><div class="prof-lbl">IMU Kaydı</div></div>
+      </div>
+
+      ${isNativeCam2 ? `<button type="button" class="btn-primary" id="applyRecQualityBtn">⚡ Önerilen Kaliteyi Uygula: ${recText}</button>` : ''}
+
+      <div class="feat-grid">
+        ${feats.map(f => `
+          <div class="feat-card ${f.on ? 'on' : 'off'}">
+            <div class="feat-head"><span>${f.name}</span><span class="feat-status">${f.on ? '✅ AÇIK' : '🔒 YOK'}</span></div>
+            <div class="feat-desc">${escHtml(f.on ? f.ok : f.off)}</div>
+          </div>
+        `).join('')}
+      </div>
+    `;
+    const ab = $('applyRecQualityBtn');
+    if (ab) {
+      ab.onclick = async () => {
+        const mode = p.recommendedMode || '1080p';
+        const r = await fetch(`/__cam/quality?mode=${mode}`, { method: 'POST' });
+        const st = await r.json();
+        if (st.error) showToast(`⚠️ ${st.error}`);
+        else {
+          Object.assign(cam2State, st);
+          updateDeviceTierPill(cam2State);
+          renderDeviceModal();
+          showToast(`⚡ ${recText} uygulandı!`, 2400);
+        }
+      };
+    }
+  }
 
   const isLoopbackHost = ['localhost', '127.0.0.1'].includes(location.hostname);
   const cleanSavedUrl = (u) => (!u || u.includes('127.0.0.1') || u.includes('localhost')) ? '' : u;
@@ -249,6 +407,7 @@
       fallbackEl.classList.add('hidden');
       await enableSensors();
       startLiveLoop();
+      updateDeviceTierPill(getActiveDeviceProfile());
     } catch (err) {
       console.warn('Kamera hatası:', err);
       showToast('Kamera izni verilmedi veya cihazda kamera yok.', 3200);
@@ -479,18 +638,20 @@
           const qBtn = $('qualityToggleBtn');
           if (qBtn) {
             qBtn.classList.toggle('hidden', !st.has4k && !st.has60fps);
-            const qLblShort = st.quality === '4k' ? '4K' : (st.quality === '1080p60' ? '60' : 'HD');
+            const qLblShort = st.quality === '4k60' ? '4K60' : (st.quality === '4k' ? '4K' : (st.quality === '1080p60' ? '60' : 'HD'));
             setTxt(qBtn, qLblShort);
             qBtn.classList.toggle('active', st.quality !== '1080p');
           }
 
+          updateDeviceTierPill(cam2State);
+          setTxt($('sensorBtnLbl'), `${Math.round(400 / Math.max(1, st.imuDiv || 2))}Hz`);
+          const lensLbl = st.lens === 'ultra' ? '0.6x' : (st.lens === 'tele' ? `${st.teleZoomRatio || 2}x` : (st.lens === 'front' ? 'Ön' : '1x'));
           const mp = st.photoW && st.photoH ? `${((st.photoW * st.photoH) / 1e6).toFixed(1)}MP` : '';
-          const qLbl = st.quality === '4k' ? '4K HEVC' : `${st.bitrateMbps || 20}M MP4`;
-          const tier = st.deviceTier ? ` [${st.deviceTier}]` : '';
-          setTxt($('camModeChip'), `PRO ${st.lens === 'ultra' ? '0.6x' : st.lens === 'front' ? 'Ön' : '1x'} • ${st.recording ? `${qLbl} (${st.imuSamples || 0} IMU)` : `${mp}${tier}`} ${st.locked ? '🔒' : ''}`);
+          const qLbl = st.quality === '4k60' ? `4K60 ${st.bitrateMbps || 70}M` : (st.quality === '4k' ? `4K ${st.bitrateMbps || 40}M` : `${st.bitrateMbps || 20}M MP4`);
+          setTxt($('camModeChip'), `${lensLbl} • ${st.recording ? `${qLbl} (${st.imuSamples || 0} IMU)` : `${mp} • ${qLbl}`} ${st.locked ? '🔒' : ''}`);
           setCls($('camModeChip'), 'hud-chip ' + (st.locked ? 'good' : 'warn'));
-          setTxt($('lensToggleBtn'), st.lens === 'ultra' ? '0.6x' : st.lens === 'front' ? 'Ön' : '1x');
-          $('lensToggleBtn').classList.toggle('active', st.lens === 'ultra');
+          setTxt($('lensToggleBtn'), lensLbl);
+          $('lensToggleBtn').classList.toggle('active', st.lens === 'ultra' || st.lens === 'tele');
           $('fingerGuard')?.classList.toggle('hidden', st.lens !== 'ultra');
           setTxt($('lockToggleBtn'), st.locked ? '🔒' : '🔓');
           $('lockToggleBtn').classList.toggle('active', Boolean(st.locked));
@@ -895,6 +1056,30 @@
       domeFilledCells: domeFilledCount,
       domeWeakCells: domeWeakCount,
       referenceScaleM: Number.isFinite(refVal) && refVal > 0 ? refVal : undefined,
+      deviceProfile: (() => {
+        const dp = getActiveDeviceProfile();
+        return {
+          tier: dp.deviceTier,
+          tierLabel: dp.tierLabel,
+          capScore: dp.capScore,
+          model: dp.deviceModel,
+          hwLevel: dp.hwLevel,
+          ramGb: dp.ramGb,
+          cpuCores: dp.cpuCores,
+          hasHardwareDepth: Boolean(dp.hasHardwareDepth),
+          hasOis: Boolean(dp.hasOis),
+          has4k: Boolean(dp.has4k),
+          has4k60: Boolean(dp.has4k60),
+          has60fps: Boolean(dp.has60fps),
+          hasUltra: Boolean(dp.hasUltra),
+          hasTele: Boolean(dp.hasTele),
+          hasRaw: Boolean(dp.hasRaw),
+          focusCalib: dp.focusCalib || 'uncalibrated',
+          bitrateMbps: dp.bitrateMbps,
+          jpegQuality: dp.jpegQuality,
+          unlockedCount: dp.unlockedCount
+        };
+      })(),
       clusters: state.clusters.filter(c => c.photos.length).map(c => ({
         id: c.id,
         name: c.name,
@@ -1048,21 +1233,40 @@
     const modes = ['1080p'];
     if (cam2State.has60fps) modes.push('1080p60');
     if (cam2State.has4k) modes.push('4k');
+    if (cam2State.has4k60) modes.push('4k60');
     const curIdx = Math.max(0, modes.indexOf(cam2State.quality || '1080p'));
     const next = modes[(curIdx + 1) % modes.length];
     const r = await fetch(`/__cam/quality?mode=${next}`, { method: 'POST' });
     const st = await r.json();
     if (st.error) showToast(`⚠️ ${st.error}`);
-    else showToast(next === '4k' ? '🎬 4K HEVC 40 Mbps aktif!' : (next === '1080p60' ? '⚡ 1080p 60 FPS aktif!' : '🎬 1080p 30 FPS H.264 aktif!'), 2000);
+    else {
+      Object.assign(cam2State, st);
+      showToast(next === '4k60' ? `🎬 4K 60 FPS HEVC ${st.bitrateMbps || 70} Mbps aktif!`
+        : next === '4k' ? `🎬 4K HEVC ${st.bitrateMbps || 40} Mbps aktif!`
+        : next === '1080p60' ? `⚡ 1080p 60 FPS (${st.bitrateMbps || 28} Mbps) aktif!`
+        : `🎬 1080p 30 FPS H.264 (${st.bitrateMbps || 20} Mbps) aktif!`, 2100);
+    }
   };
   $('lensToggleBtn').onclick = async () => {
     if (!isNativeCam2) return;
-    const next = cam2State.lens === 'wide' && cam2State.hasUltra ? 'ultra' : 'wide';
+    const lenses = ['wide'];
+    if (cam2State.hasUltra) lenses.push('ultra');
+    if (cam2State.hasTele) lenses.push('tele');
+    const curIdx = Math.max(0, lenses.indexOf(cam2State.lens || 'wide'));
+    const next = lenses[(curIdx + 1) % lenses.length];
     const r = await fetch(`/__cam/lens?id=${next}`, { method: 'POST' });
     const st = await r.json();
     if (st.error) showToast(`⚠️ ${st.error}`);
-    else showToast(next === 'ultra' ? '📐 Ultra-Geniş 0.6x (1.65mm) aktif!' : '📷 Ana Lens 1x (6.14mm) aktif!', 1800);
+    else showToast(next === 'ultra' ? '📐 Ultra-Geniş 0.6x aktif!'
+      : next === 'tele' ? `🔭 Telefoto ${st.teleZoomRatio || 2}x aktif!`
+      : '📷 Ana Lens 1x aktif!', 1800);
   };
+  if ($('deviceTierBtn')) {
+    $('deviceTierBtn').onclick = () => {
+      renderDeviceModal();
+      $('deviceModal')?.classList.remove('hidden');
+    };
+  }
   $('lockToggleBtn').onclick = async () => {
     if (!isNativeCam2) return;
     const next = !cam2State.locked;
@@ -1280,5 +1484,6 @@
   loadSession().then(() => {
     renderUI();
     if (isNativeCam2) startNativeCam2Loop();
+    else updateDeviceTierPill(getActiveDeviceProfile());
   });
 })();

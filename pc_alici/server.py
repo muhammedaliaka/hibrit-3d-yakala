@@ -592,12 +592,13 @@ def list_sessions() -> list[dict[str, Any]]:
         rep_path = d / "cluster_report.json"
         zip_path = d / "session.zip"
         manifest_path = d / "session_manifest.json"
-        v2_meta: dict[str, Any] = {"dome_cells": None, "ref_scale_m": None, "video_codecs": [], "imu_samples_total": 0, "loop_closed": False}
+        v2_meta: dict[str, Any] = {"dome_cells": None, "ref_scale_m": None, "video_codecs": [], "imu_samples_total": 0, "loop_closed": False, "device_profile": None}
         if manifest_path.is_file():
             try:
                 mf = json.loads(manifest_path.read_text(encoding="utf-8"))
                 v2_meta["dome_cells"] = mf.get("domeFilledCells")
                 v2_meta["ref_scale_m"] = mf.get("referenceScaleM")
+                v2_meta["device_profile"] = mf.get("deviceProfile")
                 vids = mf.get("videos") or []
                 v2_meta["video_codecs"] = sorted({str(v.get("codec") or "") for v in vids if v.get("codec")})
                 v2_meta["imu_samples_total"] = sum(int(v.get("imuSamples") or 0) for v in vids)
@@ -855,6 +856,12 @@ async function loadSessions() {{
         </div>
       </div>
       <div class="badges">
+        ${{s.device_profile ? `<span class="b ${{s.device_profile.tier === 'ULTRA' || s.device_profile.tier === 'PRO' ? 'ok' : 'warn'}}">${{s.device_profile.tier === 'ULTRA' ? '💎' : s.device_profile.tier === 'PRO' ? '🚀' : s.device_profile.tier === 'BALANCED' ? '⚡' : '🪶'}} ${{esc(s.device_profile.tierLabel || s.device_profile.tier)}} ${{s.device_profile.capScore != null ? s.device_profile.capScore + '/100' : ''}}${{s.device_profile.model ? ' • ' + esc(s.device_profile.model) : ''}}</span>` : ''}}
+        ${{s.device_profile && s.device_profile.hasHardwareDepth ? `<span class="b ok">📡 ToF DEPTH16</span>` : ''}}
+        ${{s.device_profile && s.device_profile.has4k60 ? `<span class="b ok">🎬 4K60</span>` : ''}}
+        ${{s.device_profile && s.device_profile.hasTele ? `<span class="b ok">🔭 Tele</span>` : ''}}
+        ${{s.device_profile && s.device_profile.hasOis ? `<span class="b ok">🛡️ OIS</span>` : ''}}
+        ${{s.device_profile && s.device_profile.hasRaw ? `<span class="b ok">🎞 RAW</span>` : ''}}
         <span class="b ok">📷 ${{s.photos}} foto</span>
         <span class="b">🎥 ${{s.videos}} video</span>
         <span class="b">🗂 ${{s.clusters}} küme</span>

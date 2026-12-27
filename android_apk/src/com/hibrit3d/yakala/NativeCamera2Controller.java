@@ -88,8 +88,12 @@ public class NativeCamera2Controller implements SensorEventListener {
 
     private String wideCamId = null;
     private String ultraCamId = null;
+    private String teleCamId = null;
     private String frontCamId = null;
-    private String currentLens = "wide"; // "wide" | "ultra" | "front"
+    private float mainFocalMm = 0f;
+    private float teleFocalMm = 0f;
+    private float teleZoomRatio = 2.0f;
+    private String currentLens = "wide"; // "wide" | "ultra" | "tele" | "front"
     private String activeCamId = null;
 
     // Live camera intrinsics & specs
@@ -98,12 +102,15 @@ public class NativeCamera2Controller implements SensorEventListener {
     private float sensorH = 0f;
     private int photoW = 1920;
     private int photoH = 1080;
+    private float maxSensorMp = 0f;
+    private int photoJpegQuality = 96;
     private int videoW = 1920;
     private int videoH = 1080;
-    private String videoQuality = "1080p"; // "1080p" | "1080p60" | "4k"
+    private String videoQuality = "1080p"; // "1080p" | "1080p60" | "4k" | "4k60"
     private int targetVideoFps = 30;
     private boolean useHevc = false;
     private boolean has4k = false;
+    private boolean has4k60 = false;
     private int videoBitrate = 20_000_000;
     private int sensorOrientation = 90;
     private boolean hasHardwareDepth = false;
@@ -112,8 +119,16 @@ public class NativeCamera2Controller implements SensorEventListener {
     private volatile long lastDepthTsMs = 0L;
     private boolean hasOis = false;
     private boolean has60fps = false;
+    private boolean hasRaw = false;
+    private boolean hasManualSensor = false;
+    private boolean hasLogicalMultiCam = false;
+    private boolean hasGyro = false;
+    private boolean hasRotVec = false;
     private String hwLevel = "UNKNOWN";
     private String deviceTier = "PRO";
+    private String tierLabel = "Üst Sınıf";
+    private int capScore = 0;
+    private int imuSampleDiv = 2;
     private float totalRamGb = 0f;
     private int cpuCores = 0;
     private String focusCalib = "uncalibrated";
@@ -201,6 +216,69 @@ public class NativeCamera2Controller implements SensorEventListener {
         discoverLenses();
     }
 
+    private static class LensEntry {
+        final String id;
+        final float focalMm;
+        final int maxW;
+        final int maxH;
+        final float maxMp;
+        LensEntry(String id, float focalMm, int maxW, int maxH) {
+            this.id = id;
+            this.focalMm = focalMm;
+            this.maxW = maxW;
+            this.maxH = maxH;
+            this.maxMp = (maxW * (float) maxH) / 1_000_000f;
+        }
+    }
+
+    public static int computeCapabilityScore(
+            float ramGb, int cpuCores, String hwLevel,
+            boolean has4k, boolean has4k60, boolean has60fps,
+            boolean hasUltra, boolean hasTele, boolean hasDepth,
+            boolean hasOis, String focusCalib,
+            boolean hasRaw, boolean hasManual, boolean hasHwStep, boolean hasGyro) {
+        return DeviceCapabilityMath.computeCapabilityScore(
+                ramGb, cpuCores, hwLevel, has4k, has4k60, has60fps,
+                hasUltra, hasTele, hasDepth, hasOis, focusCalib,
+                hasRaw, hasManual, hasHwStep, hasGyro);
+    }
+
+    public static String classifyTier(int score) {
+        return DeviceCapabilityMath.classifyTier(score);
+    }
+
+    public static String tierLabelTr(String tier) {
+        return DeviceCapabilityMath.tierLabelTr(tier);
+    }
+
+    public static int recommendVideoBitrate(String quality, String tier, int thermalStatus) {
+        return DeviceCapabilityMath.recommendVideoBitrate(quality, tier, thermalStatus);
+    }
+
+    private void refreshTierAndProfile() {
+        capScore = computeCapabilityScore(
+                totalRamGb, cpuCores, hwLevel,
+                has4k, has4k60, has60fps,
+                ultraCamId != null, teleCamId != null, hasHardwareDepth,
+                hasOis, focusCalib,
+                hasRaw, hasManualSensor, hasHwStepDetector, hasGyro);
+        deviceTier = classifyTier(capScore);
+        tierLabel = tierLabelTr(deviceTier);
+        if ("ULTRA".equals(deviceTier)) {
+            photoJpegQuality = 98;
+            imuSampleDiv = 1;
+        } else if ("PRO".equals(deviceTier)) {
+            photoJpegQuality = 96;
+            imuSampleDiv = 2;
+        } else if ("BALANCED".equals(deviceTier)) {
+            photoJpegQuality = 94;
+            imuSampleDiv = 4;
+        } else {
+            photoJpegQuality = 90;
+            imuSampleDiv = 8;
+        }
+    }
+
     private void detectDeviceProfile() {
         try {
             cpuCores = Runtime.getRuntime().availableProcessors();
@@ -210,10 +288,12 @@ public class NativeCamera2Controller implements SensorEventListener {
                 am.getMemoryInfo(mi);
                 totalRamGb = mi.totalMem / (1024f * 1024f * 1024f);
             }
-            if (totalRamGb >= 10f && cpuCores >= 8) deviceTier = "ULTRA";
-            else if (totalRamGb >= 6f && cpuCores >= 8) deviceTier = "PRO";
-            else if (totalRamGb >= 4f) deviceTier = "BALANCED";
-            else deviceTier = "LITE";
+            if (sensorManager != null) {
+                hasGyro = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE) != null;
+                hasRotVec = sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR) != null;
+                hasHwStepDetector = sensorManager.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR) != null;
+            }
+            refreshTierAndProfile();
         } catch (Exception ignored) {}
     }
 
@@ -232,11 +312,10 @@ public class NativeCamera2Controller implements SensorEventListener {
 
     private void discoverLenses() {
         try {
-            float maxBackFocal = -1f;
-            float minBackFocal = 999f;
+            List<LensEntry> backLenses = new ArrayList<>();
             List<String> candidates = new ArrayList<>(Arrays.asList(cameraManager.getCameraIdList()));
             // Xiaomi/HyperOS hides aux lenses (like ultra-wide "3") from getCameraIdList() on some builds.
-            for (String extra : new String[]{"2", "3", "4"}) {
+            for (String extra : new String[]{"2", "3", "4", "5"}) {
                 if (!candidates.contains(extra)) candidates.add(extra);
             }
             for (String id : candidates) {
@@ -253,27 +332,58 @@ public class NativeCamera2Controller implements SensorEventListener {
                 StreamConfigurationMap map = cc.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
                 if (map == null) continue;
                 Size[] jpegSizes = map.getOutputSizes(ImageFormat.JPEG);
-                int maxW = 0;
+                int maxW = 0, maxH = 0;
                 if (jpegSizes != null) {
-                    for (Size s : jpegSizes) if (s.getWidth() > maxW) maxW = s.getWidth();
+                    for (Size s : jpegSizes) {
+                        if ((long) s.getWidth() * s.getHeight() > (long) maxW * maxH) {
+                            maxW = s.getWidth();
+                            maxH = s.getHeight();
+                        }
+                    }
                 }
                 if (facing == CameraCharacteristics.LENS_FACING_FRONT) {
                     if (frontCamId == null) frontCamId = id;
-                } else if (facing == CameraCharacteristics.LENS_FACING_BACK && maxW >= 2000) {
-                    if (f > maxBackFocal) {
-                        maxBackFocal = f;
-                        wideCamId = id;
+                } else if (facing == CameraCharacteristics.LENS_FACING_BACK && maxW >= 1920) {
+                    backLenses.add(new LensEntry(id, f, maxW, maxH));
+                }
+            }
+            if (!backLenses.isEmpty()) {
+                Collections.sort(backLenses, (a, b) -> Float.compare(a.focalMm, b.focalMm));
+                // Pick true 1x main lens (focal ~3.5..7.5mm preferred, never accidentally selecting a 3x telephoto!)
+                LensEntry main = backLenses.get(0);
+                int bestMainScore = -1;
+                for (LensEntry le : backLenses) {
+                    int sc = (le.focalMm >= 3.5f && le.focalMm <= 7.8f ? 100 : (le.focalMm >= 3.2f ? 50 : 10));
+                    sc += Math.min(40, Math.round(le.maxMp));
+                    if (sc > bestMainScore) {
+                        bestMainScore = sc;
+                        main = le;
                     }
-                    if (f < minBackFocal && f < 3.2f && maxW >= 2500) {
-                        minBackFocal = f;
-                        ultraCamId = id;
+                }
+                wideCamId = main.id;
+                mainFocalMm = main.focalMm;
+                maxSensorMp = main.maxMp;
+                // Ultra-wide (0.6x): shortest focal < 3.2mm distinct from main
+                for (LensEntry le : backLenses) {
+                    if (!le.id.equals(wideCamId) && le.focalMm < 3.2f && le.maxW >= 2500) {
+                        ultraCamId = le.id;
+                        break;
+                    }
+                }
+                // Telephoto (2x..5x): longest focal >= 1.55x main distinct from main & ultra
+                for (int i = backLenses.size() - 1; i >= 0; i--) {
+                    LensEntry le = backLenses.get(i);
+                    if (!le.id.equals(wideCamId) && !le.id.equals(ultraCamId)
+                            && mainFocalMm > 0f && le.focalMm >= mainFocalMm * 1.55f && le.maxW >= 2500) {
+                        teleCamId = le.id;
+                        teleFocalMm = le.focalMm;
+                        teleZoomRatio = Math.round((teleFocalMm / mainFocalMm) * 10f) / 10f;
+                        break;
                     }
                 }
             }
-            if (ultraCamId != null && ultraCamId.equals(wideCamId)) {
-                ultraCamId = null;
-            }
             activeCamId = wideCamId != null ? wideCamId : frontCamId;
+            if (activeCamId != null) readCharacteristics(activeCamId);
         } catch (Exception e) {
             lastError = "discoverLenses: " + e.getMessage();
         }
@@ -342,12 +452,13 @@ public class NativeCamera2Controller implements SensorEventListener {
     private Size chooseBestPhotoSize(StreamConfigurationMap map) {
         Size[] sizes = map.getOutputSizes(ImageFormat.JPEG);
         if (sizes == null || sizes.length == 0) return new Size(1920, 1080);
-        // Prefer crisp ~12 MP (max width <= 4096) for fast storage + huge 3D detail
+        // Adapt safe capture cap by device RAM/tier: Flagship/Pro 12MP (4160px), Balanced 4096px, Lite 3264px!
+        int maxCapW = "LITE".equals(deviceTier) ? 3264 : ("BALANCED".equals(deviceTier) ? 4096 : 4160);
         Size best = sizes[0];
         long bestArea = 0;
         for (Size s : sizes) {
             long area = (long) s.getWidth() * s.getHeight();
-            if (s.getWidth() <= 4160 && area > bestArea) {
+            if (s.getWidth() <= maxCapW && area > bestArea) {
                 bestArea = area;
                 best = s;
             }
@@ -359,34 +470,47 @@ public class NativeCamera2Controller implements SensorEventListener {
         Size[] sizes = map.getOutputSizes(MediaRecorder.class);
         if (sizes == null || sizes.length == 0) return new Size(1920, 1080);
         has4k = false;
+        has4k60 = false;
         Size found4k = null;
         Size found1080 = null;
         for (Size s : sizes) {
             if (s.getWidth() == 3840 && s.getHeight() == 2160) {
                 has4k = true;
                 found4k = s;
+                if (has60fps) {
+                    try {
+                        long minDurNs = map.getOutputMinFrameDuration(MediaRecorder.class, s);
+                        if (minDurNs > 0L && minDurNs <= 17_500_000L) {
+                            has4k60 = true;
+                        }
+                    } catch (Exception ignored) {}
+                }
             }
             if (s.getWidth() == 1920 && s.getHeight() == 1080) {
                 found1080 = s;
             }
         }
+        if ("4k60".equals(videoQuality) && has4k60 && found4k != null) {
+            useHevc = true;
+            targetVideoFps = 60;
+            videoBitrate = recommendVideoBitrate("4k60", deviceTier, getThermalStatus());
+            return found4k;
+        }
         if ("4k".equals(videoQuality) && found4k != null) {
             useHevc = true;
             targetVideoFps = 30;
-            videoBitrate = getThermalStatus() >= 2 ? 28_000_000
-                    : ("ULTRA".equals(deviceTier) || "PRO".equals(deviceTier) ? 40_000_000 : 30_000_000);
+            videoBitrate = recommendVideoBitrate("4k", deviceTier, getThermalStatus());
             return found4k;
         }
         if ("1080p60".equals(videoQuality) && has60fps && found1080 != null) {
             useHevc = false;
             targetVideoFps = 60;
-            videoBitrate = 28_000_000;
+            videoBitrate = recommendVideoBitrate("1080p60", deviceTier, getThermalStatus());
             return found1080;
         }
         useHevc = false;
         targetVideoFps = 30;
-        videoBitrate = "ULTRA".equals(deviceTier) || "PRO".equals(deviceTier) ? 20_000_000
-                : ("BALANCED".equals(deviceTier) ? 16_000_000 : 12_000_000);
+        videoBitrate = recommendVideoBitrate("1080p", deviceTier, getThermalStatus());
         if (found1080 != null) return found1080;
         Size best = sizes[0];
         long bestArea = 0;
@@ -402,8 +526,10 @@ public class NativeCamera2Controller implements SensorEventListener {
 
     public String setQuality(String mode) {
         if (recording) return "{\"ok\":false,\"error\":\"Kayıt sırasında kalite değiştirilemez\"}";
-        if ("4k".equalsIgnoreCase(mode)) {
-            videoQuality = "4k";
+        if ("4k60".equalsIgnoreCase(mode)) {
+            videoQuality = has4k60 ? "4k60" : (has4k ? "4k" : "1080p");
+        } else if ("4k".equalsIgnoreCase(mode)) {
+            videoQuality = has4k ? "4k" : "1080p";
         } else if ("1080p60".equalsIgnoreCase(mode)) {
             videoQuality = has60fps ? "1080p60" : "1080p";
         } else {
@@ -413,12 +539,8 @@ public class NativeCamera2Controller implements SensorEventListener {
         return getStatusJson();
     }
 
-    /** Pure DEPTH16 Android spec decoder (testable on host JVM): returns meters or -1 if invalid/low confidence. */
     public static float decodeDepth16Meters(int rawUnsigned16) {
-        int mm = rawUnsigned16 & 0x1FFF;
-        int conf = (rawUnsigned16 >>> 13) & 0x7;
-        if (mm < 80 || mm > 8000 || conf > 3) return -1f;
-        return mm / 1000f;
+        return DeviceCapabilityMath.decodeDepth16Meters(rawUnsigned16);
     }
 
     private void readCharacteristics(String id) {
@@ -443,15 +565,20 @@ public class NativeCamera2Controller implements SensorEventListener {
                         : "LEGACY";
             }
 
-            // Probe hardware DEPTH16 / LiDAR / ToF capability (true only on phones with physical depth output!)
+            // Probe hardware DEPTH16 / RAW / MANUAL_SENSOR / LOGICAL_MULTI_CAM capabilities
             hasHardwareDepth = false;
+            hasRaw = false;
+            hasManualSensor = false;
+            hasLogicalMultiCam = false;
             depthSize = null;
             int[] caps = cc.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES);
             if (caps != null) {
                 for (int c : caps) {
-                    if (c == CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_DEPTH_OUTPUT) {
-                        hasHardwareDepth = true;
-                        break;
+                    if (c == CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_DEPTH_OUTPUT) hasHardwareDepth = true;
+                    if (c == CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW) hasRaw = true;
+                    if (c == CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR) hasManualSensor = true;
+                    if (Build.VERSION.SDK_INT >= 28 && c == CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA) {
+                        hasLogicalMultiCam = true;
                     }
                 }
             }
@@ -486,7 +613,7 @@ public class NativeCamera2Controller implements SensorEventListener {
             // Pick rock-solid constant FPS range (60-60 in 1080p60 mode, else 30-30!)
             Range<Integer>[] fpsRanges = cc.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
             has60fps = false;
-            int wantFps = "1080p60".equals(videoQuality) ? 60 : 30;
+            int wantFps = ("1080p60".equals(videoQuality) || "4k60".equals(videoQuality)) ? 60 : 30;
             lockedFpsRange = new Range<>(30, 30);
             if (fpsRanges != null && fpsRanges.length > 0) {
                 Range<Integer> best = null;
@@ -530,6 +657,7 @@ public class NativeCamera2Controller implements SensorEventListener {
                 videoW = vSz.getWidth();
                 videoH = vSz.getHeight();
             }
+            refreshTierAndProfile();
         } catch (Exception e) {
             lastError = "chars: " + e.getMessage();
         }
@@ -918,7 +1046,7 @@ public class NativeCamera2Controller implements SensorEventListener {
             CaptureRequest.Builder sb = cameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
             sb.addTarget(jpegReader.getSurface());
             applyPhotogrammetryControls(sb, true);
-            sb.set(CaptureRequest.JPEG_QUALITY, (byte) 96);
+            sb.set(CaptureRequest.JPEG_QUALITY, (byte) photoJpegQuality);
             sb.set(CaptureRequest.JPEG_ORIENTATION, sensorOrientation);
             captureSession.capture(sb.build(), metaCallback, camHandler);
             latch.await(6000, TimeUnit.MILLISECONDS);
@@ -935,6 +1063,9 @@ public class NativeCamera2Controller implements SensorEventListener {
         if ("ultra".equals(target) && ultraCamId != null) {
             desiredId = ultraCamId;
             label = "ultra";
+        } else if ("tele".equals(target) && teleCamId != null) {
+            desiredId = teleCamId;
+            label = "tele";
         } else if ("front".equals(target) && frontCamId != null) {
             desiredId = frontCamId;
             label = "front";
@@ -1150,10 +1281,22 @@ public class NativeCamera2Controller implements SensorEventListener {
     public String getStatusJson() {
         double fxPx = sensorW > 0 ? (focalMm * Math.max(photoW, photoH) / Math.max(sensorW, sensorH)) : 0;
         int recSec = recording ? (int) ((System.currentTimeMillis() - recStartMs) / 1000L) : 0;
+        String devModel = safeEsc((Build.MANUFACTURER == null ? "" : Build.MANUFACTURER) + " " + (Build.MODEL == null ? "" : Build.MODEL)).trim();
+        String recMode = has4k60 ? "4k60" : (has4k ? "4k" : (has60fps ? "1080p60" : "1080p"));
+        int unlockedCnt = (ultraCamId != null ? 1 : 0) + (teleCamId != null ? 1 : 0)
+                + (has4k ? 1 : 0) + (has4k60 ? 1 : 0) + (has60fps ? 1 : 0)
+                + (hasHardwareDepth ? 1 : 0) + (hasOis ? 1 : 0)
+                + (!"uncalibrated".equals(focusCalib) ? 1 : 0)
+                + (hasRaw ? 1 : 0) + (hasManualSensor ? 1 : 0)
+                + (hasHwStepDetector ? 1 : 0) + (hasGyro ? 1 : 0);
         return String.format(Locale.US,
-                "{\"active\":%s,\"native\":true,\"lens\":\"%s\",\"hasUltra\":%s,\"hasFront\":%s,\"has4k\":%s,\"has60fps\":%s,"
-                        + "\"hasHardwareDepth\":%s,\"tofDistanceM\":%.2f,\"hasOis\":%s,\"focusCalib\":\"%s\","
-                        + "\"hwLevel\":\"%s\",\"deviceTier\":\"%s\",\"ramGb\":%.1f,\"cpuCores\":%d,\"thermalStatus\":%d,"
+                "{\"active\":%s,\"native\":true,\"lens\":\"%s\",\"hasUltra\":%s,\"hasTele\":%s,\"teleZoomRatio\":%.1f,\"hasFront\":%s,"
+                        + "\"has4k\":%s,\"has4k60\":%s,\"has60fps\":%s,\"hasHardwareDepth\":%s,\"tofDistanceM\":%.2f,"
+                        + "\"hasOis\":%s,\"hasRaw\":%s,\"hasManualSensor\":%s,\"hasLogicalMultiCam\":%s,"
+                        + "\"hasHwStep\":%s,\"hasGyro\":%s,\"hasRotVec\":%s,\"focusCalib\":\"%s\","
+                        + "\"hwLevel\":\"%s\",\"deviceTier\":\"%s\",\"tierLabel\":\"%s\",\"capScore\":%d,\"unlockedCount\":%d,"
+                        + "\"recommendedMode\":\"%s\",\"deviceModel\":\"%s\",\"androidSdk\":%d,"
+                        + "\"ramGb\":%.1f,\"cpuCores\":%d,\"thermalStatus\":%d,\"jpegQuality\":%d,\"imuDiv\":%d,\"maxSensorMp\":%.1f,"
                         + "\"fpsRange\":\"%d-%d\",\"quality\":\"%s\",\"codec\":\"%s\",\"bitrateMbps\":%d,"
                         + "\"locked\":%s,\"recording\":%s,\"recSec\":%d,\"fps\":%d,\"camFps\":%d,\"exposureMs\":%.1f,\"imuSamples\":%d,"
                         + "\"photoW\":%d,\"photoH\":%d,\"videoW\":%d,\"videoH\":%d,"
@@ -1162,9 +1305,15 @@ public class NativeCamera2Controller implements SensorEventListener {
                         + "\"gyroDegS\":%.1f,\"tiltDeg\":%.1f,\"pitchDeg\":%.1f,\"azimuthDeg\":%.1f,\"walkSteps\":%d,"
                         + "\"photoCount\":%d,\"videoCount\":%d,\"lastError\":\"%s\"}",
                 active ? "true" : "false", currentLens, ultraCamId != null ? "true" : "false",
-                frontCamId != null ? "true" : "false", has4k ? "true" : "false", has60fps ? "true" : "false",
-                hasHardwareDepth ? "true" : "false", tofDistanceM, hasOis ? "true" : "false", focusCalib,
-                hwLevel, deviceTier, totalRamGb, cpuCores, getThermalStatus(),
+                teleCamId != null ? "true" : "false", teleZoomRatio, frontCamId != null ? "true" : "false",
+                has4k ? "true" : "false", has4k60 ? "true" : "false", has60fps ? "true" : "false",
+                hasHardwareDepth ? "true" : "false", tofDistanceM,
+                hasOis ? "true" : "false", hasRaw ? "true" : "false", hasManualSensor ? "true" : "false",
+                hasLogicalMultiCam ? "true" : "false",
+                hasHwStepDetector ? "true" : "false", hasGyro ? "true" : "false", hasRotVec ? "true" : "false", focusCalib,
+                hwLevel, deviceTier, safeEsc(tierLabel), capScore, unlockedCnt,
+                recMode, devModel, Build.VERSION.SDK_INT,
+                totalRamGb, cpuCores, getThermalStatus(), photoJpegQuality, imuSampleDiv, maxSensorMp,
                 lockedFpsRange.getLower(), lockedFpsRange.getUpper(),
                 videoQuality, useHevc ? "HEVC" : "H264", videoBitrate / 1_000_000,
                 aeAwLock ? "true" : "false", recording ? "true" : "false", recSec, measuredFps, measuredCamFps,
@@ -1191,7 +1340,7 @@ public class NativeCamera2Controller implements SensorEventListener {
             gyroDegS = gyroDegS * 0.65f + degS * 0.35f;
             if (recording) {
                 if (gyroDegS > maxRecSpeedDegS) maxRecSpeedDegS = gyroDegS;
-                if (imuWriter != null && (imuSampleCount % 2 == 0)) {
+                if (imuWriter != null && (imuSampleCount % Math.max(1, imuSampleDiv) == 0)) {
                     double tSec = (android.os.SystemClock.elapsedRealtimeNanos() - recStartNs) / 1e9;
                     synchronized (imuBuf) {
                         imuBuf.append(Math.round(tSec * 10000.0) / 10000.0).append(',')
