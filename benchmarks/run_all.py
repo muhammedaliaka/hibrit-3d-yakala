@@ -142,6 +142,11 @@ def main() -> None:
         assert callable(check_multiview_consistency) and hasattr(_pc, "Reconstruction")
         record("multiview_check", True, "COLMAP track verifier ready")
 
+        # Space-carver + metric depth alignment import check
+        from space_carve import align_depth_maps_to_colmap, space_carve_ply
+        assert callable(space_carve_ply) and callable(align_depth_maps_to_colmap)
+        record("space_carve", True, "multi-view depth ray carver ready")
+
     # 5) Collect real local artifacts summary if present
     artifact_rows = []
     sess_root = ROOT / "gelen_oturumlar"

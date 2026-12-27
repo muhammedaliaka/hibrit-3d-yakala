@@ -105,20 +105,52 @@ def load_scene(root: Path, max_side: int, mask_dir: Path | None = None, depth_di
                 if m_raw is not None:
                     m_arr = cv2.resize(m_raw, (bgr.shape[1], bgr.shape[0]), interpolation=cv2.INTER_NEAREST)
                     m_arr = (m_arr > 127).astype(np.uint8)
-        # Optional Depth Anything V2 inverse-depth prior (.npy float32 in [0, 1])
+        # Optional Depth Anything V2 inverse-depth prior (.npy float32), RANSAC-aligned to COLMAP scale!
         d_arr = None
+        d_is_metric = False
         if depth_dir is not None:
             dp = depth_dir / f"{Path(im.name).stem}.npy"
             if dp.is_file():
                 d_raw = np.load(dp).astype(np.float32)
                 if d_raw.ndim == 2:
-                    d_arr = cv2.resize(d_raw, (bgr.shape[1], bgr.shape[0]), interpolation=cv2.INTER_LINEAR)
+                    d_rs = cv2.resize(d_raw, (bgr.shape[1], bgr.shape[0]), interpolation=cv2.INTER_LINEAR)
+                    # Try fitting true COLMAP inverse-depth (a * d_rs + b ≈ 1/z_colmap) so walls lock to exact 3D distance!
+                    try:
+                        from seed_densify import fit_scale_shift_robust
+                        cfw_d = im.cam_from_world() if callable(im.cam_from_world) else im.cam_from_world
+                        Md = cfw_d.matrix()
+                        Rd, td = Md[:3, :3], Md[:3, 3]
+                        ps_d, cs_d = [], []
+                        dh, dw = d_rs.shape[:2]
+                        for p2d in im.points2D:
+                            if not p2d.has_point3D():
+                                continue
+                            p3d = rec.point3D(p2d.point3D_id)
+                            if p3d.error > 1.8:
+                                continue
+                            xc = Rd @ p3d.xyz + td
+                            if xc[2] <= 0.05:
+                                continue
+                            uu = int(round(p2d.xy[0] * dw / cam.width))
+                            vv = int(round(p2d.xy[1] * dh / cam.height))
+                            if 0 <= uu < dw and 0 <= vv < dh:
+                                ps_d.append(float(d_rs[vv, uu]))
+                                cs_d.append(1.0 / float(xc[2]))
+                        fit_d = fit_scale_shift_robust(np.asarray(ps_d), np.asarray(cs_d))
+                        if fit_d is not None:
+                            a_d, b_d, _ = fit_d
+                            d_arr = np.clip(a_d * d_rs + b_d, 0.0, 50.0).astype(np.float32)
+                            d_is_metric = True
+                        else:
+                            d_arr = d_rs
+                    except Exception:
+                        d_arr = d_rs
         cfw = im.cam_from_world() if callable(im.cam_from_world) else im.cam_from_world
         M = np.eye(4)
         M[:3, :4] = cfw.matrix()
         images.append(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
         masks.append(m_arr)
-        depths.append(d_arr)
+        depths.append((d_arr, d_is_metric) if d_arr is not None else None)
         viewmats.append(M)
         Ks.append(K)
         names.append(im.name)
@@ -132,7 +164,10 @@ def load_scene(root: Path, max_side: int, mask_dir: Path | None = None, depth_di
     pts, cols = pts[keep], cols[keep]
 
     centers = np.array([-(M[:3, :3].T @ M[:3, 3]) for M in viewmats])
-    scene_scale = float(np.linalg.norm(centers - centers.mean(0), axis=1).max() * 1.1) or 1.0
+    cam_scale = float(np.linalg.norm(centers - centers.mean(0), axis=1).max() * 1.1) or 1.0
+    pt_radius = float(np.percentile(np.linalg.norm(pts - np.median(pts, axis=0), axis=1), 90)) if len(pts) >= 10 else 1.0
+    # Prevent scene_scale collapse when user stood near center with low translation parallax!
+    scene_scale = max(cam_scale, pt_radius * 0.65, 1.0)
     return images, masks, depths, np.stack(viewmats), np.stack(Ks), names, pts, cols, scene_scale
 
 
@@ -247,11 +282,36 @@ def flat_wall_depth_loss(pred_depth, gt_rgb_hwc, valid_mask):
     return lx + ly
 
 
+def metric_inv_depth_loss(pred_depth, gt_colmap_inv_depth, valid_mask):
+    """Scale-locked Smooth-L1 inverse-depth loss against COLMAP-RANSAC-aligned Depth Anything V2!"""
+    import torch
+    import torch.nn.functional as F
+
+    m = valid_mask & (gt_colmap_inv_depth > 1e-4)
+    if m.sum() < 128:
+        return pred_depth.sum() * 0.0
+    pi = 1.0 / pred_depth[m].clamp_min(1e-3)
+    gi = gt_colmap_inv_depth[m]
+    med = gi.median().clamp_min(1e-4)
+    # Normalize by frame median so loss scale is uniform across rooms of any COLMAP unit scale!
+    return F.smooth_l1_loss(pi / med, gi / med, beta=0.15)
+
+
 def train(args) -> None:
     import inspect
     import torch
     from gsplat import rasterization
     from gsplat.strategy import DefaultStrategy
+
+    use_2dgs = (args.mode == "2dgs")
+    raster_2dgs = None
+    if use_2dgs:
+        try:
+            from gsplat.rendering import rasterization_2dgs
+            raster_2dgs = rasterization_2dgs
+        except Exception as exc:
+            print(f"[2dgs] rasterization_2dgs bulunamadi ({exc}), 3DGS + surfel duzlestirme moduna geciliyor.")
+            use_2dgs = False
 
     device = torch.device("cuda")
     torch.backends.cuda.matmul.allow_tf32 = True
@@ -304,7 +364,9 @@ def train(args) -> None:
 
     gt_all = [torch.from_numpy(im).to(device) for im in images]  # uint8 on GPU
     mask_all = [torch.from_numpy(m).to(device) if m is not None else None for m in masks]
-    depth_all = [torch.from_numpy(d).to(device) if d is not None else None for d in depths]
+    depth_all = [(torch.from_numpy(d[0]).to(device), bool(d[1])) if d is not None else None for d in depths]
+    n_metric_depth = sum(1 for d in depth_all if d is not None and d[1])
+    print(f"[geom] mode={'2DGS' if use_2dgs else '3DGS'} | metric_depth_views={n_metric_depth}/{n_img} | flat_surfel={args.flat_surfel_reg} | flat_wall={args.flat_wall_reg}")
     viewmats_t = torch.from_numpy(viewmats).float().to(device)
     Ks_t = torch.from_numpy(Ks).float().to(device)
     # Exact 3D camera optical centers (-R^T t) for near-camera free-space floater carving!
@@ -359,8 +421,11 @@ def train(args) -> None:
         exp_opt = torch.optim.Adam([exp_gain, exp_bias], lr=2e-3)
 
     strat_kwargs = {"verbose": False}
-    if args.absgrad and "absgrad" in inspect.signature(DefaultStrategy.__init__).parameters:
+    strat_sig = inspect.signature(DefaultStrategy.__init__).parameters
+    if args.absgrad and "absgrad" in strat_sig:
         strat_kwargs["absgrad"] = True
+    if use_2dgs and "key_for_gradient" in strat_sig:
+        strat_kwargs["key_for_gradient"] = "gradient_2dgs"
     strategy = DefaultStrategy(**strat_kwargs)
     strategy.refine_stop_iter = min(strategy.refine_stop_iter, int(args.steps * 0.75))
     strategy.check_sanity(params, optimizers)
@@ -397,28 +462,51 @@ def train(args) -> None:
         gt = gt_all[idx].float()[None] / 255.0
         h, w = gt.shape[1:3]
         sh_deg = min(step // 1000, args.sh_degree)
-        d_t = depth_all[idx]
+        d_entry = depth_all[idx]
+        d_t = d_entry[0] if d_entry is not None else None
+        d_metric = d_entry[1] if d_entry is not None else False
         use_depth = (args.depth_weight > 0) and (d_t is not None)
-        need_ed = use_depth or (args.flat_wall_reg > 0)
+        need_ed = use_depth or (args.flat_wall_reg > 0) or use_2dgs
 
         colors = torch.cat([params["sh0"], params["shN"]], 1)
-        renders, alphas, info = rasterization(
-            means=params["means"],
-            quats=params["quats"],
-            scales=torch.exp(params["scales"]),
-            opacities=torch.sigmoid(params["opacities"]),
-            colors=colors,
-            viewmats=viewmats_t[idx : idx + 1],
-            Ks=Ks_t[idx : idx + 1],
-            width=w,
-            height=h,
-            sh_degree=sh_deg,
-            packed=False,
-            absgrad=bool(args.absgrad),
-            near_plane=near_plane_val,
-            far_plane=1e10,
-            render_mode="RGB+ED" if need_ed else "RGB",
-        )
+        render_normals = surf_normals = render_distort = None
+        if use_2dgs and raster_2dgs is not None:
+            renders, alphas, render_normals, surf_normals, render_distort, _med, info = raster_2dgs(
+                means=params["means"],
+                quats=params["quats"],
+                scales=torch.exp(params["scales"]),
+                opacities=torch.sigmoid(params["opacities"]),
+                colors=colors,
+                viewmats=viewmats_t[idx : idx + 1],
+                Ks=Ks_t[idx : idx + 1],
+                width=w,
+                height=h,
+                sh_degree=sh_deg,
+                packed=False,
+                absgrad=bool(args.absgrad),
+                near_plane=near_plane_val,
+                far_plane=1e10,
+                render_mode="RGB+ED",
+                distloss=(step >= 1000),
+            )
+        else:
+            renders, alphas, info = rasterization(
+                means=params["means"],
+                quats=params["quats"],
+                scales=torch.exp(params["scales"]),
+                opacities=torch.sigmoid(params["opacities"]),
+                colors=colors,
+                viewmats=viewmats_t[idx : idx + 1],
+                Ks=Ks_t[idx : idx + 1],
+                width=w,
+                height=h,
+                sh_degree=sh_deg,
+                packed=False,
+                absgrad=bool(args.absgrad),
+                near_plane=near_plane_val,
+                far_plane=1e10,
+                render_mode="RGB+ED" if need_ed else "RGB",
+            )
         strategy.step_pre_backward(params, optimizers, state, step, info)
 
         pred = renders[..., :3]
@@ -444,9 +532,21 @@ def train(args) -> None:
             if m_t is not None:
                 valid_d = valid_d & (m_t > 0)
             if use_depth:
-                loss = loss + args.depth_weight * depth_correlation_loss(p_depth, d_t, valid_d)
+                if d_metric:
+                    loss = loss + args.depth_weight * (
+                        metric_inv_depth_loss(p_depth, d_t, valid_d)
+                        + 0.35 * depth_correlation_loss(p_depth, d_t, valid_d)
+                    )
+                else:
+                    loss = loss + args.depth_weight * depth_correlation_loss(p_depth, d_t, valid_d)
             if args.flat_wall_reg > 0 and step >= 400:
                 loss = loss + args.flat_wall_reg * flat_wall_depth_loss(p_depth, gt[0], valid_d)
+        # Native 2DGS depth-distortion + normal-consistency losses (collapses double-walls & mid-air clouds!)
+        if use_2dgs and render_distort is not None and step >= 1000:
+            loss = loss + 0.01 * render_distort.mean()
+        if use_2dgs and render_normals is not None and surf_normals is not None and step >= 1500:
+            n_err = (1.0 - (render_normals * surf_normals).sum(dim=-1)) * (alphas[..., 0] > 0.5).float()
+            loss = loss + 0.05 * n_err.mean()
         # Camera free-space carving loss: forbids spawning opaque wall pieces inside empty camera air!
         if free_space_r > 0:
             sub_cams = cam_centers_t if (step % 25 == 0 or n_img <= 12) else cam_centers_t[idx : idx + 1]
@@ -460,14 +560,17 @@ def train(args) -> None:
             loss = loss + args.opacity_entropy * (op_s * (1.0 - op_s)).mean()
         if exp_opt is not None:
             loss = loss + 1e-3 * (exp_gain.pow(2).mean() + exp_bias.pow(2).mean())
-        # Scale-invariant max-scale + anisotropy spike regularization (kills needle floaters!)
-        if args.scale_reg > 0 or args.aniso_reg > 0:
+        # Scale-invariant max-scale + anisotropy spike + 2D-surfel flattening regularization!
+        if args.scale_reg > 0 or args.aniso_reg > 0 or args.flat_surfel_reg > 0:
             sc_exp = torch.exp(params["scales"])
             if args.scale_reg > 0:
                 loss = loss + args.scale_reg * (sc_exp.max(dim=1).values / max(scene_scale, 1e-6)).mean()
             if args.aniso_reg > 0:
                 ratio = sc_exp.max(dim=1).values / sc_exp.min(dim=1).values.clamp_min(1e-6)
                 loss = loss + args.aniso_reg * torch.relu(ratio - 12.0).mean()
+            if args.flat_surfel_reg > 0 and not use_2dgs and step >= 600:
+                # Gently flattens volumetric blobs into crisp wall-aligned surfel disks (SuperSplat-native!)
+                loss = loss + args.flat_surfel_reg * (sc_exp.min(dim=1).values / max(scene_scale, 1e-6)).mean()
         loss.backward()
 
         for opt in optimizers.values():
@@ -487,6 +590,10 @@ def train(args) -> None:
                 flush=True,
             )
 
+    if use_2dgs:
+        # Collapse 3rd disk axis to razor-thin 0.08 mm so standard SuperSplat/3DGS viewers render crisp 2D surfels!
+        with torch.no_grad():
+            params["scales"][:, 2].clamp_(max=-9.5)
     ply_path = out / "ODA_3DGS_MODELI.ply"
     n_final = export_ply(params, ply_path)
 
@@ -584,8 +691,10 @@ def main() -> None:
     ap.add_argument("--max-side", type=int, default=1600)
     ap.add_argument("--sh-degree", type=int, default=3)
     ap.add_argument("--ssim-lambda", type=float, default=0.2)
+    ap.add_argument("--mode", choices=["3dgs", "2dgs"], default="3dgs", help="3dgs (surfel duzlestirmeli) veya 2dgs (native gsplat 2DGS + distort/normal loss)")
     ap.add_argument("--scale-reg", type=float, default=0.01, help="Sivri igne ve sismis bulut azaltma katsayisi")
     ap.add_argument("--aniso-reg", type=float, default=0.002, help="Igne/cubuk Gaussian oranti cezasi (ratio > 12)")
+    ap.add_argument("--flat-surfel-reg", type=float, default=0.01, help="3D bulutlari duvar-duzlemi 2D diskine incelten ceza")
     ap.add_argument("--flat-wall-reg", type=float, default=0.015, help="Duz duvarlarda 2. derece ters-derinlik duzlestirme cezasi")
     ap.add_argument("--free-space-ratio", type=float, default=0.06, help="Kamera etrafinda bos hava koruma yaricapi (scene_scale orani)")
     ap.add_argument("--opacity-entropy", type=float, default=0.0015, help="Yari-seffaf hava sisi oldurucu entropi cezasi")

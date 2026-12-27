@@ -138,6 +138,8 @@ public class NativeCamera2Controller implements SensorEventListener {
     private BufferedWriter imuWriter = null;
     private volatile long imuSampleCount = 0L;
     private volatile float maxRecSpeedDegS = 0f;
+    private volatile int walkSteps = 0;
+    private long lastStepMs = 0L;
     private volatile int photoCount = 0;
     private volatile int videoCount = 0;
     private volatile String lastError = "";
@@ -973,6 +975,7 @@ public class NativeCamera2Controller implements SensorEventListener {
             currentVideoFile = new File(mediaDir, currentVideoName);
             currentImuName = "vid2_" + stamp + "_imu.csv";
             maxRecSpeedDegS = 0f;
+            walkSteps = 0;
             imuSampleCount = 0L;
 
             try {
@@ -1151,7 +1154,7 @@ public class NativeCamera2Controller implements SensorEventListener {
                         + "\"photoW\":%d,\"photoH\":%d,\"videoW\":%d,\"videoH\":%d,"
                         + "\"focalMm\":%.3f,\"fxPx\":%.1f,\"sensorW\":%.3f,\"sensorH\":%.3f,"
                         + "\"focusDistance\":%.3f,\"estDistanceM\":%.2f,\"iso\":%d,\"sharpness\":%d,\"meanLuma\":%d,"
-                        + "\"gyroDegS\":%.1f,\"tiltDeg\":%.1f,\"pitchDeg\":%.1f,\"azimuthDeg\":%.1f,"
+                        + "\"gyroDegS\":%.1f,\"tiltDeg\":%.1f,\"pitchDeg\":%.1f,\"azimuthDeg\":%.1f,\"walkSteps\":%d,"
                         + "\"photoCount\":%d,\"videoCount\":%d,\"lastError\":\"%s\"}",
                 active ? "true" : "false", currentLens, ultraCamId != null ? "true" : "false",
                 frontCamId != null ? "true" : "false", has4k ? "true" : "false", has60fps ? "true" : "false",
@@ -1163,7 +1166,7 @@ public class NativeCamera2Controller implements SensorEventListener {
                 lastExposureNs / 1e6f, imuSampleCount,
                 photoW, photoH, videoW, videoH,
                 focalMm, fxPx, sensorW, sensorH, lastFocusDistance, estDistanceM, lastIso, lastSharpness, lastLuma,
-                gyroDegS, tiltDeg, pitchDeg, azimuthDeg, photoCount, videoCount, safeEsc(lastError));
+                gyroDegS, tiltDeg, pitchDeg, azimuthDeg, walkSteps, photoCount, videoCount, safeEsc(lastError));
     }
 
     private String safeEsc(String s) {
@@ -1218,6 +1221,16 @@ public class NativeCamera2Controller implements SensorEventListener {
             lastAz = event.values[2];
             tiltDeg = (float) Math.toDegrees(Math.atan2(lastAx, Math.sqrt(lastAy * lastAy + lastAz * lastAz)));
             pitchDeg = (float) Math.toDegrees(Math.atan2(lastAz, lastAy));
+            if (recording) {
+                double accMag = Math.sqrt(lastAx * lastAx + lastAy * lastAy + lastAz * lastAz);
+                if (Math.abs(accMag - 9.81) > 1.35) {
+                    long nowMs = System.currentTimeMillis();
+                    if (nowMs - lastStepMs > 360L) {
+                        lastStepMs = nowMs;
+                        walkSteps++;
+                    }
+                }
+            }
         } else if (t == Sensor.TYPE_ROTATION_VECTOR) {
             SensorManager.getRotationMatrixFromVector(rotMat, event.values);
             // Zero-GC pre-allocated matrix remap to back camera look-out axes!

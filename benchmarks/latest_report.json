@@ -2,7 +2,7 @@
   {
     "check": "py_compile",
     "ok": true,
-    "detail": "29 Python files"
+    "detail": "30 Python files"
   },
   {
     "check": "colab_notebooks",
@@ -53,5 +53,10 @@
     "check": "multiview_check",
     "ok": true,
     "detail": "COLMAP track verifier ready"
+  },
+  {
+    "check": "space_carve",
+    "ok": true,
+    "detail": "multi-view depth ray carver ready"
   }
 ]

@@ -128,10 +128,10 @@
     // Auto-advance guided room tour bar!
     const tb = $('tourBar');
     if (tb && state.tourEnabled) {
-      if (rowCounts[1] < 10) tb.textContent = `1/4 Göz Hizası 360° (${rowCounts[1]}/12) — yavaş dön`;
-      else if (rowCounts[0] < 8) tb.textContent = `2/4 Tavan +35° eğ (${rowCounts[0]}/12) — yukarı bak`;
-      else if (rowCounts[2] < 8) tb.textContent = `3/4 Zemin -30° eğ (${rowCounts[2]}/12) — aşağı bak`;
-      else if (!state.loopClosed && state.recording) tb.textContent = '4/4 Başlangıç köşesine dön (döngüyü kapat)';
+      if (rowCounts[1] < 10) tb.textContent = `1/4 Duvar Boyunca Yürü (${rowCounts[1]}/12) — 2 adım yana kay!`;
+      else if (rowCounts[0] < 8) tb.textContent = `2/4 Tavan +35° eğ (${rowCounts[0]}/12) — yürüyerek yukarı bak`;
+      else if (rowCounts[2] < 8) tb.textContent = `3/4 Zemin -30° eğ (${rowCounts[2]}/12) — yürüyerek aşağı bak`;
+      else if (!state.loopClosed && state.recording) tb.textContent = '4/4 Başlangıç köşesine yürü (döngüyü kapat)';
       else tb.textContent = '✅ Oda turu hazır! Kaydı bitirebilirsin';
     }
   }
@@ -442,7 +442,19 @@
           }
 
           if (state.ringEnabled || state.recording || state.tourEnabled) {
-            updateDome(st.azimuthDeg || 0, st.pitchDeg || 0, state.rotSpeed, st.tiltDeg || 0, st.sharpness || 40, 50);
+            // Native pitchDeg is positive when facing floor (+Z up); negate so ceiling -> row 0, floor -> row 2!
+            updateDome(st.azimuthDeg || 0, -(st.pitchDeg || 0), state.rotSpeed, st.tiltDeg || 0, st.sharpness || 40, 50);
+          }
+
+          // Anti-spin parallax coach: warns if user spins >90 deg in place without stepping sideways!
+          if (state.recording) {
+            state.recSpinDeg = (state.recSpinDeg || 0) + (state.rotSpeed || 0) * 0.25;
+            if (state.recSpinDeg > 90 && (st.walkSteps || 0) < 2 && Date.now() - (state.lastWalkWarnTs || 0) > 6500) {
+              state.lastWalkWarnTs = Date.now();
+              setAlert('🚶 Yerinde dönme! Duvarlar havada kalmasın diye 2 adım yana yürü', 'warn');
+            }
+          } else {
+            state.recSpinDeg = 0;
           }
 
           let loopJustClosed = false;

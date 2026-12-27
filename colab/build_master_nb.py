@@ -297,9 +297,11 @@ if USE_DEPTH_PRIOR:
         """#@title 5) Fotogerçekçi 3D Gaussian Splatting Eğit (~3 dk, L4 GPU)
 MAX_STEPS = 7000 #@param {type:"integer"}
 MAX_SIDE = 1600 #@param {type:"integer"}
+USE_2DGS = False #@param {type:"boolean"}
 USE_EXPOSURE_COMP = True #@param {type:"boolean"}
 USE_ABSGRAD = False #@param {type:"boolean"}
 
+MODE_ARG = "--mode 2dgs" if USE_2DGS else "--mode 3dgs"
 EXP_ARG = "--exposure-comp" if USE_EXPOSURE_COMP else ""
 ABS_ARG = "--absgrad" if USE_ABSGRAD else ""
 W_JSON = TRAIN_DATA / 'images' / 'frame_weights.json'
@@ -310,7 +312,7 @@ W_ARG = f'--weights-json "{W_JSON}"' if W_JSON.is_file() else ""
     --steps {MAX_STEPS} \\
     --max-side {MAX_SIDE} \\
     --eval-every 8 \\
-    {MASK_ARG} {DEPTH_ARG} {SEED_ARG} {EXP_ARG} {ABS_ARG} {W_ARG}"""
+    {MODE_ARG} {MASK_ARG} {DEPTH_ARG} {SEED_ARG} {EXP_ARG} {ABS_ARG} {W_ARG}"""
     ),
     code(
         """#@title 6) Metrik Ölçek, Eksiklik Analizi, Önizleme ve Temiz .ply İndir
@@ -325,6 +327,17 @@ rep = OUT_3DGS / '3dgs_report.json'
 
 if not ply.exists():
     raise FileNotFoundError("PLY bulunamadı! Hücre 5 çıktısına bak.")
+
+# Çok-açılı derinlik ışın oyması (space_carve.py): oda içi boş havada kalan duvar parçalarını kesin oyar!
+if Path('/content/oda_depths').is_dir():
+    d_sp_sc = OUT_3DGS / 'undistorted' / 'sparse'
+    if not (d_sp_sc / 'cameras.bin').exists() and not (d_sp_sc / 'cameras.txt').exists():
+        d_sp_sc = (TRAIN_DATA / 'sparse' / '0') if (TRAIN_DATA / 'sparse' / '0').is_dir() else (TRAIN_DATA / 'sparse')
+    carved_ply = OUT_3DGS / 'ODA_3DGS_HAVASIZ.ply'
+    !python /content/hibrit/hybrid/space_carve.py "{ply}" "{carved_ply}" --sparse "{d_sp_sc}" --depths /content/oda_depths --margin-ratio 0.72 --min-violations 3
+    if carved_ply.exists():
+        ply = carved_ply
+        print("✅ Çok-açılı ışın oyması tamamlandı (oda içi boş havada duvar parçası bırakılmadı)!")
 
 # Telefondaki manifestten referenceScaleM geldiyse otomatik oku (yoksa yukarıdaki kutuyu kullan)
 scale_m = float(FLOOR_TO_CEILING_M or 0.0)
