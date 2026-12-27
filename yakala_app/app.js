@@ -446,15 +446,23 @@
             updateDome(st.azimuthDeg || 0, -(st.pitchDeg || 0), state.rotSpeed, st.tiltDeg || 0, st.sharpness || 40, 50);
           }
 
-          // Anti-spin parallax coach: warns if user spins >90 deg in place without stepping sideways!
+          // Anti-spin parallax coach using REAL elapsed dt (fixes 0.25s vs 0.38s poll undercount!)
+          const nowSpinMs = Date.now();
+          const dtSec = state.lastSpinTickTs ? Math.min(1.5, Math.max(0.05, (nowSpinMs - state.lastSpinTickTs) / 1000)) : 0.38;
+          state.lastSpinTickTs = nowSpinMs;
           if (state.recording) {
-            state.recSpinDeg = (state.recSpinDeg || 0) + (state.rotSpeed || 0) * 0.25;
-            if (state.recSpinDeg > 90 && (st.walkSteps || 0) < 2 && Date.now() - (state.lastWalkWarnTs || 0) > 6500) {
-              state.lastWalkWarnTs = Date.now();
+            state.recSpinDeg = (state.recSpinDeg || 0) + (state.rotSpeed || 0) * dtSec;
+            if (state.recSpinDeg > 90 && (st.walkSteps || 0) < 2 && nowSpinMs - (state.lastWalkWarnTs || 0) > 6500) {
+              state.lastWalkWarnTs = nowSpinMs;
               setAlert('🚶 Yerinde dönme! Duvarlar havada kalmasın diye 2 adım yana yürü', 'warn');
             }
           } else {
             state.recSpinDeg = 0;
+          }
+          // Honest low-light ISO warning (0.6x has no OIS -> high ISO smears frames!)
+          if ((st.iso || 0) >= 6400 && !st.recording && nowSpinMs - (state.lastIsoWarnTs || 0) > 9000) {
+            state.lastIsoWarnTs = nowSpinMs;
+            setAlert(`💡 Ortam loş (ISO ${st.iso}) — daha net 3D için ışıkları aç!`, 'warn');
           }
 
           let loopJustClosed = false;

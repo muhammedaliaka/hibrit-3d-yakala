@@ -13,7 +13,8 @@
 | `mask_occluders` | ✅ | 3 mixed-size frames OK |
 | `camera_model_select` | ✅ | 5 distortion models OK |
 | `multiview_check` | ✅ | COLMAP track verifier ready |
-| `space_carve_audit_sim3_tsdf` | ✅ | audit=100.0/100, Sim3 s=1.8000 (21/25), TSDF ready |
+| `space_carve_audit_sim3_tsdf` | ✅ | audit=100.0/100, Sim3 s=1.8000 (21/25), merge_submaps & TSDF ready |
+| `v4_security_and_scale_cfg` | ✅ | Origin IP allowlist (spoof blocked) + dynamic ceiling height OK |
 
 ## Yerel Gerçek Veri Sonuçları
 

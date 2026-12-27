@@ -30,11 +30,14 @@ def fuse_tsdf_to_glb(
     depth_dir: Path,
     out_glb: Path,
     floor_to_ceiling_m: float = 2.70,
-    voxel_res: int = 112,
+    voxel_res: int = 148,
     min_weight: float = 2.0,
-    work_max_side: int = 320,
+    work_max_side: int = 360,
     mask_dir: Path | None = None,
+    glare_weight: float = 0.35,
+    close_holes: bool = True,
 ) -> dict:
+    from scipy.ndimage import binary_closing, gaussian_filter
     from skimage.measure import marching_cubes
 
     rec = pc.Reconstruction(str(sparse_dir))
@@ -53,7 +56,7 @@ def fuse_tsdf_to_glb(
     R_lvl = rodrigues_align(up_v, np.array([0.0, 1.0, 0.0], dtype=np.float64))
 
     pts_m = (pts_sp * s_fac) @ R_lvl.T
-    # Tight room volume bounding box from robust p2..p98 sparse points + 15% padding
+    # Tight room volume bounding box from robust p2..p98 sparse points + 16% padding
     lo = np.percentile(pts_m, 2, axis=0)
     hi = np.percentile(pts_m, 98, axis=0)
     pad = (hi - lo) * 0.16 + 0.12
@@ -64,7 +67,7 @@ def fuse_tsdf_to_glb(
     nx = int(np.clip(np.ceil(dims[0] / vox_size), 24, voxel_res))
     ny = int(np.clip(np.ceil(dims[1] / vox_size), 24, voxel_res))
     nz = int(np.clip(np.ceil(dims[2] / vox_size), 24, voxel_res))
-    trunc = max(vox_size * 3.5, 0.12)
+    trunc = max(vox_size * 3.5, 0.11)
 
     xs = bmin[0] + (np.arange(nx, dtype=np.float32) + 0.5) * vox_size
     ys = bmin[1] + (np.arange(ny, dtype=np.float32) + 0.5) * vox_size
@@ -77,8 +80,11 @@ def fuse_tsdf_to_glb(
     tsdf = np.ones(len(vox_col), dtype=np.float32)
     weight = np.zeros(len(vox_col), dtype=np.float32)
     col_acc = np.zeros((len(vox_col), 3), dtype=np.float32)
+    col_w = np.zeros(len(vox_col), dtype=np.float32)
 
     fused_views = 0
+    glare_px_total = 0
+    valid_px_total = 0
     for iid in reg_ids:
         im = rec.image(iid)
         dp = depth_dir / f"{Path(im.name).stem}.npy"
@@ -96,6 +102,10 @@ def fuse_tsdf_to_glb(
         h = max(32, int(round(cam.height * sc)))
         inv_map = cv2.resize(d_raw, (w, h), interpolation=cv2.INTER_LINEAR)
         rgb_small = cv2.cvtColor(cv2.resize(bgr, (w, h), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2RGB).astype(np.float32)
+        luma = 0.299 * rgb_small[:, :, 0] + 0.587 * rgb_small[:, :, 1] + 0.114 * rgb_small[:, :, 2]
+        # Downweight clipped lamp highlights (>251) & pitch-black glossy screens (<14) without punching holes in sunlit white plaster!
+        is_glare = (luma > 251.0) | (luma < 14.0)
+        pix_w = np.where(is_glare, np.float32(glare_weight), np.float32(1.0))
 
         m_valid = np.ones((h, w), dtype=bool)
         if mask_dir is not None:
@@ -134,6 +144,8 @@ def fuse_tsdf_to_glb(
         a, b, _ = fit
         inv_m = (a * inv_map + b) / s_fac  # real metric inverse depth (1/m)!
         valid_d = (inv_m > 0.08) & (inv_m < 4.5) & m_valid
+        glare_px_total += int(np.sum(valid_d & is_glare))
+        valid_px_total += int(np.sum(valid_d))
         z_metric_map = np.where(valid_d, 1.0 / np.maximum(inv_m, 1e-4), 0.0).astype(np.float32)
 
         # Project all voxel centers into view (in COLMAP coords, then multiply Z by s_fac for meters!)
@@ -157,6 +169,8 @@ def fuse_tsdf_to_glb(
         if not np.any(ok):
             continue
         idx_o = idx_i[ok]
+        uu_o = ui[ok]
+        vv_o = vi[ok]
         zd_o = zd[ok]
         zv_m = (zf[in_im][ok] * s_fac).astype(np.float32)
         sdf = zd_o - zv_m  # positive = empty air in front of wall; negative = behind wall
@@ -164,20 +178,26 @@ def fuse_tsdf_to_glb(
         if not np.any(in_band):
             continue
         idx_b = idx_o[in_band]
+        uu_b = uu_o[in_band]
+        vv_b = vv_o[in_band]
+        w_inc = pix_w[vv_b, uu_b]
         sdf_b = np.clip(sdf[in_band] / trunc, -1.0, 1.0)
         w_old = weight[idx_b]
-        w_new = w_old + 1.0
-        tsdf[idx_b] = (tsdf[idx_b] * w_old + sdf_b) / w_new
+        w_new = w_old + w_inc
+        tsdf[idx_b] = (tsdf[idx_b] * w_old + sdf_b * w_inc) / w_new
         weight[idx_b] = w_new
 
-        # Blend RGB color strictly near the real surface shell!
+        # Blend RGB color strictly near the real surface shell with independent color weight!
+        # (Fixes previous bug where distant air hits inflated `weight` and darkened surface colors.)
         near = np.abs(sdf[in_band]) < (trunc * 0.75)
         if np.any(near):
             idx_c = idx_b[near]
-            rgb_o = rgb_small[vi[ok][in_band][near], ui[ok][in_band][near]]
-            wn = weight[idx_c]
-            wo = wn - 1.0
-            col_acc[idx_c] = (col_acc[idx_c] * wo[:, None] + rgb_o) / wn[:, None]
+            wc_inc = w_inc[near]
+            wc_old = col_w[idx_c]
+            wc_new = wc_old + wc_inc
+            rgb_o = rgb_small[vv_b[near], uu_b[near]]
+            col_acc[idx_c] = (col_acc[idx_c] * wc_old[:, None] + rgb_o * wc_inc[:, None]) / wc_new[:, None]
+            col_w[idx_c] = wc_new
 
         fused_views += 1
 
@@ -189,6 +209,24 @@ def fuse_tsdf_to_glb(
     cvol = np.clip(col_acc, 0, 255).reshape(nx, ny, nz, 3)
 
     valid_mask = wvol >= min_weight
+    closed_voxels = 0
+    if close_holes:
+        # 1-pass morphological closing fills tiny 1-voxel pinholes behind chairs/desks while keeping room hollow!
+        closed = binary_closing(valid_mask, iterations=1)
+        gap = closed & (~valid_mask)
+        closed_voxels = int(gap.sum())
+        if closed_voxels > 0:
+            obs = valid_mask.astype(np.float32)
+            num = gaussian_filter(vol * obs, sigma=0.9)
+            den = gaussian_filter(obs, sigma=0.9)
+            vol = np.where(gap & (den > 1e-4), num / np.maximum(den, 1e-4), vol)
+            cw_obs = (col_w.reshape(nx, ny, nz) > 0).astype(np.float32)
+            c_den = gaussian_filter(cw_obs, sigma=0.9)
+            for ch in range(3):
+                c_num = gaussian_filter(cvol[:, :, :, ch] * cw_obs, sigma=0.9)
+                cvol[:, :, :, ch] = np.where(gap & (c_den > 1e-4), c_num / np.maximum(c_den, 1e-4), cvol[:, :, :, ch])
+            valid_mask = valid_mask | (gap & (den > 1e-4))
+
     verts, faces, normals, _ = marching_cubes(vol, level=0.0, spacing=(vox_size, vox_size, vox_size), mask=valid_mask)
     verts = verts.astype(np.float32) + bmin.astype(np.float32)[None, :]
 
@@ -215,10 +253,12 @@ def fuse_tsdf_to_glb(
 
     info = write_glb_mesh(out_glb, verts, cols_u8, faces, normals=normals)
     return {
-        "engine": "tsdf-marching-cubes",
+        "engine": "tsdf-marching-cubes-v2",
         "fused_views": fused_views,
         "voxel_grid": [nx, ny, nz],
         "voxel_size_cm": round(vox_size * 100.0, 2),
+        "glare_downweighted_pct": round(100.0 * glare_px_total / max(1, valid_px_total), 2),
+        "closed_gap_voxels": closed_voxels,
         "floor_rmse_cm": round(floor_rmse_cm, 2),
         "floor_inliers": int(floor_inl),
         "bounds_min_m": [round(float(x), 2) for x in verts.min(axis=0)],
@@ -235,8 +275,11 @@ def main() -> None:
     ap.add_argument("--depths", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--floor-to-ceiling-m", type=float, default=2.70)
-    ap.add_argument("--voxel-res", type=int, default=112)
+    ap.add_argument("--voxel-res", type=int, default=148)
     ap.add_argument("--min-weight", type=float, default=2.0)
+    ap.add_argument("--work-max-side", type=int, default=360)
+    ap.add_argument("--glare-weight", type=float, default=0.35)
+    ap.add_argument("--no-close-holes", action="store_true")
     ap.add_argument("--masks", type=Path, default=None)
     args = ap.parse_args()
 
@@ -245,7 +288,10 @@ def main() -> None:
         floor_to_ceiling_m=args.floor_to_ceiling_m,
         voxel_res=args.voxel_res,
         min_weight=args.min_weight,
+        work_max_side=args.work_max_side,
         mask_dir=args.masks,
+        glare_weight=args.glare_weight,
+        close_holes=not args.no_close_holes,
     )
     print(json.dumps(rep, indent=2))
 

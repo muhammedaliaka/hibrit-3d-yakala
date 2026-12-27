@@ -475,6 +475,47 @@ def calibrate_session_metric(session_dir: Path, floor_to_ceiling_m: float) -> di
     return rep
 
 
+def is_allowed_origin(origin: str | None) -> bool:
+    """Allow empty origin (direct/native) and strictly loopback / private-LAN origins; block public websites!"""
+    if not origin:
+        return True
+    try:
+        u = urllib.parse.urlparse(origin)
+        if u.scheme not in ("http", "https"):
+            return False
+        host = (u.hostname or "").lower()
+    except Exception:
+        return False
+    if host == "localhost":
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+        return bool(ip.is_loopback or ip.is_private)
+    except ValueError:
+        return False
+
+
+def resolve_floor_to_ceiling_m(session_dir: Path, recon_dir: Path) -> float:
+    """Read real room ceiling height from metric_scale_report.json or session_manifest.json (no blind 2.70!)."""
+    rep_p = recon_dir / "metric_scale_report.json"
+    if rep_p.is_file():
+        try:
+            v = float(json.loads(rep_p.read_text(encoding="utf-8")).get("floor_to_ceiling_m") or 0.0)
+            if 0.5 <= v <= 50.0:
+                return v
+        except Exception:
+            pass
+    mf_p = session_dir / "session_manifest.json"
+    if mf_p.is_file():
+        try:
+            v = float(json.loads(mf_p.read_text(encoding="utf-8")).get("referenceScaleM") or 0.0)
+            if 0.5 <= v <= 50.0:
+                return v
+        except Exception:
+            pass
+    return 2.70
+
+
 def carve_session_floaters(session_dir: Path) -> dict[str, Any]:
     """One-click ray space-carving + needle/island pruning + audit + .splat/.glb export for a session PLY."""
     ply_ss = find_session_file(session_dir, "ODA_3DGS_SUPERSPLAT.ply")
@@ -507,7 +548,8 @@ def carve_session_floaters(session_dir: Path) -> dict[str, Any]:
     if sparse_dir.is_dir() and depths_dir.is_dir() and any(depths_dir.glob("*.npy")):
         cmd_c = [py, str(ROOT / "hybrid" / "space_carve.py"), str(src_ply), str(carved_tmp), "--sparse", str(sparse_dir), "--depths", str(depths_dir)]
         if src_ply.name == "ODA_3DGS_SUPERSPLAT.ply" and ply_raw is not None:
-            cmd_c.extend(["--ref-raw-ply", str(ply_raw), "--floor-to-ceiling-m", "2.70"])
+            real_h = resolve_floor_to_ceiling_m(session_dir, out_dir)
+            cmd_c.extend(["--ref-raw-ply", str(ply_raw), "--floor-to-ceiling-m", str(real_h)])
         r_c = subprocess.run(cmd_c, capture_output=True, text=True, timeout=180)
         if r_c.returncode == 0 and carved_tmp.is_file():
             cur_in = carved_tmp
@@ -525,7 +567,12 @@ def carve_session_floaters(session_dir: Path) -> dict[str, Any]:
     subprocess.run([py, str(ROOT / "hybrid" / "export_mesh.py"), str(ply_out), str(glb_out), "--min-opacity", "0.25", "--max-surfels", "60000"], capture_output=True, text=True, timeout=120)
     tsdf_glb = out_dir / "ODA_TSDF_MESH.glb"
     if sparse_dir.is_dir() and img_dir.is_dir() and depths_dir.is_dir() and any(depths_dir.glob("*.npy")):
-        subprocess.run([py, str(ROOT / "hybrid" / "tsdf_mesh.py"), "--sparse", str(sparse_dir), "--images", str(img_dir), "--depths", str(depths_dir), "--out", str(tsdf_glb), "--voxel-res", "112", "--min-weight", "2.5"], capture_output=True, text=True, timeout=120)
+        real_h = resolve_floor_to_ceiling_m(session_dir, out_dir)
+        cmd_t = [py, str(ROOT / "hybrid" / "tsdf_mesh.py"), "--sparse", str(sparse_dir), "--images", str(img_dir), "--depths", str(depths_dir), "--out", str(tsdf_glb), "--floor-to-ceiling-m", str(real_h), "--voxel-res", "148", "--min-weight", "2.0"]
+        masks_dir = out_dir / "masks"
+        if masks_dir.is_dir():
+            cmd_t.extend(["--masks", str(masks_dir)])
+        subprocess.run(cmd_t, capture_output=True, text=True, timeout=180)
     subprocess.run([py, str(ROOT / "hybrid" / "audit_3dgs.py"), str(ply_out), "--report", str(audit_rep)], capture_output=True, text=True, timeout=90)
     aud = json.loads(audit_rep.read_text(encoding="utf-8")) if audit_rep.is_file() else {}
     return {
@@ -846,10 +893,18 @@ class YakalaHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt: str, *args) -> None:
         print(f"[{datetime.datetime.now().strftime('%H:%M:%S')}] {fmt % args}")
 
+    def _origin_ok(self) -> bool:
+        return is_allowed_origin(self.headers.get("Origin"))
+
     def _cors(self) -> None:
-        self.send_header("Access-Control-Allow-Origin", "*")
+        origin = self.headers.get("Origin")
+        if origin and is_allowed_origin(origin):
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
 
     def _send_json(self, code: int, payload: dict[str, Any] | list[Any]) -> None:
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -872,12 +927,18 @@ class YakalaHandler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_OPTIONS(self) -> None:
+        if not self._origin_ok():
+            self._send_json(403, {"error": "Harici origin engellendi"})
+            return
         self.send_response(204)
         self._cors()
         self.end_headers()
 
     def do_GET(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
+        if parsed.path.startswith("/api/") and not self._origin_ok():
+            self._send_json(403, {"error": "Harici web sitesinden API erişimi engellendi"})
+            return
         path = parsed.path
 
         if path == "/api/health":
@@ -969,6 +1030,9 @@ class YakalaHandler(BaseHTTPRequestHandler):
         self._send_bytes(200, file_path.read_bytes(), ctype)
 
     def do_POST(self) -> None:
+        if not self._origin_ok():
+            self._send_json(403, {"error": "Harici web sitesinden POST erişimi engellendi"})
+            return
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
 

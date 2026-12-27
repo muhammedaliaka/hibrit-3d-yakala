@@ -57,6 +57,11 @@
   {
     "check": "space_carve_audit_sim3_tsdf",
     "ok": true,
-    "detail": "audit=100.0/100, Sim3 s=1.8000 (21/25), TSDF ready"
+    "detail": "audit=100.0/100, Sim3 s=1.8000 (21/25), merge_submaps & TSDF ready"
+  },
+  {
+    "check": "v4_security_and_scale_cfg",
+    "ok": true,
+    "detail": "Origin IP allowlist (spoof blocked) + dynamic ceiling height OK"
   }
 ]

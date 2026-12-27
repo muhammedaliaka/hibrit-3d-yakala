@@ -603,6 +603,7 @@
       else if (ln.startsWith('property float ')) props.push(ln.split(/\s+/)[2]);
     }
     if (!n || !props.length) throw new Error('PLY float vertex bulunamadı');
+    if (n > 2500000) throw new Error(`PLY çok büyük (${n} nokta > 2.5M sınır)`);
     const idx = {};
     props.forEach((p, i) => { idx[p] = i; });
     const req = ['x', 'y', 'z', 'f_dc_0', 'f_dc_1', 'f_dc_2', 'opacity', 'scale_0', 'scale_1', 'scale_2', 'rot_0', 'rot_1', 'rot_2', 'rot_3'];
@@ -677,6 +678,10 @@
     const loader = document.getElementById('loader');
     const msg = document.getElementById('loadMsg');
     loader.classList.remove('hidden');
+    if (file.size > 220 * 1024 * 1024) {
+      msg.textContent = `Dosya çok büyük (${(file.size / 1048576).toFixed(1)} MB > 220 MB OOM sınırı).`;
+      return;
+    }
     msg.textContent = `${file.name} okunuyor...`;
     try {
       const raw = await file.arrayBuffer();

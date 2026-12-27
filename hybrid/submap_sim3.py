@@ -118,6 +118,8 @@ def merge_colmap_submaps(
     merged_subs = 0
     added_imgs = 0
     added_pts = 0
+    extra_xyz: list[np.ndarray] = []
+    extra_rgb: list[np.ndarray] = []
     details: list[dict] = []
 
     for mid, sec in sorted(maps.items(), key=lambda kv: kv[1].num_reg_images(), reverse=True):
@@ -143,14 +145,24 @@ def merge_colmap_submaps(
         # Transform secondary reconstruction into main frame using official pycolmap Sim3d
         sim3 = pc.Sim3d(scale, pc.Rotation3d(R), t)
         sec.transform(sim3)
-        # Merge unique 3D points (and track count) cleanly into main reconstruction
-        before_p = main_rec.num_points3D()
-        for p3d in sec.points3D.values():
-            if p3d.error <= 2.0:
-                main_rec.add_point3D(p3d.xyz, pc.Track(), p3d.color)
+        # Do NOT corrupt sparse/0 with orphan empty Track() points (breaks COLMAP BA!).
+        # Instead, preserve clean Sim(3)-aligned 3D points as a separate sidecar seed list
+        # and leave main_rec tracks 100% geometrically valid for Bundle Adjustment.
+        sec_pts = [p3d for p3d in sec.points3D.values() if p3d.error <= 2.0]
+        if sec_pts:
+            extra_xyz.append(np.array([p.xyz for p in sec_pts], dtype=np.float32))
+            extra_rgb.append(np.array([p.color for p in sec_pts], dtype=np.uint8))
         merged_subs += 1
-        added_pts += int(main_rec.num_points3D() - before_p)
-        details.append({"submap_id": int(mid), "shared_cams": len(shared), "inliers": int(inl.sum()), "rmse": round(rmse, 4), "scale": round(scale, 4)})
+        added_pts += len(sec_pts)
+        details.append({
+            "submap_id": int(mid),
+            "shared_cams": len(shared),
+            "inliers": int(inl.sum()),
+            "rmse": round(rmse, 4),
+            "scale": round(scale, 4),
+            "sidecar_seed_pts": len(sec_pts),
+            "tracks_corrupted": False,
+        })
 
     return main_rec, {
         "best_submap_id": int(best_id),
@@ -158,6 +170,9 @@ def merge_colmap_submaps(
         "merged_submaps": merged_subs,
         "added_points3d": added_pts,
         "added_images": added_imgs,
+        "tracks_preserved": True,
+        "sidecar_xyz": np.concatenate(extra_xyz, axis=0) if extra_xyz else None,
+        "sidecar_rgb": np.concatenate(extra_rgb, axis=0) if extra_rgb else None,
         "details": details,
     }
 

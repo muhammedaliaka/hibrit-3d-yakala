@@ -157,7 +157,34 @@ def main() -> None:
         p_dst[:4] += 50.0  # gross outliers
         fit = ransac_umeyama_sim3(p_src, p_dst)
         assert fit is not None and abs(fit[0] - 1.8) < 1e-4 and int(fit[3].sum()) == 21
-        record("space_carve_audit_sim3_tsdf", True, f"audit={aud['air_cleanliness_score']}/100, Sim3 s={fit[0]:.4f} (21/25), TSDF ready")
+        # Verify merge_colmap_submaps initializes extra_xyz/extra_rgb and never crashes on 2 reconstructions
+        r_a = _pc.Reconstruction()
+        r_b = _pc.Reconstruction()
+        merged_r, m_info = merge_colmap_submaps({0: r_a, 1: r_b})
+        assert merged_r is not None and m_info["tracks_preserved"] is True and m_info["sidecar_xyz"] is None
+        record("space_carve_audit_sim3_tsdf", True, f"audit={aud['air_cleanliness_score']}/100, Sim3 s={fit[0]:.4f} (21/25), merge_submaps & TSDF ready")
+
+        # v4.0 security & dynamic ceiling height tests
+        sys.path.insert(0, str(ROOT / "pc_alici"))
+        import server as _srv
+        assert _srv.is_allowed_origin(None) is True
+        assert _srv.is_allowed_origin("https://127.0.0.1:8443") is True
+        assert _srv.is_allowed_origin("https://localhost:8443") is True
+        assert _srv.is_allowed_origin("https://192.168.1.42:8443") is True
+        assert _srv.is_allowed_origin("https://172.16.0.5:8443") is True
+        assert _srv.is_allowed_origin("https://172.32.0.5:8443") is False
+        assert _srv.is_allowed_origin("https://192.168.1.evil.com") is False
+        assert _srv.is_allowed_origin("https://evil.example") is False
+        assert _srv.is_allowed_origin("null") is False
+        s_dir = tp / "sess_h"
+        r_dir = s_dir / "recon_3d"
+        r_dir.mkdir(parents=True)
+        assert abs(_srv.resolve_floor_to_ceiling_m(s_dir, r_dir) - 2.70) < 1e-6
+        (s_dir / "session_manifest.json").write_text(json.dumps({"referenceScaleM": 3.15}), encoding="utf-8")
+        assert abs(_srv.resolve_floor_to_ceiling_m(s_dir, r_dir) - 3.15) < 1e-6
+        (r_dir / "metric_scale_report.json").write_text(json.dumps({"floor_to_ceiling_m": 3.40}), encoding="utf-8")
+        assert abs(_srv.resolve_floor_to_ceiling_m(s_dir, r_dir) - 3.40) < 1e-6
+        record("v4_security_and_scale_cfg", True, "Origin IP allowlist (spoof blocked) + dynamic ceiling height OK")
 
     # 5) Collect real local artifacts summary if present
     artifact_rows = []

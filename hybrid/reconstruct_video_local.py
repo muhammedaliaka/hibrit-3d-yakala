@@ -87,7 +87,7 @@ def extract_adaptive_keyframes(
     target_frames: int = 96,
     max_side: int = 1600,
     imu_csv: Path | None = None,
-) -> tuple[list[Path], dict | None]:
+) -> tuple[list[Path], dict | None, list[float]]:
     """Full-FPS streaming sharpness scan with optional 400 Hz IMU rolling-shutter penalty."""
     if out_dir.exists():
         shutil.rmtree(out_dir)
@@ -533,13 +533,22 @@ def main() -> None:
     best_id = max(maps, key=lambda k: maps[k].num_reg_images())
     rec = maps[best_id]
     submap_merge_info = None
+    submap_sidecar_ply: Path | None = None
     if len(maps) >= 2:
         try:
             sys.path.insert(0, str(Path(__file__).resolve().parent))
             from submap_sim3 import merge_colmap_submaps
-            rec, submap_merge_info = merge_colmap_submaps(maps)
+            rec, raw_merge = merge_colmap_submaps(maps)
+            sx = raw_merge.pop("sidecar_xyz", None)
+            sr = raw_merge.pop("sidecar_rgb", None)
+            if sx is not None and sr is not None and len(sx) > 0:
+                from seed_densify import write_colored_ply
+                submap_sidecar_ply = work / "submap_sidecar_seeds.ply"
+                write_colored_ply(submap_sidecar_ply, sx, sr)
+                raw_merge["sidecar_ply"] = str(submap_sidecar_ply)
+            submap_merge_info = raw_merge
             if submap_merge_info["merged_submaps"] > 0:
-                print(f"      [Sim3] {submap_merge_info['merged_submaps']} alt-harita birlestirildi (+{submap_merge_info['added_points3d']} 3D nokta!)")
+                print(f"      [Sim3] {submap_merge_info['merged_submaps']} alt-harita birlestirildi (+{submap_merge_info['added_points3d']} sidecar 3D nokta!)")
         except Exception as exc:
             print(f"      [Sim3] alt-harita birlestirme atlandi: {exc}")
     err_before = float(rec.compute_mean_reprojection_error())
@@ -618,7 +627,8 @@ def main() -> None:
             ], dtype=np.float64)
             s_fac, up_v, h_bef = compute_scale_from_points(pts_m, cam_m, floor_to_ceiling_m=ref_m)
             scale_colmap(sparse_fused, work / "sparse_metric", s_fac)
-            metric_info = {"reference_m": ref_m, "scale_factor": round(s_fac, 6), "span_before": round(h_bef, 4), "up_vec": [round(float(v), 4) for v in up_v]}
+            metric_info = {"floor_to_ceiling_m": ref_m, "reference_m": ref_m, "scale_factor": round(s_fac, 6), "span_before": round(h_bef, 4), "up_vec": [round(float(v), 4) for v in up_v]}
+            (work / "metric_scale_report.json").write_text(json.dumps(metric_info, ensure_ascii=False, indent=2), encoding="utf-8")
             print(f"[metric] Gercek olcek kalibre edildi: {h_bef:.3f} -> {ref_m:.2f} m (s={s_fac:.4f})")
         except Exception as exc:
             print(f"[metric] atlandi: {exc}")

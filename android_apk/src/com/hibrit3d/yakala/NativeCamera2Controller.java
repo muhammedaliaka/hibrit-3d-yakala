@@ -140,6 +140,8 @@ public class NativeCamera2Controller implements SensorEventListener {
     private volatile float maxRecSpeedDegS = 0f;
     private volatile int walkSteps = 0;
     private long lastStepMs = 0L;
+    private float gravMagEma = 9.81f;
+    private boolean hasHwStepDetector = false;
     private volatile int photoCount = 0;
     private volatile int videoCount = 0;
     private volatile String lastError = "";
@@ -286,9 +288,12 @@ public class NativeCamera2Controller implements SensorEventListener {
         Sensor gyro = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
         Sensor accel = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
         Sensor rotVec = sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);
+        Sensor stepDet = sensorManager.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR);
         if (gyro != null) sensorManager.registerListener(this, gyro, SensorManager.SENSOR_DELAY_FASTEST);
         if (accel != null) sensorManager.registerListener(this, accel, SensorManager.SENSOR_DELAY_GAME);
         if (rotVec != null) sensorManager.registerListener(this, rotVec, SensorManager.SENSOR_DELAY_GAME);
+        hasHwStepDetector = stepDet != null;
+        if (stepDet != null) sensorManager.registerListener(this, stepDet, SensorManager.SENSOR_DELAY_FASTEST);
 
         surfaceView.getHolder().addCallback(surfaceCallback);
         if (surfaceReady || (surfaceView.getHolder().getSurface() != null && surfaceView.getHolder().getSurface().isValid())) {
@@ -1221,16 +1226,22 @@ public class NativeCamera2Controller implements SensorEventListener {
             lastAz = event.values[2];
             tiltDeg = (float) Math.toDegrees(Math.atan2(lastAx, Math.sqrt(lastAy * lastAy + lastAz * lastAz)));
             pitchDeg = (float) Math.toDegrees(Math.atan2(lastAz, lastAy));
-            if (recording) {
-                double accMag = Math.sqrt(lastAx * lastAx + lastAy * lastAy + lastAz * lastAz);
-                if (Math.abs(accMag - 9.81) > 1.35) {
+            if (recording && !hasHwStepDetector) {
+                // EMA-smoothed high-pass peak + human walking cadence (420..1400 ms) rejects hand shakes!
+                float accMag = (float) Math.sqrt(lastAx * lastAx + lastAy * lastAy + lastAz * lastAz);
+                gravMagEma = gravMagEma * 0.92f + accMag * 0.08f;
+                float hp = Math.abs(accMag - gravMagEma);
+                if (hp > 2.1f && gyroDegS < 45f) {
                     long nowMs = System.currentTimeMillis();
-                    if (nowMs - lastStepMs > 360L) {
+                    long dt = nowMs - lastStepMs;
+                    if (dt > 420L) {
                         lastStepMs = nowMs;
-                        walkSteps++;
+                        if (dt < 1600L || walkSteps == 0) walkSteps++;
                     }
                 }
             }
+        } else if (t == Sensor.TYPE_STEP_DETECTOR) {
+            if (recording) walkSteps++;
         } else if (t == Sensor.TYPE_ROTATION_VECTOR) {
             SensorManager.getRotationMatrixFromVector(rotMat, event.values);
             // Zero-GC pre-allocated matrix remap to back camera look-out axes!
