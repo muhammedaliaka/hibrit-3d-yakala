@@ -243,6 +243,34 @@ def train(args) -> None:
         f"exp_comp={args.exposure_comp} | absgrad={args.absgrad}"
     )
 
+    # Optional dense seed cloud fusion (from hybrid/seed_densify.py -> fills featureless white walls!)
+    if args.seed_ply:
+        sp_path = Path(args.seed_ply)
+        if sp_path.is_file():
+            try:
+                with open(sp_path, "rb") as f:
+                    hdr = b""
+                    while True:
+                        ln = f.readline()
+                        if not ln:
+                            break
+                        hdr += ln
+                        if ln.strip() == b"end_header":
+                            break
+                    h_txt = hdr.decode("ascii")
+                    nv = int([l for l in h_txt.splitlines() if l.startswith("element vertex ")][0].split()[-1])
+                    dt = np.dtype([("x", "<f4"), ("y", "<f4"), ("z", "<f4"), ("r", "u1"), ("g", "u1"), ("b", "u1")])
+                    sd = np.fromfile(f, dtype=dt, count=nv)
+                s_pts = np.stack([sd["x"], sd["y"], sd["z"]], axis=1).astype(np.float32)
+                s_cols = np.stack([sd["r"], sd["g"], sd["b"]], axis=1).astype(np.float32) / 255.0
+                fin = np.all(np.isfinite(s_pts), axis=1)
+                s_pts, s_cols = s_pts[fin], s_cols[fin]
+                pts = np.concatenate([pts, s_pts], axis=0)
+                cols = np.concatenate([cols, s_cols], axis=0)
+                print(f"[seed] +{len(s_pts):,} yogun duvar/tavan tohum noktasi eklendi (toplam: {len(pts):,})")
+            except Exception as exc:
+                print(f"[seed] okunamadi, atlandi: {exc}")
+
     gt_all = [torch.from_numpy(im).to(device) for im in images]  # uint8 on GPU
     mask_all = [torch.from_numpy(m).to(device) if m is not None else None for m in masks]
     depth_all = [torch.from_numpy(d).to(device) if d is not None else None for d in depths]
@@ -500,6 +528,7 @@ def main() -> None:
     ap.add_argument("--aniso-reg", type=float, default=0.001, help="Igne/cubuk Gaussian oranti cezasi (ratio > 12)")
     ap.add_argument("--eval-every", type=int, default=8, help="Her N. kare egitim disi birakilir (durust test PSNR/SSIM!)")
     ap.add_argument("--weights-json", default="", help="SmartEnhance kare kalite agirliklari JSON yolu")
+    ap.add_argument("--seed-ply", default="", help="Opsiyonel seed_densify.py yogun duvar/tavan baslangic .ply dosyasi")
     ap.add_argument("--no-prune", action="store_true", help="Otomatik hayalet Gaussian temizligini kapat")
     ap.add_argument("--mask-dir", default="", help="Opsiyonel ikili maske klasoru (255=oda, 0=el/parmak engeli)")
     ap.add_argument("--depth-dir", default="", help="Opsiyonel Depth Anything V2 ters-derinlik prior (.npy) klasoru")

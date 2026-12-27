@@ -343,27 +343,55 @@ def start_recon_job(session_dir: Path) -> dict[str, Any]:
         cur = RECON_JOBS.get(sid)
         if cur and cur.get("status") == "running":
             return cur
-        job = {"session_id": sid, "status": "running", "started_at": datetime.datetime.now().isoformat(timespec="seconds"), "message": "GPU 3D rekonstrüksiyon çalışıyor..."}
+        job = {"session_id": sid, "status": "running", "pct": 5, "started_at": datetime.datetime.now().isoformat(timespec="seconds"), "message": "Başlatılıyor..."}
         RECON_JOBS[sid] = job
+
+    def _set_prog(pct: int, msg: str) -> None:
+        with RECON_LOCK:
+            RECON_JOBS[sid] = {**RECON_JOBS.get(sid, job), "status": "running", "pct": pct, "message": msg}
 
     def worker() -> None:
         py = str(ROOT / ".venv" / "Scripts" / "python.exe")
         if not Path(py).exists():
             py = sys.executable
         try:
-            r1 = subprocess.run(
+            proc = subprocess.Popen(
                 [py, "-u", str(ROOT / "hybrid" / "reconstruct_video_local.py"), str(session_dir), "--frames", "96", "--max-side", "1600"],
-                capture_output=True, text=True, timeout=900,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
             )
-            if r1.returncode != 0:
-                raise RuntimeError((r1.stderr or r1.stdout)[-400:])
+            tail_lines: list[str] = []
+            assert proc.stdout is not None
+            for raw_ln in proc.stdout:
+                ln = raw_ln.strip()
+                if not ln:
+                    continue
+                tail_lines.append(ln)
+                tail_lines = tail_lines[-12:]
+                if "[1/5]" in ln:
+                    _set_prog(15, "1/5 Keskin kareler & IMU taranıyor...")
+                elif "[1b/5]" in ln:
+                    _set_prog(22, "1b/5 Fotoğraf kümeleri ekleniyor...")
+                elif "[2/5]" in ln:
+                    _set_prog(30, "2/5 Kamera kalibrasyonu hazırlanıyor...")
+                elif "[3/5]" in ln:
+                    _set_prog(42, "3/5 GPU ALIKED + LightGlue eşleşiyor...")
+                elif "LightGlue:" in ln:
+                    _set_prog(62, ln[:80])
+                elif "[4/5]" in ln:
+                    _set_prog(78, "4/5 COLMAP + Cauchy Bundle Adjustment...")
+                elif "TAMAMLANDI" in ln:
+                    _set_prog(88, "5/5 Eksiklik analizi hazırlanıyor...")
+            rc = proc.wait(timeout=900)
+            if rc != 0:
+                raise RuntimeError("\n".join(tail_lines)[-400:])
             recon_dir = session_dir / "recon_3d"
+            _set_prog(92, "Eksiklik raporu üretiliyor...")
             subprocess.run([py, str(ROOT / "hybrid" / "analyze_completeness.py"), str(recon_dir)], capture_output=True, text=True, timeout=120)
             with RECON_LOCK:
-                RECON_JOBS[sid] = {**job, "status": "done", "message": "3D oda + eksiklik raporu hazır!"}
+                RECON_JOBS[sid] = {**job, "status": "done", "pct": 100, "message": "3D oda + eksiklik raporu hazır!"}
         except Exception as exc:
             with RECON_LOCK:
-                RECON_JOBS[sid] = {**job, "status": "error", "message": str(exc)[:300]}
+                RECON_JOBS[sid] = {**job, "status": "error", "pct": 0, "message": str(exc)[:300]}
 
     threading.Thread(target=worker, daemon=True).start()
     return job
@@ -689,7 +717,7 @@ async function loadSessions() {{
           ${{s.has_clean_ply ? `<button onclick="runMetricScale('${{esc(s.session_id)}}', '${{esc(s.ref_scale_m || '')}}', this)">📏 Metrik Ölçekle</button>` : ''}}
           ${{s.has_masked_zip ? `<a class="btn primary" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_V2_ULTRA_MASKELI_HAZIR.zip">⬇ Ultra+Maskeli ZIP</a>` : ''}}
           ${{(s.videos > 0 || s.photos >= 4) && !(s.recon_job && s.recon_job.status === 'running') ? `<button onclick="runRecon('${{esc(s.session_id)}}', this)">🧠 Yerel 3D Çıkar</button>` : ''}}
-          ${{s.recon_job && s.recon_job.status === 'running' ? `<span class="b warn">⏳ 3D çalışıyor...</span>` : ''}}
+          ${{s.recon_job && s.recon_job.status === 'running' ? `<span class="b warn">⏳ %${{s.recon_job.pct || 0}} — ${{esc(s.recon_job.message || 'Çalışıyor...')}}</span>` : ''}}
           <button onclick="runAnalyze('${{esc(s.session_id)}}', this)">🔍 Küme Analizi</button>
           <a class="btn" href="/api/download/${{encodeURIComponent(s.session_id)}}">⬇ Ham ZIP</a>
         </div>

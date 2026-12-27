@@ -144,6 +144,7 @@ def extract_adaptive_keyframes(
     selected: list[Path] = []
     sharp_kept: list[float] = []
     gyro_kept: list[float] = []
+    times_kept: list[float] = []
     for b in range(n_buckets):
         img = best_img[b]
         if img is None:
@@ -159,6 +160,7 @@ def extract_adaptive_keyframes(
         selected.append(dst_p)
         sharp_kept.append(best_sharp[b])
         gyro_kept.append(best_gyro[b])
+        times_kept.append(best_frame_idx[b] / max(fps, 1.0))
 
     if imu_stats is not None and gyro_kept:
         imu_stats["selected_median_dps"] = round(float(np.median(gyro_kept)), 1)
@@ -168,7 +170,7 @@ def extract_adaptive_keyframes(
         f"      Secilen keskin kare: {len(selected)}/{n_buckets} | "
         f"Medyan netlik: {np.median(sharp_kept):.1f} (min {min(sharp_kept):.1f}, max {max(sharp_kept):.1f}){g_summary}"
     )
-    return selected, imu_stats
+    return selected, imu_stats, times_kept
 
 
 def build_html_viewer(rec: pc.Reconstruction, out_html: Path, title: str) -> None:
@@ -350,6 +352,8 @@ def main() -> None:
 
     # 1) Reuse already extracted keyframes, OR extract from 1+ video(s) AND/OR cluster photos!
     imu_stats = None
+    single_vid_imu_csv: Path | None = None
+    single_vid_times: list[float] = []
     existing_frames = sorted(p for p in img_dir.iterdir() if p.suffix.lower() in {".jpg", ".jpeg", ".png"}) if img_dir.exists() else []
     if len(existing_frames) >= 24 and not args.fresh:
         print(f"[1/5] Mevcut {len(existing_frames)} keskin kare yeniden kullanılıyor (bulanık olanlar eleniyor)...")
@@ -380,7 +384,11 @@ def main() -> None:
                 imu_nm = vm.get("imuFile") or f"{vp.stem}_imu.csv"
                 imu_c = vp.parent / imu_nm
                 tmp_dir = work / f"_tmp_v{vi}"
-                vf, v_imu = extract_adaptive_keyframes(vp, tmp_dir, target_frames=per_vid, max_side=args.max_side, imu_csv=imu_c if imu_c.is_file() else None)
+                imu_ok = imu_c if imu_c.is_file() else None
+                vf, v_imu, v_times = extract_adaptive_keyframes(vp, tmp_dir, target_frames=per_vid, max_side=args.max_side, imu_csv=imu_ok)
+                if len(vids_meta) == 1 and not cluster_photos and imu_ok is not None:
+                    single_vid_imu_csv = imu_ok
+                    single_vid_times = v_times
                 if v_imu:
                     imu_list.append(v_imu)
                 for p in vf:
@@ -461,16 +469,28 @@ def main() -> None:
             if (idx + 1) % 24 == 0:
                 print(f"      ALIKED: {idx+1}/{len(frames)}")
 
-    # Smart pairs: dense sequential window (±10) + loop closure stride across whole room
+    # Smart pairs: use SO(3) IMU pre-integration when available (bridges blank walls + prunes opposite-wall waste!),
+    # otherwise dense sequential window (±10) + loop closure stride across whole room
     N = len(names)
     pair_set = set()
-    for i in range(N):
-        for j in range(i + 1, min(N, i + 11)):
-            pair_set.add((i, j))
-        # Loop closure candidates across entire video (dense enough to close 360° room sweep!)
-        for j in range(i + 11, N, 3):
-            if i % 2 == 0:
+    used_imu_pairs = False
+    if single_vid_imu_csv is not None and len(single_vid_times) == N:
+        try:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            from imu_prior import preintegrate_rotations, recommend_pairs
+            _, ang_deg = preintegrate_rotations(single_vid_imu_csv, np.asarray(single_vid_times, dtype=np.float64))
+            pair_set.update(recommend_pairs(ang_deg, max_angle_deg=58.0, seq_window=9))
+            used_imu_pairs = True
+            print(f"      [IMU SO(3)] {len(pair_set)} yon-dogrulanmis cift secildi (dongu kapama dahil!)")
+        except Exception as exc:
+            print(f"      [IMU SO(3)] atlandi: {exc}")
+    if not used_imu_pairs:
+        for i in range(N):
+            for j in range(i + 1, min(N, i + 11)):
                 pair_set.add((i, j))
+            for j in range(i + 11, N, 3):
+                if i % 2 == 0:
+                    pair_set.add((i, j))
     pairs = sorted(pair_set)
     print(f"      Eşleştirilecek çift: {len(pairs)}")
 

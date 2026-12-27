@@ -116,6 +116,14 @@ def export_surfel_glb(src_ply: Path, out_glb: Path, min_opacity: float = 0.25, m
     if len(xyz) == 0:
         raise RuntimeError("Gecerli kati Gaussian bulunamadi.")
 
+    # Trim extreme > p99 radial floaters so GLB bounding box stays tightly locked to the real room!
+    med_c = np.median(xyz, axis=0)
+    dists = np.linalg.norm(xyz - med_c, axis=1)
+    r_cut = float(np.percentile(dists, 98.5))
+    keep_r = dists <= r_cut
+    if keep_r.sum() >= 100:
+        xyz, dc, op, sc, rot = xyz[keep_r], dc[keep_r], op[keep_r], sc[keep_r], rot[keep_r]
+
     order = np.argsort(-(op * np.sqrt(sc.max(axis=1))))[:max_surfels]
     xyz, dc, sc, rot = xyz[order], dc[order], sc[order], rot[order]
 

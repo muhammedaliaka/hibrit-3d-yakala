@@ -1,0 +1,34 @@
+[
+  {
+    "method": "blurred_raw",
+    "psnr_db": 27.51,
+    "ssim": 0.843,
+    "sharpness": 124.4,
+    "sec_per_img": 0.0,
+    "peak_vram_gib": 0.0
+  },
+  {
+    "method": "enhance_unsharp_safe",
+    "psnr_db": 27.09,
+    "ssim": 0.835,
+    "sharpness": 304.9,
+    "sec_per_img": 0.037,
+    "peak_vram_gib": 0.0
+  },
+  {
+    "method": "halo_clamped_unsharp",
+    "psnr_db": 27.46,
+    "ssim": 0.8433,
+    "sharpness": 207.8,
+    "sec_per_img": 0.011,
+    "peak_vram_gib": 0.0
+  },
+  {
+    "method": "Restormer_deblur_GPU",
+    "psnr_db": 33.91,
+    "ssim": 0.939,
+    "sharpness": 213.1,
+    "sec_per_img": 10.612,
+    "peak_vram_gib": 0.59
+  }
+]

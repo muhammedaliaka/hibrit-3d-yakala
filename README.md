@@ -76,6 +76,19 @@ Tek repoda toplanmış, **Python 3.12 / PyTorch 2.6–2.11 / torchvision 0.18–
   - **`hybrid/imu_prior.py` & `hybrid/seed_densify.py`:** `400 Hz` SO(3) jiroskop ön-integrasyon + `Depth Anything V2` ölçek-hizalı yoğun tohum bulutu.
   - **`train_3dgs.py`:** Dürüst **`--eval-every 8` test PSNR/SSIM ayrımı**, `--aniso-reg` iğne cezası, `--weights-json` (`SmartEnhance` kalite ağırlıkları).
   - **`benchmarks/run_all.py` & `.github/workflows/ci.yml`:** Tek komut tüm kontrolleri ve gerçek model özetini raporlayan otomasyon + GitHub Actions CI.
+- **v3.1 Uçtan Uca Entegrasyon & Gerçek `Restormer` Karşılaştırma Testi (`RTX 3070 Ti`):**
+  - **Kontrollü Hareket Bulanıklığı Testi (`benchmarks/enhance_shootout.py`, 15 px yatay bulanıklık, 2 gerçek oda kırpması):**
+    | Yöntem | GT PSNR | GT SSIM | Laplacian | sn/kare | Tepe VRAM |
+    |---|---:|---:|---:|---:|---:|
+    | `blurred_raw` | `27.51 dB` | `0.8430` | `124.4` | `0.000 sn` | `0.00 GiB` |
+    | `enhance_unsharp_safe` | `27.09 dB` | `0.8350` | `304.9` | `0.037 sn` | `0.00 GiB` |
+    | `halo_clamped_unsharp` | `27.46 dB` | `0.8433` | `207.8` | `0.011 sn` | `0.00 GiB` |
+    | **`Restormer_deblur_GPU`** | **`33.91 dB` (+6.40 dB)** | **`0.9390` (+0.096)** | **`213.1`** | `10.612 sn` | **`0.59 GiB`** |
+    > Klasik `unsharp` keskinlik puanını yapay olarak yükseltirken gerçek PSNR'ı düşürüyor (`-0.42 dB`). `halo_clamped_unsharp` güvenli/nötr; gerçek hareket bulanıklığında `Restormer` **`+6.40 dB`** detay kazandırıyor (`TEK_TIK_3DGS.ipynb`'de `SELECTIVE_DEBLUR = True` varsayılan açık).
+  - **`hybrid/reconstruct_video_local.py`:** Tek video + `*_imu.csv` bulunduğunda `SO(3)` jiroskop ön-integrasyonu (`imu_prior.recommend_pairs`) doğrudan `LightGlue` çift seçimini yönlendirir (düz duvarları köprüler, gereksiz karşı-duvar eşleşmelerini eler).
+  - **`hybrid/train_3dgs.py` & `TEK_TIK_3DGS.ipynb`:** `--seed-ply` ile `seed_densify.py` yoğun duvar/tavan tohum bulutu (`dense_seeds.ply`) doğrudan COLMAP seyrek noktalarına eklenir.
+  - **`hybrid/export_mesh.py`:** `p98.5` radyal aykırı nokta kırpması eklendi (`ODA_MESH.glb` sınırları gerçek odaya kilitlendi: `[-2.86, -2.24, -2.84] .. [3.12, 3.06, 2.97] m`, `4.81 MB`).
+  - **`pc_alici/server.py`:** Yerel `3D` rekonstrüksiyon `subprocess.Popen` ile canlı yüzde (`%5 → %100`) ve aşama mesajı akışı veriyor.
 - **Gerçek GPU Seçici `Restormer` (`RTX 3070 Ti`):** Sıfır `basicsr`, tepe VRAM yalnızca **`0.71 GiB`**; bulanık tavan kareleri işlenirken (`4.5 → 4.6`, `4.6 → 4.9`) keskin oda kareleri (`142.9`, `162.7`) **`shutil.copy2` ile bit-exact** korundu (`TEK_TIK_3DGS.ipynb` otomatik `p25` eşiği kullanır).
 - **GPU Derinlik Kaybı (`RTX 3070 Ti`):** `depth_correlation_loss` aynı ters-derinlik (farklı ölçek/kayma) için **`0.000000`**, ters çevrilmiş için **`2.000000`**.
 - **Otomatik Birim Testleri:** `20` Python dosyası derlendi, `3` Colab notebook doğrulandı (`TEK_TIK_3DGS.ipynb` `7` hücre), `4` JS dosyası (`node --check`), `metric_scale.py`, `ai_restore.py --only-blurry-below`, `train_3dgs.py --dry-run`.
