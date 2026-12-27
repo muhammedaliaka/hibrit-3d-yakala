@@ -92,9 +92,19 @@ def main() -> None:
         assert (tp / "room.glb").read_bytes()[:4] == b"glTF"
         record("export_mesh_glb", True, f"{rg['triangles']} tris, {rg['size_mb']} MB")
 
-        # Prune PLY CRLF
+        # Prune PLY CRLF + camera free-space carving + detached island removal
         rp = prune_ply(ply, tp / "pruned.ply", min_opacity=0.05)
-        record("prune_ply", True, f"{rp['out_gaussians']}/{rp['in_gaussians']} kept")
+        # Add 20 synthetic floaters inside camera origin (0,0,0) and verify free-space carving removes them
+        arr_f = np.vstack([arr, np.zeros((20, len(props)), dtype=np.float32)])
+        arr_f[300:, 0:3] = rng.uniform(-0.1, 0.1, (20, 3))
+        arr_f[300:, props.index("opacity")] = 2.0
+        arr_f[300:, props.index("scale_0"):props.index("scale_2") + 1] = -3.0
+        arr_f[300:, props.index("rot_0")] = 1.0
+        ply_f = tp / "room_float.ply"
+        _write_ply_vertices(ply_f, props, arr_f)
+        rp2 = prune_ply(ply_f, tp / "pruned_fs.ply", min_opacity=0.05, max_aniso=35.0, cam_centers=np.array([[0.0, 0.0, 0.0]]), free_space_radius=0.25, remove_islands=False)
+        assert rp2["removed_breakdown"]["camera_free_space_floaters"] >= 20
+        record("prune_ply", True, f"{rp['out_gaussians']}/{rp['in_gaussians']} kept; free-space carved {rp2['removed_breakdown']['camera_free_space_floaters']} floaters")
 
         # IMU SO(3) pre-integration (90 deg yaw over 1s)
         imu = tp / "imu.csv"

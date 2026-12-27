@@ -82,6 +82,10 @@ Tek repoda toplanmış, **Python 3.12 / PyTorch 2.6–2.11 / torchvision 0.18–
   - **`hybrid/imu_prior.py` & `hybrid/seed_densify.py`:** `400 Hz` SO(3) jiroskop ön-integrasyon + `Depth Anything V2` ölçek-hizalı yoğun tohum bulutu.
   - **`train_3dgs.py`:** Dürüst **`--eval-every 8` test PSNR/SSIM ayrımı**, `--aniso-reg` iğne cezası, `--weights-json` (`SmartEnhance` kalite ağırlıkları).
   - **`benchmarks/run_all.py` & `.github/workflows/ci.yml`:** Tek komut tüm kontrolleri ve gerçek model özetini raporlayan otomasyon + GitHub Actions CI.
+- **v3.4 Havada Duvar Parçası (Floater) Adli Denetimi & 4 Katmanlı Geometri Koruması:**
+  - **Gerçek Model Adli Denetimi (`ODA_3DGS_SUPERSPLAT.ply`, `v1` eğitimli):** Kamera etrafında (`< 50 cm`) **`24,109`**, odanın boş orta havasında (`r < 0.65 m, Y = 0.6–2.0 m`) **`24,182`** havada asılı duvar bulutu, **`152,847`** iğne (`aniso > 20`) ve **`218`** kopuk adacık tespit edildi (ana neden: tek noktada dönüş `0.85 × 0.67 m` düşük paralaks + `near_plane=0.01` + derinlik/boşluk cezası eksikliği).
+  - **`hybrid/prune_ply.py` (Kamera Boşluk Oyması + Kopuk Ada + İğne Temizliği):** Mevcut modelde orta-hava bulutları **`24,182 → 567` (`-%97.7`)** düşürüldü (`17,788` kamera-önü floater, `229` kopuk ada, `101,765` iğne silindi); **`ODA_3DGS_HAVASIZ_TEMIZ.ply` (`76.89 MB`)** ve **`ODA_3DGS_HAVASIZ_KOMPAKT.splat` (`9.92 MB`)** üretildi.
+  - **`hybrid/train_3dgs.py` & `TEK_TIK_3DGS.ipynb`:** `USE_DEPTH_PRIOR = True` (Depth Anything V2 + `seed_densify.py`) varsayılan açıldı; **kamera boşluk cezası (`--free-space-ratio 0.06`)**, **düz duvar 2. derece ters-derinlik eğrilik cezası (`--flat-wall-reg 0.015`, eğik düzlemde `0.00000016` vs havada duvar parçasında `0.022358` → `137,276×` ceza!)**, **opaklık entropisi (`--opacity-entropy 0.0015`)** ve dinamik `near_plane` eklendi.
 - **v3.2 Otomatik `BIC` Bozulma Modeli Seçimi & Çok-Açılı Tutarlılık Doğrulaması (`recon_3d_v2` Gerçek Veri):**
   - **`hybrid/camera_model_select.py`** (`0.6x` ultra-geniş oda taraması, sabit `(cx, cy)`, `prune=2.0 px`, adil karşılaştırma):
     | Kamera Modeli | `k` | 3D Nokta | Gözlem | Ort. Hata | Medyan Hata | `BIC` |

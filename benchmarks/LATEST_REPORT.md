@@ -8,7 +8,7 @@
 | `metric_scale_ransac` | ✅ | RMSE=0.0 cm, inliers=120 |
 | `compress_splat` | ✅ | splat=9.49x, sh0=4.42x |
 | `export_mesh_glb` | ✅ | 400 tris, 0.02 MB |
-| `prune_ply` | ✅ | 300/300 kept |
+| `prune_ply` | ✅ | 300/300 kept; free-space carved 22 floaters |
 | `imu_preintegration` | ✅ | 90 deg test -> 90.00 deg, pairs=1 |
 | `mask_occluders` | ✅ | 3 mixed-size frames OK |
 | `camera_model_select` | ✅ | 5 distortion models OK |

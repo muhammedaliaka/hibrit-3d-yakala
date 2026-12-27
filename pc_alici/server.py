@@ -504,6 +504,7 @@ def list_sessions() -> list[dict[str, Any]]:
         has_metric_ply = find_session_file(d, "ODA_3DGS_METRIK.ply") is not None
         has_supersplat_ply = find_session_file(d, "ODA_3DGS_SUPERSPLAT.ply") is not None
         has_kompakt_splat = find_session_file(d, "ODA_3DGS_KOMPAKT.splat") is not None
+        has_havasiz_splat = find_session_file(d, "ODA_3DGS_HAVASIZ_KOMPAKT.splat") is not None
         has_mesh_glb = find_session_file(d, "ODA_MESH.glb") is not None
         has_masked_zip = find_session_file(d, "ODA_V2_ULTRA_MASKELI_HAZIR.zip") is not None
         has_v3_zip = find_session_file(d, "ODA_COLMAP_GSPLAT_V3_HAZIR.zip") is not None
@@ -526,6 +527,7 @@ def list_sessions() -> list[dict[str, Any]]:
             "has_metric_ply": has_metric_ply,
             "has_supersplat_ply": has_supersplat_ply,
             "has_kompakt_splat": has_kompakt_splat,
+            "has_havasiz_splat": has_havasiz_splat,
             "has_mesh_glb": has_mesh_glb,
             "has_masked_zip": has_masked_zip,
             "has_v3_zip": has_v3_zip,
@@ -714,7 +716,7 @@ async function loadSessions() {{
           ${{s.has_comp_report ? `<a class="btn" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/EKSIKLIK_ANALIZ_RAPORU.html" target="_blank">📊 Eksiklik Raporu${{s.comp_score != null ? ' ('+s.comp_score+')' : ''}}</a>` : ''}}
           ${{s.has_clean_ply ? `<a class="btn" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_3DGS_TEMIZ.ply">⬇ Temiz 3DGS .ply</a>` : ''}}
           ${{s.has_supersplat_ply ? `<a class="btn primary" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_3DGS_SUPERSPLAT.ply">⬇ SuperSplat .ply (Düz)</a>` : (s.has_metric_ply ? `<a class="btn primary" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_3DGS_METRIK.ply">⬇ Metrik .ply</a>` : '')}}
-          ${{s.has_kompakt_splat ? `<a class="btn" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_3DGS_KOMPAKT.splat">⚡ Mobil .splat</a>` : ''}}
+          ${{s.has_havasiz_splat ? `<a class="btn primary" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_3DGS_HAVASIZ_KOMPAKT.splat">✨ Havasız .splat (9.9MB)</a>` : (s.has_kompakt_splat ? `<a class="btn" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_3DGS_KOMPAKT.splat">⚡ Mobil .splat</a>` : '')}}
           ${{s.has_mesh_glb ? `<a class="btn" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_MESH.glb">🧊 Mesh .glb</a>` : ''}}
           ${{s.has_clean_ply ? `<button onclick="runMetricScale('${{esc(s.session_id)}}', '${{esc(s.ref_scale_m || '')}}', this)">📏 Metrik Ölçekle</button>` : ''}}
           ${{s.has_v3_zip ? `<a class="btn primary" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_COLMAP_GSPLAT_V3_HAZIR.zip">🚀 v3 Colab ZIP (FULL_OPENCV)</a>` : (s.has_masked_zip ? `<a class="btn primary" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_V2_ULTRA_MASKELI_HAZIR.zip">⬇ Ultra+Maskeli ZIP</a>` : '')}}
@@ -826,7 +828,7 @@ class YakalaHandler(BaseHTTPRequestHandler):
             fname = safe_filename(urllib.parse.unquote(rest[1]))
             allowed = {
                 "ODA_3D_ONIZLEME.html", "EKSIKLIK_ANALIZ_RAPORU.html", "ODA_3DGS_TEMIZ.ply", "ODA_3DGS_METRIK.ply", "ODA_3DGS_SUPERSPLAT.ply",
-                "ODA_3DGS_SH0.ply", "ODA_3DGS_KOMPAKT.splat", "ODA_MESH.glb",
+                "ODA_3DGS_SH0.ply", "ODA_3DGS_KOMPAKT.splat", "ODA_3DGS_HAVASIZ_TEMIZ.ply", "ODA_3DGS_HAVASIZ_KOMPAKT.splat", "ODA_MESH.glb",
                 "ODA_3DGS_MODELI.ply", "room_points.ply", "ODA_COLMAP_GSPLAT_HAZIR.zip",
                 "ODA_COLMAP_GSPLAT_V2_HAZIR.zip", "ODA_COLMAP_GSPLAT_V3_HAZIR.zip", "ODA_V2_ULTRA_HAZIR.zip", "ODA_V2_ULTRA_MASKELI_HAZIR.zip", "ODA_V3_FUSED_HAZIR.zip",
                 "completeness_report.json", "report.json", "metric_scale_report.json", "occlusion_preview.jpg", "occlusion_report.json",

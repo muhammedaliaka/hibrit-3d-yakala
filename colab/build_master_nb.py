@@ -215,7 +215,7 @@ USE_SMART_ENHANCE = True #@param {type:"boolean"}
 SELECTIVE_DEBLUR = True #@param {type:"boolean"}
 USE_DEBLUR = False #@param {type:"boolean"}
 USE_SR_2X = False #@param {type:"boolean"}
-USE_DEPTH_PRIOR = False #@param {type:"boolean"}
+USE_DEPTH_PRIOR = True #@param {type:"boolean"}
 
 OUT_3DGS = Path('/content/oda_3dgs_out')
 TRAIN_DATA = RECON_DIR

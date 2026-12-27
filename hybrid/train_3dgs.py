@@ -216,6 +216,37 @@ def depth_correlation_loss(pred_depth, gt_inv_depth, valid_mask):
     return (1.0 - corr).clamp(0.0, 2.0)
 
 
+def flat_wall_depth_loss(pred_depth, gt_rgb_hwc, valid_mask):
+    """Edge-aware second-order inverse-depth curvature loss (exact 0 on ANY tilted flat wall/floor/ceiling!).
+
+    In pinhole projection, a plane aX + bY + cZ = d satisfies 1/Z = alpha*u + beta*v + gamma,
+    so second differences of normalized (1/Z) vanish identically on real flat walls while strongly
+    penalizing wavy clouds and mid-air wall fragments on textureless surfaces.
+    """
+    import torch
+
+    if valid_mask.sum() < 256:
+        return pred_depth.sum() * 0.0
+    inv_d = 1.0 / pred_depth.clamp_min(1e-3)
+    med = inv_d[valid_mask].median().clamp_min(1e-4)
+    inv_n = (inv_d / med).clamp(0.0, 4.0)
+
+    # 2nd-order finite differences along X and Y (zero on any angled plane!)
+    dxx = torch.abs(inv_n[:, 2:] - 2.0 * inv_n[:, 1:-1] + inv_n[:, :-2])
+    dyy = torch.abs(inv_n[2:, :] - 2.0 * inv_n[1:-1, :] + inv_n[:-2, :])
+
+    # Edge weights from GT image luminance gradient (keeps real furniture jumps razor-sharp!)
+    luma = 0.299 * gt_rgb_hwc[..., 0] + 0.587 * gt_rgb_hwc[..., 1] + 0.114 * gt_rgb_hwc[..., 2]
+    gx = torch.abs(luma[:, 2:] - luma[:, :-2])
+    gy = torch.abs(luma[2:, :] - luma[:-2, :])
+    wx = torch.exp(-12.0 * gx) * (valid_mask[:, 2:] & valid_mask[:, 1:-1] & valid_mask[:, :-2]).float()
+    wy = torch.exp(-12.0 * gy) * (valid_mask[2:, :] & valid_mask[1:-1, :] & valid_mask[:-2, :]).float()
+
+    lx = (dxx * wx).sum() / wx.sum().clamp_min(1.0)
+    ly = (dyy * wy).sum() / wy.sum().clamp_min(1.0)
+    return lx + ly
+
+
 def train(args) -> None:
     import inspect
     import torch
@@ -276,6 +307,11 @@ def train(args) -> None:
     depth_all = [torch.from_numpy(d).to(device) if d is not None else None for d in depths]
     viewmats_t = torch.from_numpy(viewmats).float().to(device)
     Ks_t = torch.from_numpy(Ks).float().to(device)
+    # Exact 3D camera optical centers (-R^T t) for near-camera free-space floater carving!
+    cam_centers_t = -(viewmats_t[:, :3, :3].transpose(1, 2) @ viewmats_t[:, :3, 3:4]).squeeze(-1)
+    cam_centers_np = cam_centers_t.detach().cpu().numpy().astype(np.float64)
+    free_space_r = float(args.free_space_ratio) * float(scene_scale)
+    near_plane_val = max(0.05, 0.025 * float(scene_scale))
 
     # --- init gaussians
     means = torch.from_numpy(pts).float().to(device)
@@ -363,6 +399,7 @@ def train(args) -> None:
         sh_deg = min(step // 1000, args.sh_degree)
         d_t = depth_all[idx]
         use_depth = (args.depth_weight > 0) and (d_t is not None)
+        need_ed = use_depth or (args.flat_wall_reg > 0)
 
         colors = torch.cat([params["sh0"], params["shN"]], 1)
         renders, alphas, info = rasterization(
@@ -378,9 +415,9 @@ def train(args) -> None:
             sh_degree=sh_deg,
             packed=False,
             absgrad=bool(args.absgrad),
-            near_plane=0.01,
+            near_plane=near_plane_val,
             far_plane=1e10,
-            render_mode="RGB+ED" if use_depth else "RGB",
+            render_mode="RGB+ED" if need_ed else "RGB",
         )
         strategy.step_pre_backward(params, optimizers, state, step, info)
 
@@ -401,12 +438,26 @@ def train(args) -> None:
             l1 = torch.abs(pred_cmp - gt).mean()
             ssim_v = ssim(pred_cmp.permute(0, 3, 1, 2), gt.permute(0, 3, 1, 2))
         loss = float(frame_weights[idx]) * ((1 - args.ssim_lambda) * l1 + args.ssim_lambda * (1 - ssim_v))
-        if use_depth:
+        if need_ed:
             p_depth = renders[0, ..., 3]
-            valid_d = (alphas[0, ..., 0] > 0.5) & (p_depth > 1e-3)
+            valid_d = (alphas[0, ..., 0] > 0.5) & (p_depth > near_plane_val)
             if m_t is not None:
                 valid_d = valid_d & (m_t > 0)
-            loss = loss + args.depth_weight * depth_correlation_loss(p_depth, d_t, valid_d)
+            if use_depth:
+                loss = loss + args.depth_weight * depth_correlation_loss(p_depth, d_t, valid_d)
+            if args.flat_wall_reg > 0 and step >= 400:
+                loss = loss + args.flat_wall_reg * flat_wall_depth_loss(p_depth, gt[0], valid_d)
+        # Camera free-space carving loss: forbids spawning opaque wall pieces inside empty camera air!
+        if free_space_r > 0:
+            sub_cams = cam_centers_t if (step % 25 == 0 or n_img <= 12) else cam_centers_t[idx : idx + 1]
+            d_cam = torch.cdist(params["means"], sub_cams).min(dim=1).values
+            pen = torch.relu(1.0 - d_cam / free_space_r)
+            if pen.max() > 0:
+                loss = loss + 0.5 * (torch.sigmoid(params["opacities"]) * pen).mean()
+        # Opacity binary-entropy regularizer: collapses translucent mid-air fog to 0 or solid 1!
+        if args.opacity_entropy > 0 and step >= 500:
+            op_s = torch.sigmoid(params["opacities"])
+            loss = loss + args.opacity_entropy * (op_s * (1.0 - op_s)).mean()
         if exp_opt is not None:
             loss = loss + 1e-3 * (exp_gain.pow(2).mean() + exp_bias.pow(2).mean())
         # Scale-invariant max-scale + anisotropy spike regularization (kills needle floaters!)
@@ -445,8 +496,17 @@ def train(args) -> None:
     if not args.no_prune:
         try:
             from prune_ply import prune_ply
-            prune_stats = prune_ply(ply_path, clean_ply_path, min_opacity=0.05, max_scale_mult=18.0)
-            print(f"[prune] {prune_stats['in_mb']} MB -> {prune_stats['out_mb']} MB (-{prune_stats['removed_pct']}%, {prune_stats['removed']:,} hayalet silindi)")
+            prune_stats = prune_ply(
+                ply_path,
+                clean_ply_path,
+                min_opacity=0.05,
+                max_scale_mult=18.0,
+                max_aniso=35.0,
+                cam_centers=cam_centers_np,
+                free_space_radius=free_space_r,
+                remove_islands=True,
+            )
+            print(f"[prune] {prune_stats['in_mb']} MB -> {prune_stats['out_mb']} MB (-{prune_stats['removed_pct']}%, {prune_stats['removed']:,} hayalet/igne/bosluk-floaters silindi)")
         except Exception as exc:
             print(f"[prune] atlandi: {exc}")
 
@@ -525,7 +585,10 @@ def main() -> None:
     ap.add_argument("--sh-degree", type=int, default=3)
     ap.add_argument("--ssim-lambda", type=float, default=0.2)
     ap.add_argument("--scale-reg", type=float, default=0.01, help="Sivri igne ve sismis bulut azaltma katsayisi")
-    ap.add_argument("--aniso-reg", type=float, default=0.001, help="Igne/cubuk Gaussian oranti cezasi (ratio > 12)")
+    ap.add_argument("--aniso-reg", type=float, default=0.002, help="Igne/cubuk Gaussian oranti cezasi (ratio > 12)")
+    ap.add_argument("--flat-wall-reg", type=float, default=0.015, help="Duz duvarlarda 2. derece ters-derinlik duzlestirme cezasi")
+    ap.add_argument("--free-space-ratio", type=float, default=0.06, help="Kamera etrafinda bos hava koruma yaricapi (scene_scale orani)")
+    ap.add_argument("--opacity-entropy", type=float, default=0.0015, help="Yari-seffaf hava sisi oldurucu entropi cezasi")
     ap.add_argument("--eval-every", type=int, default=8, help="Her N. kare egitim disi birakilir (durust test PSNR/SSIM!)")
     ap.add_argument("--weights-json", default="", help="SmartEnhance kare kalite agirliklari JSON yolu")
     ap.add_argument("--seed-ply", default="", help="Opsiyonel seed_densify.py yogun duvar/tavan baslangic .ply dosyasi")

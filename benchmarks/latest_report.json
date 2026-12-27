@@ -32,7 +32,7 @@
   {
     "check": "prune_ply",
     "ok": true,
-    "detail": "300/300 kept"
+    "detail": "300/300 kept; free-space carved 22 floaters"
   },
   {
     "check": "imu_preintegration",
