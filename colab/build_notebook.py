@@ -68,8 +68,8 @@ print("👉 Telefondan oluşturduğun yakala3d_*.zip dosyasını Drive'daki '3d_
         """#@title 2) Tek Repo ve Gerekli Kütüphaneleri Kur (~2 dk)
 # Tüm yamalanmış modüller (hybrid/, enhancers/, vendor/) tek repoda — PUBLIC, token gerekmez!
 !git clone --depth 1 https://github.com/muhammedaliaka/hibrit-3d-yakala.git /content/hibrit || (cd /content/hibrit && git pull)
-!pip install -q --upgrade pycolmap kornia scipy einops safetensors huggingface_hub tqdm plyfile opencv-python-headless gsplat
-!pip install -q git+https://github.com/cvg/LightGlue.git
+!pip install -q --no-warn-conflicts --upgrade pycolmap kornia scipy einops safetensors "huggingface_hub<2.0" tqdm plyfile opencv-python-headless gsplat
+!pip install -q --no-warn-conflicts git+https://github.com/cvg/LightGlue.git
 
 import pycolmap, cv2, lightglue
 print("✅ pycolmap:", pycolmap.__version__, "| OpenCV:", cv2.__version__, "| Tek repo hazır!")"""
@@ -162,30 +162,14 @@ def save_resized(img_bgr, out_path, max_side=MAX_IMAGE_SIDE):
     cv2.imwrite(str(out_path), img_bgr, [cv2.IMWRITE_JPEG_QUALITY, 94])
 
 def split_equirect_6faces(img_bgr, face_size=896):
-    # 6-yönlü perspektif (ön, sağ, arka, sol, +35° yukarı, -25° aşağı)
+    # 6-yönlü perspektif — hybrid/equirect_split.py ile dikişsiz ±180° sarma (Y ekseni sarılmaz!)
+    import sys as _sys
+    if '/content/hibrit/hybrid' not in _sys.path:
+        _sys.path.insert(0, '/content/hibrit/hybrid')
+    from equirect_split import PRESETS, build_equirect_remap, split_panorama_array
     h, w = img_bgr.shape[:2]
-    fov = np.deg2rad(92.0)
-    f = (face_size * 0.5) / np.tan(fov * 0.5)
-    u, v = np.meshgrid(np.arange(face_size) - face_size * 0.5, np.arange(face_size) - face_size * 0.5)
-    z = np.full_like(u, f, dtype=np.float32)
-    dirs = np.stack([u, v, z], axis=-1).astype(np.float32)
-    dirs /= np.linalg.norm(dirs, axis=-1, keepdims=True)
-    views = [("F", 0, 0), ("R", 90, 0), ("B", 180, 0), ("L", -90, 0), ("U", 0, 30), ("D", 0, -25)]
-    out = []
-    for tag, yaw_d, pitch_d in views:
-        yaw, pitch = np.deg2rad(yaw_d), np.deg2rad(pitch_d)
-        cy, sy = np.cos(yaw), np.sin(yaw)
-        cp, sp = np.cos(pitch), np.sin(pitch)
-        R_x = np.array([[1, 0, 0], [0, cp, -sp], [0, sp, cp]], dtype=np.float32)
-        R_y = np.array([[cy, 0, sy], [0, 1, 0], [-sy, 0, cy]], dtype=np.float32)
-        d = dirs @ (R_y @ R_x).T
-        lon = np.arctan2(d[..., 0], d[..., 2])
-        lat = np.arcsin(np.clip(d[..., 1], -1, 1))
-        map_x = ((lon / (2 * np.pi) + 0.5) * w).astype(np.float32)
-        map_y = ((lat / np.pi + 0.5) * h).astype(np.float32)
-        face = cv2.remap(img_bgr, map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_WRAP)
-        out.append((tag, face))
-    return out
+    maps = [(lbl, yaw, pitch, fov, *build_equirect_remap(w, h, face_size, yaw, pitch, fov)) for lbl, yaw, pitch, fov in PRESETS['cube6']]
+    return split_panorama_array(img_bgr, maps)
 
 # 4A) Fotoğrafları topla (aşırı bulanık kopyaları ele)
 raw_photos = []
@@ -492,12 +476,13 @@ else:
         --out /content/gsplat_out \\
         --steps {MAX_STEPS} \\
         --max-side 1600
-    ply_src = Path('/content/gsplat_out/ODA_3DGS_MODELI.ply')
+    ply_clean = Path('/content/gsplat_out/ODA_3DGS_TEMIZ.ply')
+    ply_src = ply_clean if ply_clean.exists() else Path('/content/gsplat_out/ODA_3DGS_MODELI.ply')
     if ply_src.exists():
         dest = Path(DRIVE_OUT) / f"{SESSION_NAME}_3DGS.ply"
         shutil.copy2(ply_src, dest)
         print(f"✅ 3DGS .ply Drive'a kaydedildi: {dest}")
-        print("👉 https://superspl.at/editor veya LichtFeld Studio / Brush içine sürükleyip gez!")"""
+        print("👉 SuperSplat'ta File -> Import (Open DEĞİL!) veya sürükle-bırak ile aç!")"""
     ),
 ]
 

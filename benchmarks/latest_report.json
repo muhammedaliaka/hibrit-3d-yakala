@@ -77,6 +77,11 @@
   {
     "check": "feedforward_prep",
     "ok": true,
-    "detail": "L4 cap=181 views, reg=2/3 (NaN dropped), fx=200px, pts=64"
+    "detail": "L4 cap=181 views, reg=2/3 (NaN dropped), fx=200px, pts=64, traversal blocked"
+  },
+  {
+    "check": "v45_full_audit_guards",
+    "ok": true,
+    "detail": "SVG XML esc, zero-quat guard, dashboard+viewer JS OK"
   }
 ]

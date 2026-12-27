@@ -231,15 +231,19 @@
   void main() { v_col = a_col; gl_Position = u_proj * u_view * vec4(a_pos, 1.0); }`;
   const GRID_FS = `#version 300 es
   precision highp float;
+  uniform float u_alpha;
+  uniform float u_premult;
   in vec3 v_col;
   out vec4 fragColor;
-  void main() { fragColor = vec4(v_col, 0.55); }`;
+  void main() { fragColor = vec4(v_col * mix(1.0, u_alpha, u_premult), u_alpha); }`;
   const gridProg = gl.createProgram();
   gl.attachShader(gridProg, compile(gl.VERTEX_SHADER, GRID_VS));
   gl.attachShader(gridProg, compile(gl.FRAGMENT_SHADER, GRID_FS));
   gl.linkProgram(gridProg);
   const gProj = gl.getUniformLocation(gridProg, 'u_proj');
   const gView = gl.getUniformLocation(gridProg, 'u_view');
+  const gAlpha = gl.getUniformLocation(gridProg, 'u_alpha');
+  const gPremult = gl.getUniformLocation(gridProg, 'u_premult');
   const gPosA = gl.getAttribLocation(gridProg, 'a_pos');
   const gColA = gl.getAttribLocation(gridProg, 'a_col');
 
@@ -646,6 +650,9 @@
     for (const r of req) if (idx[r] === undefined) throw new Error(`Eksik PLY özelliği: ${r}`);
 
     const stride = props.length;
+    if (bodyOff + n * stride * 4 > buf.byteLength) {
+      throw new Error(`PLY dosyası eksik/kesilmiş (${n} nokta bekleniyor)`);
+    }
     // Slice to a fresh ArrayBuffer so odd-length ASCII PLY headers never trigger Float32Array alignment RangeError!
     const fArr = new Float32Array(buf.slice(bodyOff, bodyOff + n * stride * 4));
     const out = new ArrayBuffer(n * 32);
@@ -875,6 +882,8 @@
         gl.useProgram(gridProg);
         gl.uniformMatrix4fv(gProj, false, proj);
         gl.uniformMatrix4fv(gView, false, view);
+        gl.uniform1f(gAlpha, 0.55);
+        gl.uniform1f(gPremult, 0.0);
         gl.bindVertexArray(gridVao);
         gl.drawArrays(gl.LINES, 0, gridCount);
         gl.bindVertexArray(null);
@@ -891,6 +900,8 @@
         gl.useProgram(gridProg);
         gl.uniformMatrix4fv(gProj, false, proj);
         gl.uniformMatrix4fv(gView, false, view);
+        gl.uniform1f(gAlpha, 0.35);
+        gl.uniform1f(gPremult, 1.0);
         gl.bindVertexArray(gridVao);
         gl.drawArrays(gl.LINES, 0, gridCount);
         gl.bindVertexArray(null);

@@ -12,6 +12,7 @@ Steps:
 from __future__ import annotations
 
 import argparse
+import html as _html
 import json
 import shutil
 import subprocess
@@ -191,6 +192,9 @@ def build_html_viewer(rec: pc.Reconstruction, out_html: Path, title: str) -> Non
         cams.append([round(float(c[0]), 4), round(float(c[1]), 4), round(float(c[2]), 4)])
 
     # Robust center & scale around point cloud median
+    if not pts:
+        out_html.write_text("<!doctype html><html><body>Bos nokta bulutu.</body></html>", encoding="utf-8")
+        return
     arr = np.array(pts, dtype=np.float64)
     center = np.median(arr, axis=0)
     dists = np.linalg.norm(arr - center, axis=1)
@@ -210,7 +214,7 @@ def build_html_viewer(rec: pc.Reconstruction, out_html: Path, title: str) -> Non
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>{title}</title>
+<title>{_html.escape(title)}</title>
 <style>
   html,body{{margin:0;width:100%;height:100%;overflow:hidden;background:#070a10;color:#e2e8f0;font-family:system-ui,sans-serif;}}
   canvas{{display:block;width:100%;height:100%;cursor:grab;}}
@@ -224,7 +228,7 @@ def build_html_viewer(rec: pc.Reconstruction, out_html: Path, title: str) -> Non
 <body>
 <canvas id="gl"></canvas>
 <div class="hud">
-  <b>{title}</b><br/>
+  <b>{_html.escape(title)}</b><br/>
   3D Nokta: {len(norm_pts):,} • Kamera Pozu: {len(norm_cams)}<br/>
   Sürükle: döndür • Tekerlek: yakınlaş • Sağ tık: kaydır
 </div>
@@ -369,7 +373,10 @@ def main() -> None:
                 kept.append(p)
                 shs.append(sh)
         frames = kept
-        print(f"      Temiz kare: {len(frames)}/{len(existing_frames)} | Medyan netlik: {np.median(shs):.1f} (min {min(shs):.1f}, max {max(shs):.1f})")
+        if shs:
+            print(f"      Temiz kare: {len(frames)}/{len(existing_frames)} | Medyan netlik: {np.median(shs):.1f} (min {min(shs):.1f}, max {max(shs):.1f})")
+        else:
+            print(f"      Temiz kare: 0/{len(existing_frames)}")
     else:
         if img_dir.exists():
             shutil.rmtree(img_dir)

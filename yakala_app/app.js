@@ -332,6 +332,9 @@
       }));
       const cleanVideos = state.videos.map(({ url, ...rest }) => rest);
       tx.objectStore(STORE).put({ clusters: cleanClusters, activeClusterId: state.activeClusterId, nextClusterNum: state.nextClusterNum, videos: cleanVideos }, 'current');
+      tx.oncomplete = () => db.close();
+      tx.onerror = () => db.close();
+      tx.onabort = () => db.close();
     } catch (e) {
       console.warn('Kayıt uyarısı:', e);
     }
@@ -487,7 +490,7 @@
     if (liveLoopStarted) return;
     liveLoopStarted = true;
     setInterval(() => {
-      if (!state.cameraReady || videoEl.readyState < 2) return;
+      if (document.hidden || !state.cameraReady || videoEl.readyState < 2) return;
       const v = window.VisionAnalyzer.analyzeFrame(videoEl);
       sharpChip.textContent = `Netlik: ${v.sharpness}`;
       sharpChip.className = 'hud-chip ' + (v.sharpness < 35 ? 'danger' : v.sharpness < 65 ? 'warn' : 'good');
@@ -556,7 +559,7 @@
     if (state.alphaDeg >= 0 && state.ringEnabled) {
       const sec = Math.floor((state.alphaDeg % 360) / 30);
       state.ringFilled[sec] = true;
-      ring360El.querySelector(`[data-sec="${sec}"]`)?.classList.add('filled');
+      ring360El.querySelector(`[data-row="1"][data-sec="${sec}"]`)?.classList.add('filled');
     }
 
     if (warnings.includes('bulanık')) {
@@ -648,7 +651,9 @@
           setTxt($('sensorBtnLbl'), `${Math.round(400 / Math.max(1, st.imuDiv || 2))}Hz`);
           const lensLbl = st.lens === 'ultra' ? '0.6x' : (st.lens === 'tele' ? `${st.teleZoomRatio || 2}x` : (st.lens === 'front' ? 'Ön' : '1x'));
           const mp = st.photoW && st.photoH ? `${((st.photoW * st.photoH) / 1e6).toFixed(1)}MP` : '';
-          const qLbl = st.quality === '4k60' ? `4K60 ${st.bitrateMbps || 70}M` : (st.quality === '4k' ? `4K ${st.bitrateMbps || 40}M` : `${st.bitrateMbps || 20}M MP4`);
+          const qLbl = st.quality === '4k60' ? `4K60 ${st.bitrateMbps || 70}M`
+            : (st.quality === '4k' ? `4K ${st.bitrateMbps || 40}M`
+            : (st.quality === '1080p60' ? `60fps ${st.bitrateMbps || 28}M` : `${st.bitrateMbps || 20}M MP4`));
           setTxt($('camModeChip'), `${lensLbl} • ${st.recording ? `${qLbl} (${st.imuSamples || 0} IMU)` : `${mp} • ${qLbl}`} ${st.locked ? '🔒' : ''}`);
           setCls($('camModeChip'), 'hud-chip ' + (st.locked ? 'good' : 'warn'));
           setTxt($('lensToggleBtn'), lensLbl);
@@ -1045,7 +1050,7 @@
 
     const wb = $('shareWarningsBox');
     const msgs = [];
-    if (weakClusters.length) msgs.push(`⚠️ Zayıf/kopuk küme: ${weakClusters.map(c => c.name).join(', ')}. Göndermeden önce ortak açıdan 1 köprü fotoğrafı çekersen 3D birleşme çok daha temiz olur.`);
+    if (weakClusters.length) msgs.push(`⚠️ Zayıf/kopuk küme: ${weakClusters.map(c => escHtml(c.name)).join(', ')}. Göndermeden önce ortak açıdan 1 köprü fotoğrafı çekersen 3D birleşme çok daha temiz olur.`);
     if (blurry) msgs.push(`⚠️ ${blurry} bulanık fotoğraf tespit edildi (PC/Colab hattı otomatik eleyebilir).`);
     if (msgs.length) {
       wb.innerHTML = msgs.join('<br/>');
@@ -1056,7 +1061,9 @@
   }
 
   function buildManifestObject() {
-    const refVal = parseFloat($('refScaleInput')?.value || state.referenceScaleM || '');
+    const inpEl = $('refScaleInput');
+    const refRaw = inpEl ? inpEl.value.trim() : (state.referenceScaleM || '');
+    const refVal = parseFloat(refRaw);
     const domeFilledCount = state.domeFilled.reduce((sum, row) => sum + row.filter(v => v >= 2).length, 0);
     const domeWeakCount = state.domeFilled.reduce((sum, row) => sum + row.filter(v => v === 1).length, 0);
     return {
@@ -1314,7 +1321,7 @@
   }
   if ($('refScaleInput')) {
     $('refScaleInput').value = state.referenceScaleM;
-    $('refScaleInput').onchange = e => {
+    $('refScaleInput').oninput = e => {
       state.referenceScaleM = e.target.value.trim();
       localStorage.setItem('yakala_ref_scale_m', state.referenceScaleM);
     };
@@ -1466,16 +1473,16 @@
   };
 
   $('clearSessionBtn').onclick = () => {
-    if (isNativeCam2) {
-      for (const c of state.clusters) {
-        for (const p of c.photos) {
-          if (p.nativeFile) fetch(`/__cam/media/${encodeURIComponent(p.nativeFile)}`, { method: 'DELETE' }).catch(() => {});
-        }
+    for (const c of state.clusters) {
+      for (const p of c.photos) {
+        if (p.url && p.url.startsWith('blob:')) URL.revokeObjectURL(p.url);
+        if (isNativeCam2 && p.nativeFile) fetch(`/__cam/media/${encodeURIComponent(p.nativeFile)}`, { method: 'DELETE' }).catch(() => {});
       }
-      for (const v of state.videos) {
-        if (v.nativeFile) fetch(`/__cam/media/${encodeURIComponent(v.nativeFile)}`, { method: 'DELETE' }).catch(() => {});
-        if (v.imuFile) fetch(`/__cam/media/${encodeURIComponent(v.imuFile)}`, { method: 'DELETE' }).catch(() => {});
-      }
+    }
+    for (const v of state.videos) {
+      if (v.url && v.url.startsWith('blob:')) URL.revokeObjectURL(v.url);
+      if (isNativeCam2 && v.nativeFile) fetch(`/__cam/media/${encodeURIComponent(v.nativeFile)}`, { method: 'DELETE' }).catch(() => {});
+      if (isNativeCam2 && v.imuFile) fetch(`/__cam/media/${encodeURIComponent(v.imuFile)}`, { method: 'DELETE' }).catch(() => {});
     }
     state.clusters = [{ id: 'c1', name: 'Küme 1: Ana Açı', photos: [], health: { level: 'root', label: 'İlk fotoğraf (Kök)' } }];
     state.activeClusterId = 'c1';

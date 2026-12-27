@@ -183,8 +183,8 @@ public class LocalBridgeServer {
                     }
                 }
             }
-            // Block cross-site pages from invoking local camera/upload endpoints on loopback!
-            if (reqOrigin != null && !reqOrigin.isEmpty() && !reqOrigin.startsWith("http://127.0.0.1") && !reqOrigin.startsWith("http://localhost")) {
+            // Strict loopback host equality blocks spoofed origins like "http://localhost.evil.com"!
+            if (reqOrigin != null && !reqOrigin.isEmpty() && !isLoopbackOrigin(reqOrigin)) {
                 sendResponse(out, 403, "Forbidden", "application/json; charset=utf-8", "{\"error\":\"Harici origin engellendi\"}".getBytes(StandardCharsets.UTF_8));
                 return;
             }
@@ -288,6 +288,18 @@ public class LocalBridgeServer {
         });
         String json = "{\"ok\":true,\"filename\":\"" + zipFile.getName() + "\",\"bytes\":" + zipFile.length() + "}";
         sendResponse(out, 200, "OK", "application/json; charset=utf-8", json.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private boolean isLoopbackOrigin(String origin) {
+        try {
+            URL u = new URL(origin);
+            String sch = u.getProtocol().toLowerCase(Locale.ROOT);
+            if (!"http".equals(sch) && !"https".equals(sch)) return false;
+            String host = u.getHost().toLowerCase(Locale.ROOT);
+            return "127.0.0.1".equals(host) || "localhost".equals(host);
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     private boolean isPrivateLanHost(String host) {
@@ -500,7 +512,7 @@ public class LocalBridgeServer {
         if ("POST".equals(method) && "/__cam/stage".equals(path)) {
             String rawName = q.getOrDefault("name", "gal_item.bin").replaceAll("[^A-Za-z0-9._-]", "_");
             File dst = new File(cam2.getMediaDir(), rawName);
-            long rem = contentLength;
+            long rem = Math.min(Math.max(0L, contentLength), 2L * 1024L * 1024L * 1024L);
             byte[] buf = new byte[65536];
             try (FileOutputStream fos = new FileOutputStream(dst)) {
                 while (rem > 0) {
@@ -509,6 +521,9 @@ public class LocalBridgeServer {
                     fos.write(buf, 0, r);
                     rem -= r;
                 }
+            } catch (IOException e) {
+                dst.delete();
+                throw e;
             }
             sendResponse(out, 200, "OK", "application/json; charset=utf-8",
                     ("{\"ok\":true,\"nativeFile\":\"" + rawName + "\",\"bytes\":" + dst.length() + "}").getBytes(StandardCharsets.UTF_8));
@@ -636,6 +651,7 @@ public class LocalBridgeServer {
                 uploadZipFileToPc(zipFile, pcBase, out);
             }
         } catch (Exception e) {
+            zipFile.delete();
             String msg = (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()).replace("\"", "'");
             sendResponse(out, 502, "Bad Gateway", "application/json; charset=utf-8",
                     ("{\"error\":\"" + msg + "\"}").getBytes(StandardCharsets.UTF_8));
@@ -702,42 +718,7 @@ public class LocalBridgeServer {
             return;
         }
         File zipFile = saveBodyToCache(in, contentLength, filename);
-        try {
-            String cleanBase = pcBase.replaceAll("/+$", "");
-            URL url = new URL(cleanBase + "/api/upload?filename=" + URLEncoder.encode(zipFile.getName(), "UTF-8"));
-            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-            if (conn instanceof HttpsURLConnection && isPrivateLanHost(url.getHost())) {
-                trustPrivateLan((HttpsURLConnection) conn);
-            }
-            conn.setRequestMethod("POST");
-            conn.setDoOutput(true);
-            conn.setConnectTimeout(10000);
-            conn.setReadTimeout(120000);
-            conn.setFixedLengthStreamingMode(zipFile.length());
-            conn.setRequestProperty("Content-Type", "application/zip");
-
-            try (FileInputStream fis = new FileInputStream(zipFile);
-                 OutputStream cout = conn.getOutputStream()) {
-                byte[] buf = new byte[65536];
-                int r;
-                while ((r = fis.read(buf)) > 0) cout.write(buf, 0, r);
-            }
-
-            int code = conn.getResponseCode();
-            InputStream respStream = (code >= 200 && code < 400) ? conn.getInputStream() : conn.getErrorStream();
-            ByteArrayOutputStream respBuf = new ByteArrayOutputStream();
-            if (respStream != null) {
-                byte[] buf = new byte[4096];
-                int r;
-                while ((r = respStream.read(buf)) > 0) respBuf.write(buf, 0, r);
-                respStream.close();
-            }
-            conn.disconnect();
-            sendResponse(out, code, code == 200 ? "OK" : "Upstream Error", "application/json; charset=utf-8", respBuf.toByteArray());
-        } catch (Exception e) {
-            String msg = (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()).replace("\"", "'");
-            sendResponse(out, 502, "Bad Gateway", "application/json; charset=utf-8", ("{\"error\":\"" + msg + "\"}").getBytes(StandardCharsets.UTF_8));
-        }
+        uploadZipFileToPc(zipFile, pcBase, out);
     }
 
     private String guessMime(String path) {

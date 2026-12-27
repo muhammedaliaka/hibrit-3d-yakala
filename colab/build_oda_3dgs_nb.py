@@ -104,7 +104,8 @@ from google.colab import files
 from pathlib import Path
 from IPython.display import Image, display
 
-ply = Path('/content/oda_3dgs_out/ODA_3DGS_MODELI.ply')
+ply_clean = Path('/content/oda_3dgs_out/ODA_3DGS_TEMIZ.ply')
+ply = ply_clean if ply_clean.exists() else Path('/content/oda_3dgs_out/ODA_3DGS_MODELI.ply')
 prev = Path('/content/oda_3dgs_out/onizleme_gercek_vs_3dgs.jpg')
 if not ply.exists():
     raise FileNotFoundError("PLY bulunamadı; Hücre 4 çıktısını kontrol et.")
@@ -114,7 +115,7 @@ if prev.exists():
     display(Image(str(prev)))
 
 print(f"✅ Hazır: {ply} ({ply.stat().st_size/1048576:.2f} MB)")
-print("👉 https://superspl.at/editor veya LichtFeld Studio / Brush içine sürükleyip fotoğraf gibi gez!")
+print("👉 SuperSplat'ta File -> Import (Open DEĞİL!) veya sürükle-bırak ile aç!")
 files.download(str(ply))"""
     ),
 ]

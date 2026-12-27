@@ -37,7 +37,7 @@ def apply_all_patches() -> list[str]:
         import numpy as np
 
         patched_np = False
-        for attr, target in (("float", float), ("int", int), ("bool", bool), ("complex", complex)):
+        for attr, target in (("float", float), ("int", int), ("bool", bool), ("complex", complex), ("object", object)):
             if not hasattr(np, attr):
                 setattr(np, attr, target)
                 patched_np = True

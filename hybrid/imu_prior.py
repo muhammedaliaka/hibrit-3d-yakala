@@ -86,10 +86,17 @@ def preintegrate_rotations(imu_csv: Path, frame_times_sec: np.ndarray) -> tuple[
         omega = 0.5 * (g_corr[i - 1] + g_corr[i])
         R_traj.append(R_traj[-1] @ exp_so3(omega * dt))
 
-    # Nearest-timestamp lookup per keyframe
+    # True nearest-timestamp lookup per keyframe (compares left vs right neighbor)
     rots = []
+    n_t = len(t_arr)
     for ft in frame_times_sec:
-        idx = int(np.clip(np.searchsorted(t_arr, ft), 0, len(t_arr) - 1))
+        ri = int(np.searchsorted(t_arr, ft))
+        if ri <= 0:
+            idx = 0
+        elif ri >= n_t:
+            idx = n_t - 1
+        else:
+            idx = ri - 1 if abs(float(ft) - float(t_arr[ri - 1])) <= abs(float(t_arr[ri]) - float(ft)) else ri
         rots.append(R_traj[idx])
 
     m = len(rots)

@@ -159,6 +159,8 @@ def run_smart_enhance(
     limit: int = 0,
     preview_path: Path | None = None,
 ) -> dict:
+    if input_dir.resolve() == output_dir.resolve():
+        raise ValueError("input_dir ve output_dir ayni klasor olamaz (ham gorsellerin uzerine yazilmasini onler).")
     imgs = sorted(p for p in input_dir.iterdir() if p.suffix.lower() in {".jpg", ".jpeg", ".png"})
     if limit > 0:
         imgs = imgs[:limit]
@@ -241,6 +243,7 @@ def run_smart_enhance(
         return cv2.cvtColor(res, cv2.COLOR_RGB2BGR)
 
     route_counts: Counter[str] = Counter()
+    sr_errors: list[str] = []
     sharp_before, sharp_after, noise_before, noise_after = [], [], [], []
     per_frame: list[dict] = []
     preview_cols = []
@@ -301,8 +304,8 @@ def run_smart_enhance(
             try:
                 out = _run_sr2x(out)
                 used_route += "+SR2X"
-            except Exception:
-                pass
+            except Exception as exc:
+                sr_errors.append(f"{p.name}: {type(exc).__name__}: {exc}")
 
         cv2.imwrite(str(dst_p), out, [cv2.IMWRITE_JPEG_QUALITY, 95])
         cmp = cv2.resize(out, (bgr.shape[1], bgr.shape[0]), interpolation=cv2.INTER_AREA) if out.shape[:2] != bgr.shape[:2] else out
@@ -341,6 +344,7 @@ def run_smart_enhance(
         },
         "harmonize": bool(harmonize),
         "sr2x": bool(use_sr2x),
+        "sr_errors": sr_errors[:10],
         "median_sharp_before": round(float(np.median(sharp_before)), 2),
         "median_sharp_after": round(float(np.median(sharp_after)), 2),
         "sharpness_gain_x": round(float(np.median(sharp_after) / max(1e-6, np.median(sharp_before))), 2),

@@ -74,7 +74,11 @@ def compress_to_splat(
     rgba = np.concatenate([rgb, alpha], axis=1)
 
     rn = np.linalg.norm(rot, axis=1, keepdims=True)
-    rot_q = np.clip((rot / np.maximum(rn, 1e-12)) * 128.0 + 128.0, 0.0, 255.0).astype(np.uint8)
+    bad_q = (rn[:, 0] < 1e-12)
+    rot_norm = rot / np.maximum(rn, 1e-12)
+    if np.any(bad_q):
+        rot_norm[bad_q] = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+    rot_q = np.clip(rot_norm * 128.0 + 128.0, 0.0, 255.0).astype(np.uint8)
 
     rec_dtype = np.dtype([
         ("pos", "<f4", 3),

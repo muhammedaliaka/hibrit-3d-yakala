@@ -81,6 +81,9 @@ def select_keyframes(
         descs.append(desc)
         records.append(FrameScore(index=i, path=p, sharpness=sharp, motion_px=motion_px, parallax_px=parallax_px, novelty=1.0))
 
+    if not records:
+        return [], {"input": len(paths), "kept": 0, "dropped_blur": 0, "dropped_dup_or_sway": 0, "mean_sharpness_kept": 0.0, "mean_sharpness_all": 0.0}
+
     # Reject near-duplicate frames (including standing still / swaying back & forth)
     kept_indices: list[int] = []
     kept_descs: list[np.ndarray] = []

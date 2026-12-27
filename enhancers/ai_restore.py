@@ -45,7 +45,8 @@ def ensure_weight(name: str) -> Path:
         print(f"[weights] indiriliyor: {name}")
         tmp = p.with_suffix(p.suffix + ".part")
         try:
-            urllib.request.urlretrieve(URLS[name], tmp)
+            with urllib.request.urlopen(URLS[name], timeout=60) as resp, open(tmp, "wb") as out_f:
+                shutil.copyfileobj(resp, out_f, length=1024 * 1024)
             if tmp.stat().st_size < 1_000_000:
                 raise RuntimeError(f"Indirilen agirlik eksik: {name}")
             tmp.replace(p)

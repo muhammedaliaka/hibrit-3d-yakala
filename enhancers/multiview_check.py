@@ -146,7 +146,7 @@ def check_multiview_consistency(
     if blend_out is not None:
         blend_out.mkdir(parents=True, exist_ok=True)
         for p_aft in sorted(after_dir.iterdir()):
-            if p_aft.suffix.lower() not in {".jpg", ".jpeg", ".png"}:
+            if p_aft.suffix.lower() not in {".jpg", ".jpeg", ".png", ".webp"}:
                 continue
             dst = blend_out / p_aft.name
             if p_aft.name in flagged and (before_dir / p_aft.name).is_file():

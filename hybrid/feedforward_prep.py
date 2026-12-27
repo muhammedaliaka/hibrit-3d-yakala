@@ -185,9 +185,12 @@ def predictions_to_colmap(
     registered = 0
     focals: list[float] = []
 
+    img_root = images_dir.resolve()
     for i, name in enumerate(image_names):
-        src_p = images_dir / name
-        if not src_p.is_file():
+        if Path(name).name != name or name in ("", ".", ".."):
+            raise ValueError(f"Güvensiz görsel adı engellendi: {name}")
+        src_p = (img_root / name).resolve()
+        if src_p.parent != img_root or not src_p.is_file():
             raise FileNotFoundError(f"Görsel bulunamadı: {src_p}")
         E = ext[i, :3, :4]
         if not np.all(np.isfinite(E)):

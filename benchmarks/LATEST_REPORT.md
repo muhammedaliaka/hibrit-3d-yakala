@@ -17,7 +17,8 @@
 | `v4_security_and_scale_cfg` | ✅ | Origin IP allowlist (spoof blocked) + dynamic ceiling height OK |
 | `floorplan_svg` | ✅ | 4.08x3.11 m (12.7 m2), 3.5 KB |
 | `equirect_split_360` | ✅ | indoor8 cov=100.0%, 8 views, seam_diff=1.27 |
-| `feedforward_prep` | ✅ | L4 cap=181 views, reg=2/3 (NaN dropped), fx=200px, pts=64 |
+| `feedforward_prep` | ✅ | L4 cap=181 views, reg=2/3 (NaN dropped), fx=200px, pts=64, traversal blocked |
+| `v45_full_audit_guards` | ✅ | SVG XML esc, zero-quat guard, dashboard+viewer JS OK |
 
 ## Yerel Gerçek Veri Sonuçları
 

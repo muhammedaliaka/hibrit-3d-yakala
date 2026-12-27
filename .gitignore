@@ -15,6 +15,9 @@ FeedForward-for-LichtFeld-Studio/
 *.mkv
 *.zip
 *.ply
+*.splat
+*.sog
+*.ssproj
 *.pth
 *.ckpt
 *.safetensors

@@ -1223,9 +1223,9 @@ public class NativeCamera2Controller implements SensorEventListener {
                     try {
                         session.setRepeatingRequest(req.build(), metaCallback, camHandler);
                         mediaRecorder.start();
-                        recording = true;
                         recStartMs = System.currentTimeMillis();
                         recStartNs = android.os.SystemClock.elapsedRealtimeNanos();
+                        recording = true;
                     } catch (Exception e) {
                         err.set(e.getMessage());
                     }

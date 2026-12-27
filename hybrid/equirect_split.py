@@ -186,13 +186,12 @@ def _sample_panoramas(
             cap.release()
             raise ValueError(f"{input_path.name} ({w}x{h}) 2:1 equirectangular değil; zorlamak için --force-aspect kullan.")
         step = max(1, int(round(src_fps / max(0.1, fps))))
-        # Pick sharpest frame inside a tiny ±2 frame window to suppress handheld motion blur.
+        # Pick sharpest frame inside a tiny ±1 frame window to suppress handheld motion blur.
         target_indices = list(range(0, max(1, n_total), step))
         if max_panoramas > 0 and len(target_indices) > max_panoramas:
             pick = np.linspace(0, len(target_indices) - 1, max_panoramas).round().astype(int)
             target_indices = [target_indices[i] for i in pick]
         frames = []
-        target_set = set(target_indices)
         win_best: dict[int, tuple[float, int, np.ndarray]] = {}
         fi = 0
         # Build lookup from candidate frame idx -> slot
@@ -213,8 +212,6 @@ def _sample_panoramas(
                 prev = win_best.get(slot)
                 if prev is None or score > prev[0]:
                     win_best[slot] = (score, fi, im)
-            elif fi in target_set:
-                pass
             fi += 1
         cap.release()
         for slot in sorted(win_best):

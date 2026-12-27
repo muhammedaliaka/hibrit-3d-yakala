@@ -10,6 +10,7 @@ Zero heavy dependencies (pure Python/NumPy/OpenCV):
 from __future__ import annotations
 
 import argparse
+import html as _html
 import json
 import struct
 from pathlib import Path
@@ -149,7 +150,7 @@ def generate_floorplan_svg(glb_path: Path, out_svg: Path, title: str = "Oda Kat 
 
     scale_y = svg_h - 40
     svg = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {svg_w:.0f} {svg_h:.0f}" width="{svg_w:.0f}" height="{svg_h:.0f}" style="background:#070c14;font-family:system-ui,Segoe UI,sans-serif">
-  <text x="{ox:.0f}" y="34" fill="#e2e8f0" font-size="20" font-weight="800">{title}</text>
+  <text x="{ox:.0f}" y="34" fill="#e2e8f0" font-size="20" font-weight="800">{_html.escape(title)}</text>
   <text x="{ox:.0f}" y="56" fill="#94a3b8" font-size="12.5">Tahmini İç Ölçü: {width_m:.2f} × {length_m:.2f} m  •  Alan: ~{area_m2:.1f} m²  •  Izgara: 1.0 m  •  Y=1.05–2.15 m duvar kesiti</text>
   <rect x="{ox:.0f}" y="{oy:.0f}" width="{W}" height="{H}" fill="#0b1322" stroke="#334155" stroke-width="1.5" rx="6"/>
   {''.join(grid_lines)}

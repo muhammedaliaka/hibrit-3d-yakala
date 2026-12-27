@@ -356,7 +356,7 @@ def write_html_report(rep: dict, out_html: Path) -> None:
     if pa:
         ply_block = f"""
         <div class="card">
-          <h3>3DGS .ply Sağlığı ({pa['file']} • {pa['size_mb']} MB)</h3>
+          <h3>3DGS .ply Sağlığı ({_html.escape(str(pa['file']))} • {pa['size_mb']} MB)</h3>
           <div class="kpi-row">
             <div class="kpi"><b>{pa['total_gaussians']:,}</b><span>Toplam Gaussian</span></div>
             <div class="kpi"><b style="color:#f59e0b">%{pa['ghost_pct_lt_0_05']}</b><span>Hayalet (&lt;0.05)</span></div>
@@ -392,7 +392,7 @@ def write_html_report(rep: dict, out_html: Path) -> None:
   svg{{display:block;margin:0 auto;max-width:100%;}}
 </style></head><body><div class="wrap">
 <h1>3D Tarama Eksiklik & Kalite Analizi</h1>
-<div class="sub">Oturum: {rep['session_id']} • Kayıt: {cs['registered_frames']}/{cs['total_keyframes']} kare • Hata: {cs['mean_reproj_px']} px (medyan {cs['median_reproj_px']} px)</div>
+<div class="sub">Oturum: {_html.escape(str(rep['session_id']))} • Kayıt: {cs['registered_frames']}/{cs['total_keyframes']} kare • Hata: {cs['mean_reproj_px']} px (medyan {cs['median_reproj_px']} px)</div>
 <div class="score-box">
   <div class="score-main"><div class="big">{rep['overall_score']}</div><div style="font-size:12px;color:#94a3b8;margin-top:4px;">/ 100 Genel Skor</div></div>
   <div class="card"><div class="kpi-row">

@@ -942,6 +942,19 @@ class YakalaHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _send_file(self, code: int, fpath: Path, content_type: str, extra: dict[str, str] | None = None) -> None:
+        size = fpath.stat().st_size
+        self.send_response(code)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(size))
+        self._cors()
+        if extra:
+            for k, v in extra.items():
+                self.send_header(k, v)
+        self.end_headers()
+        with open(fpath, "rb") as f:
+            shutil.copyfileobj(f, self.wfile, length=1024 * 1024)
+
     def do_OPTIONS(self) -> None:
         if not self._origin_ok():
             self._send_json(403, {"error": "Harici origin engellendi"})
@@ -1016,7 +1029,7 @@ class YakalaHandler(BaseHTTPRequestHandler):
                 else "application/octet-stream"
             )
             extra = {"Content-Disposition": f'attachment; filename="{fname}"'} if fname.endswith((".ply", ".zip")) else None
-            self._send_bytes(200, fpath.read_bytes(), ctype, extra)
+            self._send_file(200, fpath, ctype, extra)
             return
 
         if path.startswith("/api/download/"):
@@ -1025,10 +1038,9 @@ class YakalaHandler(BaseHTTPRequestHandler):
             if not zpath.exists() or SESSIONS_DIR.resolve() not in zpath.parents:
                 self._send_json(404, {"error": "ZIP bulunamadı"})
                 return
-            data = zpath.read_bytes()
-            self._send_bytes(
+            self._send_file(
                 200,
-                data,
+                zpath,
                 "application/zip",
                 {"Content-Disposition": f'attachment; filename="{sid}.zip"'},
             )
@@ -1077,6 +1089,8 @@ class YakalaHandler(BaseHTTPRequestHandler):
                 return
             try:
                 length = int(self.headers.get("Content-Length", "0"))
+                if length < 0 or length > 65536:
+                    raise ValueError("Gecersiz govde boyutu")
                 body = json.loads(self.rfile.read(length).decode("utf-8")) if length > 0 else {}
                 target_m = float(body.get("floor_to_ceiling_m") or 0.0)
             except Exception:
@@ -1140,6 +1154,11 @@ class YakalaHandler(BaseHTTPRequestHandler):
         stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
         session_id = f"{stamp}_{stem[:40]}"
         session_dir = SESSIONS_DIR / session_id
+        suffix_n = 2
+        while session_dir.exists():
+            session_id = f"{stamp}_{stem[:36]}_{suffix_n}"
+            session_dir = SESSIONS_DIR / session_id
+            suffix_n += 1
         session_dir.mkdir(parents=True, exist_ok=True)
         zip_path = session_dir / "session.zip"
 

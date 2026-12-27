@@ -255,7 +255,40 @@ def main() -> None:
         assert cam_chk.model.name == "PINHOLE" and abs(float(cam_chk.params[0]) - 200.0) < 0.5, cam_chk.params
         assert 40 <= recon_chk.num_points3D() <= 70, recon_chk.num_points3D()
         assert ff_rep["skipped_invalid_poses"] == 1
-        record("feedforward_prep", True, f"L4 cap={bud['safe_max_views']} views, reg=2/3 (NaN dropped), fx=200px, pts={recon_chk.num_points3D()}")
+        # Verify path traversal blocked in image_names
+        try:
+            predictions_to_colmap(ff_imgs, ff_out, ext, K128, image_names=["../evil.jpg", "f_01.jpg", "f_02.jpg"])
+            raise AssertionError("path traversal should have raised")
+        except ValueError:
+            pass
+        record("feedforward_prep", True, f"L4 cap={bud['safe_max_views']} views, reg=2/3 (NaN dropped), fx=200px, pts={recon_chk.num_points3D()}, traversal blocked")
+
+        # v4.5 full-audit regression tests: XML escape, zero-quat guard, nearest-ts IMU, inline JS checks
+        fp_esc = generate_floorplan_svg(test_glb, tp / "plan_esc.svg", title="A & B <Oda>")
+        assert "A &amp; B &lt;Oda&gt;" in (tp / "plan_esc.svg").read_text(encoding="utf-8") and fp_esc["wall_contours"] >= 0
+        arr_zq = arr.copy()
+        arr_zq[0, props.index("rot_0"):props.index("rot_3") + 1] = 0.0
+        ply_zq = tp / "zq.ply"
+        _write_ply_vertices(ply_zq, props, arr_zq)
+        compress_to_splat(ply_zq, tp / "zq.splat", min_opacity=0.05, max_gaussians=300)
+        zq_bytes = np.frombuffer((tp / "zq.splat").read_bytes(), dtype=np.uint8).reshape(-1, 32)
+        assert not np.any(np.all(zq_bytes[:, 28:32] == 128, axis=1)), "degenerate zero quat emitted!"
+        # Inline JS check on BOTH server.py dashboard and splat_viewer.html
+        import re as _re
+        try:
+            for label, html_src in [
+                ("dashboard", _srv.build_dashboard_html("https://127.0.0.1:8443", True)),
+                ("splat_viewer", (ROOT / "pc_alici" / "splat_viewer.html").read_text(encoding="utf-8")),
+            ]:
+                js_blocks = _re.findall(r"<script[^>]*>(.*?)</script>", html_src, flags=_re.S)
+                assert js_blocks, f"missing script in {label}"
+                js_p = tp / f"{label}.js"
+                js_p.write_text("\n".join(js_blocks), encoding="utf-8")
+                subprocess.run(["node", "--check", str(js_p)], check=True)
+            js_note = "dashboard+viewer JS OK"
+        except FileNotFoundError:
+            js_note = "node skipped"
+        record("v45_full_audit_guards", True, f"SVG XML esc, zero-quat guard, {js_note}")
 
     # 5) Collect real local artifacts summary if present
     artifact_rows = []
