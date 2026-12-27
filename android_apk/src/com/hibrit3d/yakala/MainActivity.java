@@ -80,7 +80,7 @@ public class MainActivity extends Activity {
         ws.setAllowFileAccess(true);
         ws.setAllowContentAccess(true);
         ws.setCacheMode(WebSettings.LOAD_NO_CACHE);
-        ws.setUserAgentString(ws.getUserAgentString() + " Hibrit3DYakalaAPK/3.0 NativeCam2");
+        ws.setUserAgentString(ws.getUserAgentString() + " Hibrit3DYakalaAPK/3.0.1 NativeCam2");
 
         webView.setWebViewClient(new WebViewClient());
         webView.setWebChromeClient(new WebChromeClient() {

@@ -77,6 +77,8 @@ public class NativeCamera2Controller implements SensorEventListener {
     private final StringBuilder imuBuf = new StringBuilder(16384);
     private int imuBufLines = 0;
 
+    private final Object camLock = new Object();
+    private volatile int cameraEpoch = 0;
     private CameraDevice cameraDevice;
     private CameraCaptureSession captureSession;
     private CaptureRequest.Builder previewBuilder;
@@ -528,70 +530,93 @@ public class NativeCamera2Controller implements SensorEventListener {
 
     @SuppressLint("MissingPermission")
     private void openCameraInternal() {
-        if (camHandler == null || activeCamId == null) return;
-        closeCameraInternal();
-        readCharacteristics(activeCamId);
+        final int myEpoch;
+        final String targetId;
+        synchronized (camLock) {
+            if (camHandler == null || activeCamId == null) return;
+            closeCameraInternalLocked();
+            myEpoch = ++cameraEpoch;
+            targetId = activeCamId;
+        }
+        readCharacteristics(targetId);
         configureTransform(surfaceView.getWidth(), surfaceView.getHeight());
         try {
-            cameraManager.openCamera(activeCamId, new CameraDevice.StateCallback() {
+            cameraManager.openCamera(targetId, new CameraDevice.StateCallback() {
                 @Override
                 public void onOpened(CameraDevice camera) {
-                    cameraDevice = camera;
-                    active = true;
-                    lastError = "";
-                    startPreviewSession();
+                    synchronized (camLock) {
+                        if (myEpoch != cameraEpoch) {
+                            try { camera.close(); } catch (Exception ignored) {}
+                            return;
+                        }
+                        cameraDevice = camera;
+                        active = true;
+                        lastError = "";
+                    }
+                    startPreviewSession(myEpoch);
                 }
 
                 @Override
                 public void onDisconnected(CameraDevice camera) {
-                    camera.close();
-                    cameraDevice = null;
-                    active = false;
+                    try { camera.close(); } catch (Exception ignored) {}
+                    synchronized (camLock) {
+                        if (myEpoch == cameraEpoch) {
+                            cameraDevice = null;
+                            active = false;
+                        }
+                    }
                 }
 
                 @Override
                 public void onError(CameraDevice camera, int error) {
-                    camera.close();
-                    cameraDevice = null;
-                    active = false;
-                    lastError = "Camera2 error " + error;
+                    try { camera.close(); } catch (Exception ignored) {}
+                    synchronized (camLock) {
+                        if (myEpoch == cameraEpoch) {
+                            cameraDevice = null;
+                            active = false;
+                            lastError = "Camera2 error " + error;
+                        }
+                    }
                 }
             }, camHandler);
         } catch (SecurityException se) {
-            lastError = "Kamera izni verilmedi";
-            active = false;
-        } catch (CameraAccessException e) {
-            lastError = "CameraAccess: " + e.getMessage();
-            active = false;
+            synchronized (camLock) {
+                if (myEpoch == cameraEpoch) {
+                    lastError = "Kamera izni verilmedi";
+                    active = false;
+                }
+            }
+        } catch (CameraAccessException | IllegalStateException e) {
+            synchronized (camLock) {
+                if (myEpoch == cameraEpoch) {
+                    lastError = "CameraAccess: " + e.getMessage();
+                    active = false;
+                }
+            }
         }
     }
 
     private void closeCameraInternal() {
+        synchronized (camLock) {
+            closeCameraInternalLocked();
+        }
+    }
+
+    private void closeCameraInternalLocked() {
+        cameraEpoch++;
         active = false;
-        try {
-            if (captureSession != null) {
-                captureSession.close();
-                captureSession = null;
-            }
-        } catch (Exception ignored) {}
-        try {
-            if (cameraDevice != null) {
-                cameraDevice.close();
-                cameraDevice = null;
-            }
-        } catch (Exception ignored) {}
-        try {
-            if (jpegReader != null) {
-                jpegReader.close();
-                jpegReader = null;
-            }
-        } catch (Exception ignored) {}
-        try {
-            if (depthReader != null) {
-                depthReader.close();
-                depthReader = null;
-            }
-        } catch (Exception ignored) {}
+        CameraCaptureSession sess = captureSession;
+        captureSession = null;
+        CameraDevice dev = cameraDevice;
+        cameraDevice = null;
+        ImageReader jr = jpegReader;
+        jpegReader = null;
+        ImageReader dr = depthReader;
+        depthReader = null;
+        try { if (sess != null) sess.close(); } catch (Exception ignored) {}
+        try { if (dev != null) dev.close(); } catch (Exception ignored) {}
+        try { if (jr != null) jr.close(); } catch (Exception ignored) {}
+        try { if (dr != null) dr.close(); } catch (Exception ignored) {}
     }
 
     private void applyPhotogrammetryControls(CaptureRequest.Builder b) {
@@ -715,8 +740,12 @@ public class NativeCamera2Controller implements SensorEventListener {
         }
     }
 
-    private void startPreviewSession() {
-        if (cameraDevice == null || !surfaceReady) return;
+    private void startPreviewSession(final int myEpoch) {
+        final CameraDevice dev;
+        synchronized (camLock) {
+            if (myEpoch != cameraEpoch || cameraDevice == null || !surfaceReady) return;
+            dev = cameraDevice;
+        }
         try {
             if (jpegReader != null) jpegReader.close();
             jpegReader = ImageReader.newInstance(photoW, photoH, ImageFormat.JPEG, 2);
@@ -734,32 +763,48 @@ public class NativeCamera2Controller implements SensorEventListener {
             }, camHandler);
 
             Surface previewSurface = surfaceView.getHolder().getSurface();
-            previewBuilder = cameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
-            previewBuilder.addTarget(previewSurface);
-            applyPhotogrammetryControls(previewBuilder);
+            final CaptureRequest.Builder req = dev.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+            req.addTarget(previewSurface);
+            applyPhotogrammetryControls(req);
+            previewBuilder = req;
 
             List<Surface> surfaces = new ArrayList<>();
             surfaces.add(previewSurface);
             surfaces.add(jpegReader.getSurface());
-            attachDepthReaderIfSupported(surfaces, previewBuilder);
-            cameraDevice.createCaptureSession(surfaces, new CameraCaptureSession.StateCallback() {
+            attachDepthReaderIfSupported(surfaces, req);
+            synchronized (camLock) {
+                if (myEpoch != cameraEpoch || dev != cameraDevice || !active) return;
+            }
+            dev.createCaptureSession(surfaces, new CameraCaptureSession.StateCallback() {
                 @Override
                 public void onConfigured(CameraCaptureSession session) {
-                    captureSession = session;
+                    synchronized (camLock) {
+                        if (myEpoch != cameraEpoch || dev != cameraDevice || !active) {
+                            try { session.close(); } catch (Exception ignored) {}
+                            return;
+                        }
+                        captureSession = session;
+                    }
                     try {
-                        session.setRepeatingRequest(previewBuilder.build(), metaCallback, camHandler);
-                    } catch (CameraAccessException e) {
-                        lastError = "repeating: " + e.getMessage();
+                        session.setRepeatingRequest(req.build(), metaCallback, camHandler);
+                    } catch (CameraAccessException | IllegalStateException e) {
+                        synchronized (camLock) {
+                            if (myEpoch == cameraEpoch) lastError = "repeating: " + e.getMessage();
+                        }
                     }
                 }
 
                 @Override
                 public void onConfigureFailed(CameraCaptureSession session) {
-                    lastError = "Preview session failed";
+                    synchronized (camLock) {
+                        if (myEpoch == cameraEpoch) lastError = "Preview session failed";
+                    }
                 }
             }, camHandler);
         } catch (Exception e) {
-            lastError = "startPreview: " + e.getMessage();
+            synchronized (camLock) {
+                if (myEpoch == cameraEpoch) lastError = "startPreview: " + e.getMessage();
+            }
         }
     }
 
@@ -952,23 +997,39 @@ public class NativeCamera2Controller implements SensorEventListener {
             Surface previewSurface = surfaceView.getHolder().getSurface();
             Surface recSurface = mediaRecorder.getSurface();
 
-            previewBuilder = cameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
-            previewBuilder.addTarget(previewSurface);
-            previewBuilder.addTarget(recSurface);
-            applyPhotogrammetryControls(previewBuilder);
+            final int myEpoch;
+            final CameraDevice dev;
+            synchronized (camLock) {
+                myEpoch = cameraEpoch;
+                dev = cameraDevice;
+                if (dev == null) return "{\"ok\":false,\"error\":\"Camera2 hazır değil\"}";
+            }
+            final CaptureRequest.Builder req = dev.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
+            req.addTarget(previewSurface);
+            req.addTarget(recSurface);
+            applyPhotogrammetryControls(req);
+            previewBuilder = req;
 
             CountDownLatch ready = new CountDownLatch(1);
             AtomicReference<String> err = new AtomicReference<>(null);
             List<Surface> recSurfaces = new ArrayList<>();
             recSurfaces.add(previewSurface);
             recSurfaces.add(recSurface);
-            attachDepthReaderIfSupported(recSurfaces, previewBuilder);
-            cameraDevice.createCaptureSession(recSurfaces, new CameraCaptureSession.StateCallback() {
+            attachDepthReaderIfSupported(recSurfaces, req);
+            dev.createCaptureSession(recSurfaces, new CameraCaptureSession.StateCallback() {
                 @Override
                 public void onConfigured(CameraCaptureSession session) {
-                    captureSession = session;
+                    synchronized (camLock) {
+                        if (myEpoch != cameraEpoch || dev != cameraDevice || !active) {
+                            try { session.close(); } catch (Exception ignored) {}
+                            err.set("Kamera değişti");
+                            ready.countDown();
+                            return;
+                        }
+                        captureSession = session;
+                    }
                     try {
-                        session.setRepeatingRequest(previewBuilder.build(), metaCallback, camHandler);
+                        session.setRepeatingRequest(req.build(), metaCallback, camHandler);
                         mediaRecorder.start();
                         recording = true;
                         recStartMs = System.currentTimeMillis();
@@ -989,7 +1050,7 @@ public class NativeCamera2Controller implements SensorEventListener {
             ready.await(4000, TimeUnit.MILLISECONDS);
             if (err.get() != null) {
                 releaseRecorder();
-                startPreviewSession();
+                startPreviewSession(cameraEpoch);
                 return "{\"ok\":false,\"error\":\"" + safeEsc(err.get()) + "\"}";
             }
             return String.format(Locale.US,
@@ -998,7 +1059,7 @@ public class NativeCamera2Controller implements SensorEventListener {
                     useHevc ? "HEVC" : "H264", videoBitrate / 1_000_000, currentLens, aeAwLock ? "true" : "false");
         } catch (Exception e) {
             releaseRecorder();
-            startPreviewSession();
+            startPreviewSession(cameraEpoch);
             return "{\"ok\":false,\"error\":\"" + safeEsc(e.getMessage()) + "\"}";
         }
     }
@@ -1027,7 +1088,7 @@ public class NativeCamera2Controller implements SensorEventListener {
         } finally {
             releaseRecorder();
         }
-        startPreviewSession();
+        startPreviewSession(cameraEpoch);
         long sizeBytes = (vf != null && vf.exists()) ? vf.length() : 0L;
         if (sizeBytes > 0) videoCount++;
         String imuOut = currentImuName != null ? currentImuName : "";
