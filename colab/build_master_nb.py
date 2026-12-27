@@ -276,22 +276,36 @@ else:
     print("ℹ️ Kareler hazır — doğrudan eğitime geçilebilir.")
 
 if USE_DEPTH_PRIOR:
-    print("🧠 Depth Anything V2 Small (Apache-2.0) kuruluyor ve derinlik haritaları üretiliyor...")
-    !pip install -q --no-warn-conflicts transformers pillow
-    !python /content/hibrit/hybrid/train_3dgs.py --data "{TRAIN_DATA}" --out "{OUT_3DGS}" --dry-run
-    d_src = OUT_3DGS / 'undistorted' / 'images'
-    if not d_src.is_dir():
-        d_src = TRAIN_DATA / 'images'
-    !python /content/hibrit/hybrid/depth_priors.py "{d_src}" /content/oda_depths --preview /content/depth_preview.jpg
-    DEPTH_ARG = '--depth-dir /content/oda_depths --depth-weight 0.05'
-    d_sp = OUT_3DGS / 'undistorted' / 'sparse'
-    if not (d_sp / 'cameras.bin').exists() and not (d_sp / 'cameras.txt').exists():
-        d_sp = (TRAIN_DATA / 'sparse' / '0') if (TRAIN_DATA / 'sparse' / '0').is_dir() else (TRAIN_DATA / 'sparse')
-    seed_mask_arg = '--masks /content/oda_masks' if MASK_ARG == '--mask-dir /content/oda_masks' else (f'--masks "{RECON_DIR}/masks"' if (RECON_DIR / 'masks').is_dir() else '')
-    !python /content/hibrit/hybrid/seed_densify.py --sparse "{d_sp}" --images "{d_src}" --depths /content/oda_depths --out /content/dense_seeds.ply {seed_mask_arg}
-    if Path('/content/dense_seeds.ply').is_file():
+    # ZIP içinde önceden hesaplanmış depths/ varsa saniyeler içinde doğrudan kullan (HF indirme atlanır!)
+    if (RECON_DIR / 'depths').is_dir() and any((RECON_DIR / 'depths').glob('*.npy')):
+        !rm -rf /content/oda_depths && cp -r "{RECON_DIR}/depths" /content/oda_depths
+        DEPTH_ARG = '--depth-dir /content/oda_depths --depth-weight 0.05'
+        print(f"✅ ZIP içinde hazır Depth Anything V2 haritaları bulundu ({len(list(Path('/content/oda_depths').glob('*.npy')))} kare)!")
+    else:
+        print("🧠 Depth Anything V2 Small (Apache-2.0) kuruluyor ve derinlik haritaları üretiliyor...")
+        !pip install -q --no-warn-conflicts transformers pillow
+        !python /content/hibrit/hybrid/train_3dgs.py --data "{TRAIN_DATA}" --out "{OUT_3DGS}" --dry-run
+        d_src = OUT_3DGS / 'undistorted' / 'images'
+        if not d_src.is_dir():
+            d_src = TRAIN_DATA / 'images'
+        !python /content/hibrit/hybrid/depth_priors.py "{d_src}" /content/oda_depths --preview /content/depth_preview.jpg
+        DEPTH_ARG = '--depth-dir /content/oda_depths --depth-weight 0.05'
+    if (RECON_DIR / 'dense_seeds.ply').is_file():
+        shutil.copy2(RECON_DIR / 'dense_seeds.ply', '/content/dense_seeds.ply')
         SEED_ARG = '--seed-ply /content/dense_seeds.ply'
-    print("✅ Derinlik priorları ve yoğun duvar/tavan tohum bulutu (dense_seeds.ply) hazır!")"""
+        print("✅ ZIP içinde hazır 65K yoğun duvar tohum bulutu (dense_seeds.ply) bulundu!")
+    else:
+        d_src = OUT_3DGS / 'undistorted' / 'images'
+        if not d_src.is_dir():
+            d_src = TRAIN_DATA / 'images'
+        d_sp = OUT_3DGS / 'undistorted' / 'sparse'
+        if not (d_sp / 'cameras.bin').exists() and not (d_sp / 'cameras.txt').exists():
+            d_sp = (TRAIN_DATA / 'sparse' / '0') if (TRAIN_DATA / 'sparse' / '0').is_dir() else (TRAIN_DATA / 'sparse')
+        seed_mask_arg = '--masks /content/oda_masks' if MASK_ARG == '--mask-dir /content/oda_masks' else (f'--masks "{RECON_DIR}/masks"' if (RECON_DIR / 'masks').is_dir() else '')
+        !python /content/hibrit/hybrid/seed_densify.py --sparse "{d_sp}" --images "{d_src}" --depths /content/oda_depths --out /content/dense_seeds.ply {seed_mask_arg}
+        if Path('/content/dense_seeds.ply').is_file():
+            SEED_ARG = '--seed-ply /content/dense_seeds.ply'
+    print("✅ Derinlik priorları ve yoğun duvar/tavan tohum bulutu hazır!")"""
     ),
     code(
         """#@title 5) Fotogerçekçi 3D Gaussian Splatting Eğit (~3 dk, L4 GPU)
@@ -338,6 +352,12 @@ if Path('/content/oda_depths').is_dir():
     if carved_ply.exists():
         ply = carved_ply
         print("✅ Çok-açılı ışın oyması tamamlandı (oda içi boş havada duvar parçası bırakılmadı)!")
+
+# Otomatik oda içi hava temizliği & floater denetimi (audit_3dgs.py)
+!python /content/hibrit/hybrid/audit_3dgs.py "{ply}" --preview /content/audit_preview.jpg --report "{OUT_3DGS}/audit_3dgs_report.json"
+if Path('/content/audit_preview.jpg').is_file():
+    print("Oda İçi Hava Temizliği Kesit Kontrolü (Sol: Kuş Bakışı Orta Hava | Sağ: Yan Kesit)")
+    display(Image('/content/audit_preview.jpg'))
 
 # Telefondaki manifestten referenceScaleM geldiyse otomatik oku (yoksa yukarıdaki kutuyu kullan)
 scale_m = float(FLOOR_TO_CEILING_M or 0.0)

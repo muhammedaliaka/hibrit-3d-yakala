@@ -475,6 +475,64 @@ def calibrate_session_metric(session_dir: Path, floor_to_ceiling_m: float) -> di
     return rep
 
 
+def carve_session_floaters(session_dir: Path) -> dict[str, Any]:
+    """One-click ray space-carving + needle/island pruning + audit + .splat/.glb export for a session PLY."""
+    ply_ss = find_session_file(session_dir, "ODA_3DGS_SUPERSPLAT.ply")
+    ply_clean = find_session_file(session_dir, "ODA_3DGS_TEMIZ.ply")
+    ply_raw = find_session_file(session_dir, "ODA_3DGS_MODELI.ply")
+    src_ply = ply_ss or ply_clean or ply_raw
+    if src_ply is None:
+        raise FileNotFoundError("Temizlenecek 3DGS .ply dosyasi bulunamadi.")
+    out_dir = src_ply.parent
+    sparse_dir = out_dir / "sparse" / "0"
+    img_dir = out_dir / "images"
+    depths_dir = out_dir / "depths"
+    py = str(ROOT / ".venv" / "Scripts" / "python.exe")
+    if not Path(py).exists():
+        py = sys.executable
+
+    if sparse_dir.is_dir() and img_dir.is_dir():
+        if not depths_dir.is_dir() or not any(depths_dir.glob("*.npy")):
+            r_d = subprocess.run([py, str(ROOT / "hybrid" / "depth_priors.py"), str(img_dir), str(depths_dir)], capture_output=True, text=True, timeout=240)
+            if r_d.returncode != 0:
+                raise RuntimeError((r_d.stderr or r_d.stdout)[-300:])
+
+    carved_tmp = out_dir / "_carved_tmp.ply"
+    ply_out = out_dir / "ODA_3DGS_HAVASIZ_TEMIZ.ply"
+    splat_out = out_dir / "ODA_3DGS_HAVASIZ_KOMPAKT.splat"
+    glb_out = out_dir / "ODA_MESH.glb"
+    audit_rep = out_dir / "audit_3dgs_report.json"
+
+    cur_in = src_ply
+    if sparse_dir.is_dir() and depths_dir.is_dir() and any(depths_dir.glob("*.npy")):
+        cmd_c = [py, str(ROOT / "hybrid" / "space_carve.py"), str(src_ply), str(carved_tmp), "--sparse", str(sparse_dir), "--depths", str(depths_dir)]
+        if src_ply.name == "ODA_3DGS_SUPERSPLAT.ply" and ply_raw is not None:
+            cmd_c.extend(["--ref-raw-ply", str(ply_raw), "--floor-to-ceiling-m", "2.70"])
+        r_c = subprocess.run(cmd_c, capture_output=True, text=True, timeout=180)
+        if r_c.returncode == 0 and carved_tmp.is_file():
+            cur_in = carved_tmp
+
+    r_p = subprocess.run(
+        [py, str(ROOT / "hybrid" / "prune_ply.py"), str(cur_in), str(ply_out), "--min-opacity", "0.10", "--max-scale-mult", "15.0", "--max-aniso", "35.0", "--remove-islands"],
+        capture_output=True, text=True, timeout=180,
+    )
+    if carved_tmp.is_file():
+        carved_tmp.unlink(missing_ok=True)
+    if r_p.returncode != 0:
+        raise RuntimeError((r_p.stderr or r_p.stdout)[-300:])
+
+    subprocess.run([py, str(ROOT / "hybrid" / "compress_splat.py"), str(ply_out), str(splat_out), "--min-opacity", "0.10", "--max-gaussians", "380000"], capture_output=True, text=True, timeout=120)
+    subprocess.run([py, str(ROOT / "hybrid" / "export_mesh.py"), str(ply_out), str(glb_out), "--min-opacity", "0.25", "--max-surfels", "60000"], capture_output=True, text=True, timeout=120)
+    subprocess.run([py, str(ROOT / "hybrid" / "audit_3dgs.py"), str(ply_out), "--report", str(audit_rep)], capture_output=True, text=True, timeout=90)
+    aud = json.loads(audit_rep.read_text(encoding="utf-8")) if audit_rep.is_file() else {}
+    return {
+        "ply_out": str(ply_out),
+        "splat_out": str(splat_out),
+        "glb_out": str(glb_out),
+        "audit": aud,
+    }
+
+
 def list_sessions() -> list[dict[str, Any]]:
     SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
     items: list[dict[str, Any]] = []
@@ -672,6 +730,21 @@ async function runMetricScale(id, defaultM, btn) {{
   }}
 }}
 
+async function runCarve(id, btn) {{
+  btn.disabled = true; btn.textContent = 'Işın oyması sürüyor...';
+  try {{
+    const r = await fetch('/api/carve/' + encodeURIComponent(id), {{ method: 'POST' }});
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+    const sc = d.audit && d.audit.air_cleanliness_score != null ? d.audit.air_cleanliness_score : '?';
+    alert(`Işın oyması bitti! Hava temizlik skoru: ${{sc}}/100`);
+    await loadSessions();
+  }} catch (e) {{
+    alert('Temizleme hatası: ' + e.message);
+    btn.disabled = false; btn.textContent = '🧹 Işın Oymalı Temizle';
+  }}
+}}
+
 async function runAnalyze(id, btn) {{
   btn.disabled = true; btn.textContent = 'Analiz ediliyor...';
   try {{
@@ -719,6 +792,7 @@ async function loadSessions() {{
           ${{s.has_havasiz_splat ? `<a class="btn primary" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_3DGS_HAVASIZ_KOMPAKT.splat">✨ Havasız .splat (Işın Oymalı)</a>` : (s.has_kompakt_splat ? `<a class="btn" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_3DGS_KOMPAKT.splat">⚡ Mobil .splat</a>` : '')}}
           ${{s.has_mesh_glb ? `<a class="btn" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_MESH.glb">🧊 Mesh .glb</a>` : ''}}
           ${{s.has_clean_ply ? `<button onclick="runMetricScale('${{esc(s.session_id)}}', '${{esc(s.ref_scale_m || '')}}', this)">📏 Metrik Ölçekle</button>` : ''}}
+          ${{s.has_clean_ply ? `<button onclick="runCarve('${{esc(s.session_id)}}', this)">🧹 Işın Oymalı Temizle</button>` : ''}}
           ${{s.has_v3_zip ? `<a class="btn primary" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_COLMAP_GSPLAT_V3_HAZIR.zip">🚀 v3 Colab ZIP (FULL_OPENCV)</a>` : (s.has_masked_zip ? `<a class="btn primary" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_V2_ULTRA_MASKELI_HAZIR.zip">⬇ Ultra+Maskeli ZIP</a>` : '')}}
           ${{(s.videos > 0 || s.photos >= 4) && !(s.recon_job && s.recon_job.status === 'running') ? `<button onclick="runRecon('${{esc(s.session_id)}}', this)">🧠 Yerel 3D Çıkar</button>` : ''}}
           ${{s.recon_job && s.recon_job.status === 'running' ? `<span class="b warn">⏳ %${{s.recon_job.pct || 0}} — ${{esc(s.recon_job.message || 'Çalışıyor...')}}</span>` : ''}}
@@ -915,6 +989,19 @@ class YakalaHandler(BaseHTTPRequestHandler):
                 target_m = 2.70
             try:
                 rep = calibrate_session_metric(sdir, target_m)
+                self._send_json(200, {"ok": True, **rep})
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
+            return
+
+        if path.startswith("/api/carve/"):
+            sid = safe_filename(urllib.parse.unquote(path.removeprefix("/api/carve/")))
+            sdir = (SESSIONS_DIR / sid).resolve()
+            if not sdir.is_dir() or SESSIONS_DIR.resolve() not in sdir.parents:
+                self._send_json(404, {"error": "Oturum bulunamadı"})
+                return
+            try:
+                rep = carve_session_floaters(sdir)
                 self._send_json(200, {"ok": True, **rep})
             except Exception as exc:
                 self._send_json(400, {"error": str(exc)})

@@ -532,6 +532,16 @@ def main() -> None:
         raise RuntimeError("Kamera hizalama başarısız oldu!")
     best_id = max(maps, key=lambda k: maps[k].num_reg_images())
     rec = maps[best_id]
+    submap_merge_info = None
+    if len(maps) >= 2:
+        try:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            from submap_sim3 import merge_colmap_submaps
+            rec, submap_merge_info = merge_colmap_submaps(maps)
+            if submap_merge_info["merged_submaps"] > 0:
+                print(f"      [Sim3] {submap_merge_info['merged_submaps']} alt-harita birlestirildi (+{submap_merge_info['added_points3d']} 3D nokta!)")
+        except Exception as exc:
+            print(f"      [Sim3] alt-harita birlestirme atlandi: {exc}")
     err_before = float(rec.compute_mean_reprojection_error())
     pts_before = int(rec.num_points3D())
     print(f"      Ana model: {rec.num_reg_images()}/{N} kare | {pts_before} 3D nokta | err={err_before:.3f} px | toplam {len(maps)} alt-harita")
@@ -622,6 +632,7 @@ def main() -> None:
         "frames_extracted": N,
         "registered_frames": int(rec.num_reg_images()),
         "submaps_count": len(maps),
+        "submap_merge": submap_merge_info,
         "pairs_tested": len(pairs),
         "pairs_matched": matched,
         "peak_vram_gib": round(peak_vram, 3),

@@ -93,13 +93,27 @@ def write_glb_mesh(out_glb: Path, positions: np.ndarray, colors_u8: np.ndarray, 
     return {"vertices": int(len(pos)), "triangles": int(len(idx) // 3), "size_mb": round(total_len / 1048576, 2)}
 
 
-def quat_to_axes_wxyz(q: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Return tangent unit vectors (u, v) spanning each Gaussian's principal plane."""
+def quat_to_principal_axes_wxyz(q: np.ndarray, sc: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Return the exact 2 LARGEST principal tangent axes (u, v) and their scales (s1, s2) per Gaussian.
+
+    Fixes wall orientation: a flat wall Gaussian's thin normal axis can be any of (0, 1, 2) in 3DGS,
+    so picking the 2 largest scale axes ensures every surfel lies flush along the real wall plane!
+    """
     qn = q / np.maximum(np.linalg.norm(q, axis=1, keepdims=True), 1e-12)
     w, x, y, z = qn[:, 0], qn[:, 1], qn[:, 2], qn[:, 3]
-    u = np.stack([1 - 2 * (y * y + z * z), 2 * (x * y + w * z), 2 * (x * z - w * y)], axis=1)
-    v = np.stack([2 * (x * y - w * z), 1 - 2 * (x * x + z * z), 2 * (y * z + w * x)], axis=1)
-    return u, v
+    # Full 3x3 rotation columns (N, 3, 3): axis k is R[:, :, k]
+    c0 = np.stack([1 - 2 * (y * y + z * z), 2 * (x * y + w * z), 2 * (x * z - w * y)], axis=1)
+    c1 = np.stack([2 * (x * y - w * z), 1 - 2 * (x * x + z * z), 2 * (y * z + w * x)], axis=1)
+    c2 = np.stack([2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)], axis=1)
+    R = np.stack([c0, c1, c2], axis=2)  # (N, 3, 3)
+
+    order = np.argsort(sc, axis=1)  # ascending: col 0 = thin normal, col 1 & 2 = tangent plane!
+    rows = np.arange(len(sc))
+    u = R[rows, :, order[:, 1]]
+    v = R[rows, :, order[:, 2]]
+    s1 = sc[rows, order[:, 1]]
+    s2 = sc[rows, order[:, 2]]
+    return u, v, s1, s2
 
 
 def export_surfel_glb(src_ply: Path, out_glb: Path, min_opacity: float = 0.25, max_surfels: int = 80_000) -> dict:
@@ -128,10 +142,10 @@ def export_surfel_glb(src_ply: Path, out_glb: Path, min_opacity: float = 0.25, m
     xyz, dc, sc, rot = xyz[order], dc[order], sc[order], rot[order]
 
     # Clamp surfel radius to keep walls crisp & prevent giant outlier plates
-    med_s = float(np.median(sc))
-    rad0 = np.clip(sc[:, 0] * 1.6, med_s * 0.4, med_s * 5.0)[:, None]
-    rad1 = np.clip(sc[:, 1] * 1.6, med_s * 0.4, med_s * 5.0)[:, None]
-    u, v = quat_to_axes_wxyz(rot)
+    u, v, s1, s2 = quat_to_principal_axes_wxyz(rot, sc)
+    med_s = float(np.median(s1))
+    rad0 = np.clip(s1 * 1.5, med_s * 0.4, med_s * 4.5)[:, None]
+    rad1 = np.clip(s2 * 1.5, med_s * 0.4, med_s * 4.5)[:, None]
 
     # 1 oriented diamond quad (4 verts, 2 tris) per surfel
     v0 = xyz - u * rad0

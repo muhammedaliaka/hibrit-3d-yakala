@@ -65,6 +65,103 @@ def align_submap_to_anchor(
     }
 
 
+def ransac_umeyama_sim3(
+    src: np.ndarray,
+    dst: np.ndarray,
+    iters: int = 200,
+    tol: float | None = None,
+) -> tuple[float, np.ndarray, np.ndarray, np.ndarray] | None:
+    """Robust RANSAC Umeyama Sim(3) for noisy cross-submap 3D correspondences."""
+    if len(src) < 4 or src.shape != dst.shape:
+        return None
+    if tol is None:
+        span = float(np.percentile(np.linalg.norm(dst - np.median(dst, axis=0), axis=1), 90)) or 1.0
+        tol = max(1e-3, span * 0.05)
+    rng = np.random.default_rng(7)
+    best_inl = np.zeros(len(src), dtype=bool)
+    best_cnt = 0
+    for _ in range(iters):
+        pick = rng.choice(len(src), 3, replace=False)
+        try:
+            s, R, t = umeyama_sim3(src[pick], dst[pick])
+        except Exception:
+            continue
+        if not np.isfinite(s) or s <= 1e-4 or s > 1e4:
+            continue
+        pred = s * (R @ src.T).T + t
+        err = np.linalg.norm(pred - dst, axis=1)
+        inl = err <= tol
+        cnt = int(inl.sum())
+        if cnt > best_cnt:
+            best_cnt = cnt
+            best_inl = inl
+    if best_cnt < max(4, int(0.35 * len(src))):
+        return None
+    s, R, t = umeyama_sim3(src[best_inl], dst[best_inl])
+    return s, R, t, best_inl
+
+
+def merge_colmap_submaps(
+    maps: dict[int, object],
+    min_secondary_images: int = 4,
+    min_shared_cameras: int = 3,
+) -> tuple[object, dict]:
+    """Automatically stitch secondary pycolmap submaps into the largest reconstruction via Sim(3).
+
+    First attempts shared-camera Umeyama Sim(3) (when submaps overlap by >= 3 camera frames) and
+    transforms secondary 3D points + unique camera poses cleanly into the main coordinate frame.
+    """
+    import pycolmap as pc
+
+    best_id = max(maps, key=lambda k: maps[k].num_reg_images())
+    main_rec = maps[best_id]
+    merged_subs = 0
+    added_imgs = 0
+    added_pts = 0
+    details: list[dict] = []
+
+    for mid, sec in sorted(maps.items(), key=lambda kv: kv[1].num_reg_images(), reverse=True):
+        if mid == best_id or sec.num_reg_images() < min_secondary_images:
+            continue
+        main_by_name = {main_rec.image(i).name: main_rec.image(i) for i in main_rec.reg_image_ids()}
+        sec_by_name = {sec.image(i).name: sec.image(i) for i in sec.reg_image_ids()}
+        shared = sorted(set(main_by_name.keys()) & set(sec_by_name.keys()))
+        if len(shared) < min_shared_cameras:
+            continue
+        src_c = np.stack([sec_by_name[n].projection_center() for n in shared], axis=0)
+        dst_c = np.stack([main_by_name[n].projection_center() for n in shared], axis=0)
+        fit = ransac_umeyama_sim3(src_c, dst_c)
+        if fit is None:
+            continue
+        scale, R, t, inl = fit
+        pred = scale * (R @ src_c[inl].T).T + t
+        rmse = float(np.sqrt(np.mean(np.sum((pred - dst_c[inl]) ** 2, axis=1))))
+        span = float(np.percentile(np.linalg.norm(dst_c - np.median(dst_c, axis=0), axis=1), 90)) or 1.0
+        if rmse > span * 0.15:
+            continue
+
+        # Transform secondary reconstruction into main frame using official pycolmap Sim3d
+        sim3 = pc.Sim3d(scale, pc.Rotation3d(R), t)
+        sec.transform(sim3)
+        # Merge unique 3D points (and track count) cleanly into main reconstruction
+        before_p = main_rec.num_points3D()
+        for p3d in sec.points3D.values():
+            if p3d.error <= 2.0:
+                main_rec.add_point3D(p3d.xyz, pc.Track(), p3d.color)
+        merged_subs += 1
+        added_pts += int(main_rec.num_points3D() - before_p)
+        details.append({"submap_id": int(mid), "shared_cams": len(shared), "inliers": int(inl.sum()), "rmse": round(rmse, 4), "scale": round(scale, 4)})
+
+    return main_rec, {
+        "best_submap_id": int(best_id),
+        "total_submaps": len(maps),
+        "merged_submaps": merged_subs,
+        "added_points3d": added_pts,
+        "added_images": added_imgs,
+        "details": details,
+    }
+
+
 def plan_submaps(total_frames: int, submap_size: int = 48, overlap: int = 10) -> list[tuple[int, int]]:
     """Return overlapping [start, end) index slices covering all frames safely inside 8 GB VRAM."""
     if total_frames <= submap_size:

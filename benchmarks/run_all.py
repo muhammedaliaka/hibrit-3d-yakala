@@ -142,10 +142,21 @@ def main() -> None:
         assert callable(check_multiview_consistency) and hasattr(_pc, "Reconstruction")
         record("multiview_check", True, "COLMAP track verifier ready")
 
-        # Space-carver + metric depth alignment import check
+        # Space-carver + metric depth alignment + 3DGS auditor + Sim3 RANSAC checks
+        from audit_3dgs import audit_ply
         from space_carve import align_depth_maps_to_colmap, space_carve_ply
-        assert callable(space_carve_ply) and callable(align_depth_maps_to_colmap)
-        record("space_carve", True, "multi-view depth ray carver ready")
+        from submap_sim3 import merge_colmap_submaps, ransac_umeyama_sim3
+
+        assert callable(space_carve_ply) and callable(align_depth_maps_to_colmap) and callable(merge_colmap_submaps)
+        aud = audit_ply(ply)
+        assert 0.0 <= aud["air_cleanliness_score"] <= 100.0
+        # RANSAC Sim3 exact recovery even with 20% gross outliers
+        p_src = rng.normal(size=(25, 3))
+        p_dst = 1.8 * p_src + np.array([2.0, -1.0, 0.5])
+        p_dst[:4] += 50.0  # gross outliers
+        fit = ransac_umeyama_sim3(p_src, p_dst)
+        assert fit is not None and abs(fit[0] - 1.8) < 1e-4 and int(fit[3].sum()) == 21
+        record("space_carve_audit_sim3", True, f"audit={aud['air_cleanliness_score']}/100, Sim3 s={fit[0]:.4f} (21/25 inliers)")
 
     # 5) Collect real local artifacts summary if present
     artifact_rows = []
