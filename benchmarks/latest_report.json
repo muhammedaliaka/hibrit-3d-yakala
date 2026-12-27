@@ -1,0 +1,47 @@
+[
+  {
+    "check": "py_compile",
+    "ok": true,
+    "detail": "26 Python files"
+  },
+  {
+    "check": "colab_notebooks",
+    "ok": true,
+    "detail": "3 notebooks valid JSON"
+  },
+  {
+    "check": "js_syntax",
+    "ok": true,
+    "detail": "4 JS files"
+  },
+  {
+    "check": "metric_scale_ransac",
+    "ok": true,
+    "detail": "RMSE=0.0 cm, inliers=120"
+  },
+  {
+    "check": "compress_splat",
+    "ok": true,
+    "detail": "splat=9.49x, sh0=4.42x"
+  },
+  {
+    "check": "export_mesh_glb",
+    "ok": true,
+    "detail": "400 tris, 0.02 MB"
+  },
+  {
+    "check": "prune_ply",
+    "ok": true,
+    "detail": "300/300 kept"
+  },
+  {
+    "check": "imu_preintegration",
+    "ok": true,
+    "detail": "90 deg test -> 90.00 deg, pairs=1"
+  },
+  {
+    "check": "mask_occluders",
+    "ok": true,
+    "detail": "3 mixed-size frames OK"
+  }
+]

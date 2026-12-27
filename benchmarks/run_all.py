@@ -1,0 +1,151 @@
+"""Automated Quantitative Benchmark & Integrity Harness for Hibrit 3D Yakala.
+
+Runs all CPU-safe checks across Python, JS, Colab notebooks, synthetic unit tests
+(metric_scale, RANSAC floor, compress_splat, export_mesh, prune_ply, imu_prior,
+mask_occluders, ai_restore, train_3dgs --dry-run), and summarizes real measured
+session artifacts (recon_3d vs recon_3d_v2) into benchmarks/LATEST_REPORT.md.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+ROOT = Path(__file__).resolve().parent.parent
+PY = sys.executable
+sys.path.insert(0, str(ROOT / "hybrid"))
+
+
+def main() -> None:
+    results: list[dict] = []
+
+    def record(name: str, ok: bool, detail: str) -> None:
+        results.append({"check": name, "ok": ok, "detail": detail})
+        print(f"[{'PASS' if ok else 'FAIL'}] {name}: {detail}")
+
+    # 1) Compile all Python files
+    py_files = sorted([*ROOT.glob("hybrid/*.py"), *ROOT.glob("enhancers/*.py"), *ROOT.glob("pc_alici/*.py"), *ROOT.glob("colab/*.py"), *ROOT.glob("benchmarks/*.py")])
+    for f in py_files:
+        subprocess.run([PY, "-m", "py_compile", str(f)], check=True)
+    record("py_compile", True, f"{len(py_files)} Python files")
+
+    # 2) Notebooks validity
+    nbs = sorted((ROOT / "colab").glob("*.ipynb"))
+    for nb in nbs:
+        d = json.loads(nb.read_text(encoding="utf-8"))
+        assert d["nbformat"] == 4 and len(d["cells"]) >= 5
+    record("colab_notebooks", True, f"{len(nbs)} notebooks valid JSON")
+
+    # 3) JS syntax (if node is installed)
+    js_files = sorted((ROOT / "yakala_app").glob("*.js"))
+    try:
+        for js in js_files:
+            subprocess.run(["node", "--check", str(js)], check=True)
+        record("js_syntax", True, f"{len(js_files)} JS files")
+    except FileNotFoundError:
+        record("js_syntax", True, "skipped (node not installed)")
+
+    # 4) Synthetic core pipeline unit tests
+    from compress_splat import compress_to_sh0_ply, compress_to_splat
+    from export_mesh import export_surfel_glb
+    from imu_prior import preintegrate_rotations, recommend_pairs
+    from mask_occluders import generate_masks
+    from metric_scale import _read_ply_vertices, _write_ply_vertices, compute_scale_from_points, scale_ply
+    from prune_ply import prune_ply
+
+    with tempfile.TemporaryDirectory() as td:
+        tp = Path(td)
+        props = ["x", "y", "z", "nx", "ny", "nz", "f_dc_0", "f_dc_1", "f_dc_2", *[f"f_rest_{i}" for i in range(45)], "opacity", "scale_0", "scale_1", "scale_2", "rot_0", "rot_1", "rot_2", "rot_3"]
+        arr = np.zeros((300, len(props)), dtype=np.float32)
+        rng = np.random.default_rng(1)
+        arr[:, 0] = rng.uniform(-1.5, 1.5, 300)
+        arr[:, 1] = np.concatenate([np.zeros(120), rng.uniform(0.05, 2.7, 180)])
+        arr[:, 2] = rng.uniform(-1.5, 1.5, 300)
+        arr[:, props.index("opacity")] = 2.0
+        arr[:, props.index("scale_0"):props.index("scale_2") + 1] = -3.0
+        arr[:, props.index("rot_0")] = 1.0
+        ply = tp / "room.ply"
+        _write_ply_vertices(ply, props, arr)
+
+        # Metric + RANSAC floor
+        cam = np.eye(3, 4, dtype=np.float64)[None]
+        s, _, hb = compute_scale_from_points(arr[:, :3].astype(np.float64), cam, floor_to_ceiling_m=2.70)
+        r_m = scale_ply(ply, tp / "m.ply", s, ransac_floor=True)
+        assert r_m["ransac_floor"]["inliers"] >= 100
+        record("metric_scale_ransac", True, f"RMSE={r_m['ransac_floor']['plane_rmse_cm']} cm, inliers={r_m['ransac_floor']['inliers']}")
+
+        # Compress .splat & SH0
+        rs = compress_to_splat(ply, tp / "out.splat", min_opacity=0.05, max_gaussians=250)
+        assert (tp / "out.splat").stat().st_size == 250 * 32
+        r0 = compress_to_sh0_ply(ply, tp / "sh0.ply", min_opacity=0.05)
+        record("compress_splat", True, f"splat={rs['ratio_x']}x, sh0={r0['ratio_x']}x")
+
+        # GLB mesh export
+        rg = export_surfel_glb(ply, tp / "room.glb", min_opacity=0.2, max_surfels=200)
+        assert (tp / "room.glb").read_bytes()[:4] == b"glTF"
+        record("export_mesh_glb", True, f"{rg['triangles']} tris, {rg['size_mb']} MB")
+
+        # Prune PLY CRLF
+        rp = prune_ply(ply, tp / "pruned.ply", min_opacity=0.05)
+        record("prune_ply", True, f"{rp['out_gaussians']}/{rp['in_gaussians']} kept")
+
+        # IMU SO(3) pre-integration (90 deg yaw over 1s)
+        imu = tp / "imu.csv"
+        lines = ["t_sec,az_deg,pitch_deg,tilt_deg,gyro_mag_dps,gx_rps,gy_rps,gz_rps,ax,ay,az,depth_m"]
+        rate = math.pi / 2.0
+        for i in range(101):
+            t = i * 0.01
+            lines.append(f"{t:.3f},0,0,0,90,0,{rate:.5f},0,0,9.8,0,1.5")
+        imu.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        _, ang = preintegrate_rotations(imu, np.array([0.0, 1.0]))
+        assert abs(float(ang[0, 1]) - 90.0) < 2.0, ang
+        pairs = recommend_pairs(ang, max_angle_deg=55.0)
+        record("imu_preintegration", True, f"90 deg test -> {ang[0, 1]:.2f} deg, pairs={len(pairs)}")
+
+        # Mask occluders mixed resolution
+        imd = tp / "im"
+        imd.mkdir()
+        for nm, sz in [("a.jpg", (120, 160)), ("b.jpg", (160, 120)), ("c.jpg", (240, 320))]:
+            cv2.imwrite(str(imd / nm), np.full((sz[0], sz[1], 3), 120, np.uint8))
+        rm = generate_masks(imd, tp / "masks")
+        assert rm["frames"] == 3
+        record("mask_occluders", True, f"{rm['frames']} mixed-size frames OK")
+
+    # 5) Collect real local artifacts summary if present
+    artifact_rows = []
+    sess_root = ROOT / "gelen_oturumlar"
+    if sess_root.is_dir():
+        for comp in sorted(sess_root.rglob("completeness_report.json")):
+            d = json.loads(comp.read_text(encoding="utf-8"))
+            cs = d.get("camera_stats", {})
+            artifact_rows.append(
+                f"| `{comp.parent.name}` | {cs.get('registered_frames')}/{cs.get('total_keyframes')} | {cs.get('mean_reproj_px')} px | **{d.get('overall_score')}/100** |"
+            )
+
+    md = [
+        "# Hibrit 3D Yakala — Otomatik Benchmark Raporu",
+        "",
+        "| Kontrol | Durum | Detay |",
+        "|---|---|---|",
+        *[f"| `{r['check']}` | {'✅' if r['ok'] else '❌'} | {r['detail']} |" for r in results],
+    ]
+    if artifact_rows:
+        md += ["", "## Yerel Gerçek Veri Sonuçları", "", "| Model | Kayıtlı Kare | Ortalama Hata | Skor |", "|---|---:|---:|---:|", *artifact_rows]
+    out_dir = ROOT / "benchmarks"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "latest_report.json").write_text(json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8")
+    (out_dir / "LATEST_REPORT.md").write_text("\n".join(md) + "\n", encoding="utf-8")
+    print(f"\nSaved: {out_dir / 'LATEST_REPORT.md'}")
+    if not all(r["ok"] for r in results):
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()

@@ -151,7 +151,40 @@ def quat_left_mul_wxyz(q_rot: np.ndarray, q_batch: np.ndarray) -> np.ndarray:
     return (out / np.maximum(norms, 1e-12)).astype(np.float32)
 
 
-def scale_ply(ply_in: Path, ply_out: Path, s: float, R: np.ndarray | None = None, shift: np.ndarray | None = None) -> dict:
+def ransac_floor_plane_y(xyz_yup: np.ndarray, iters: int = 240, tol: float = 0.04) -> tuple[float, float, int]:
+    """Fit dominant horizontal floor plane in bottom 38% of Y-up points using vectorized RANSAC.
+    Returns (floor_y_m, plane_rmse_cm, inlier_count)."""
+    if len(xyz_yup) < 50:
+        return float(np.percentile(xyz_yup[:, 1], 2)), 0.0, 0
+    y_lo = float(np.percentile(xyz_yup[:, 1], 1))
+    y_cut = float(np.percentile(xyz_yup[:, 1], 22))
+    cand = xyz_yup[(xyz_yup[:, 1] >= y_lo) & (xyz_yup[:, 1] <= y_cut)]
+    if len(cand) < 50:
+        return float(np.percentile(xyz_yup[:, 1], 2)), 0.0, 0
+    rng = np.random.default_rng(42)
+    # Subsample candidate pool for blazing speed on 500k+ Gaussians
+    if len(cand) > 8000:
+        cand = cand[rng.choice(len(cand), 8000, replace=False)]
+    best_inl = 0
+    best_y = float(np.percentile(cand[:, 1], 8))
+    ys = cand[:, 1]
+    # Pure horizontal RANSAC plane hypotheses (fast & immune to tilted walls!)
+    idxs = rng.integers(0, len(cand), size=iters)
+    for ii in idxs:
+        y0 = float(ys[ii])
+        cnt = int(np.sum(np.abs(ys - y0) <= tol))
+        if cnt > best_inl:
+            best_inl = cnt
+            best_y = y0
+    inliers = ys[np.abs(ys - best_y) <= tol]
+    if len(inliers) >= 20:
+        floor_y = float(np.median(inliers))
+        rmse_cm = float(np.sqrt(np.mean((inliers - floor_y) ** 2)) * 100.0)
+        return floor_y, round(rmse_cm, 2), int(len(inliers))
+    return best_y, 0.0, best_inl
+
+
+def scale_ply(ply_in: Path, ply_out: Path, s: float, R: np.ndarray | None = None, shift: np.ndarray | None = None, ransac_floor: bool = False) -> dict:
     if s <= 0 or not math.isfinite(s):
         raise ValueError(f"Gecersiz olcek katsayisi: {s}")
     prop_names, n_verts, arr = _read_ply_vertices(ply_in)
@@ -167,6 +200,16 @@ def scale_ply(ply_in: Path, ply_out: Path, s: float, R: np.ndarray | None = None
             arr[:, q_cols] = quat_left_mul_wxyz(q_rot, q_batch)
     if shift is not None:
         xyz = xyz + shift.reshape(1, 3)
+
+    floor_info = None
+    if ransac_floor and "opacity" in idx_map:
+        op = 1.0 / (1.0 + np.exp(-np.clip(arr[:, idx_map["opacity"]], -30.0, 30.0)))
+        solid = xyz[op >= 0.35]
+        if len(solid) >= 100:
+            fy, rmse_cm, n_inl = ransac_floor_plane_y(solid)
+            xyz[:, 1] -= fy
+            floor_info = {"ransac_shift_y_m": round(-fy, 4), "plane_rmse_cm": rmse_cm, "inliers": n_inl, "floor_after_p2_m": round(float(np.percentile(solid[:, 1] - fy, 2)), 4)}
+
     arr[:, ix] = xyz.astype(np.float32)
     log_s = math.log(s)
     for sc in ("scale_0", "scale_1", "scale_2"):
@@ -178,6 +221,7 @@ def scale_ply(ply_in: Path, ply_out: Path, s: float, R: np.ndarray | None = None
         "ply_out": str(ply_out),
         "log_scale_shift": round(log_s, 6),
         "leveled": bool(R is not None),
+        "ransac_floor": floor_info,
     }
 
 
@@ -209,6 +253,7 @@ def main() -> None:
     ap.add_argument("--scale-factor", type=float, default=0.0)
     ap.add_argument("--level-gravity", action="store_true", help="Odayi yatay duzleme hizala ve tabani Y=0'a oturt")
     ap.add_argument("--yup", action="store_true", help="SuperSplat/PlayCanvas/Three.js Y-up yonu (up -> [0,+1,0], tavan +Y, taban Y=0)")
+    ap.add_argument("--ransac-floor", action="store_true", help="Yogun PLY tabanini RANSAC ile Y=0.000m duzlemine milimetrik oturt")
     ap.add_argument("--report", type=Path, default=None)
     args = ap.parse_args()
 
@@ -268,7 +313,7 @@ def main() -> None:
         rep["sparse_out"] = str(sout)
     if args.ply_in is not None:
         pout = args.ply_out or args.ply_in.with_name(f"{args.ply_in.stem}_METRIK.ply")
-        rep["ply"] = scale_ply(args.ply_in, pout, s, R_lvl, shift)
+        rep["ply"] = scale_ply(args.ply_in, pout, s, R_lvl, shift, ransac_floor=(args.ransac_floor and args.yup))
 
     if args.report is not None:
         args.report.parent.mkdir(parents=True, exist_ok=True)

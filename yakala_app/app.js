@@ -26,7 +26,9 @@
     alphaDeg: 0,
     gripMode: 'dikey',
     ringFilled: new Array(12).fill(false),
-    domeFilled: [new Array(12).fill(false), new Array(12).fill(false), new Array(12).fill(false)],
+    domeFilled: [new Array(12).fill(0), new Array(12).fill(0), new Array(12).fill(0)], // 0=empty, 1=weak(amber), 2=strong(green)
+    tourEnabled: false,
+    prevLiveVision: null,
     startAzimuthDeg: null,
     loopClosed: false,
     referenceScaleM: localStorage.getItem('yakala_ref_scale_m') || '',
@@ -88,37 +90,56 @@
     return Math.abs(((a - b + 540) % 360) - 180);
   }
 
-  function updateDome(azDeg, pitchDeg, rotSpeed, tiltDeg) {
+  function updateDome(azDeg, pitchDeg, rotSpeed, tiltDeg, sharpVal = 60, texVal = 50) {
     if (!domeGrid) return;
     const row = pitchDeg > 18 ? 0 : (pitchDeg < -18 ? 2 : 1);
     const sec = Math.floor((((azDeg % 360) + 360) % 360) / 30);
     domeGrid.querySelectorAll('.ring-dot.cursor').forEach(el => el.classList.remove('cursor'));
     const cur = domeGrid.querySelector(`[data-row="${row}"][data-sec="${sec}"]`);
     if (cur) cur.classList.add('cursor');
-    if (rotSpeed < 45 && Math.abs(tiltDeg) < 22) {
-      state.domeFilled[row][sec] = true;
+
+    // Quality-weighted fill: 2=strong (green), 1=weak (amber, never downgrades 2->1!)
+    const isStrong = rotSpeed < 30 && Math.abs(tiltDeg) < 18 && sharpVal >= 25 && texVal >= 16;
+    const isWeak = !isStrong && rotSpeed < 55 && Math.abs(tiltDeg) < 28;
+    const prevQ = state.domeFilled[row][sec];
+    if (isStrong && prevQ < 2) {
+      state.domeFilled[row][sec] = 2;
       if (row === 1) state.ringFilled[sec] = true;
-      if (cur) cur.classList.add('filled');
+      if (cur) { cur.classList.remove('weak'); cur.classList.add('filled'); }
+    } else if (isWeak && prevQ === 0) {
+      state.domeFilled[row][sec] = 1;
+      if (cur) cur.classList.add('weak');
+    }
+
+    let strong = 0, weak = 0, missing = '';
+    const rowCounts = [0, 0, 0];
+    for (let r = 0; r < 3; r++) {
+      for (let c = 0; c < 12; c++) {
+        if (state.domeFilled[r][c] === 2) { strong++; rowCounts[r]++; }
+        else if (state.domeFilled[r][c] === 1) weak++;
+        else if (!missing) missing = `${DOME_NAMES[r]} ${c * 30}° eksik`;
+      }
     }
     if (domeHint) {
-      let total = 0;
-      let missing = '';
-      for (let r = 0; r < 3; r++) {
-        for (let c = 0; c < 12; c++) {
-          if (state.domeFilled[r][c]) total++;
-          else if (!missing) missing = `${DOME_NAMES[r]} ${c * 30}° eksik`;
-        }
-      }
-      domeHint.textContent = total >= 36
-        ? '✅ 360° kubbe tamam! (36/36)'
-        : `${total}/36 • ${missing}`;
+      domeHint.textContent = strong >= 36
+        ? '✅ 360° kubbe mükemmel! (36/36)'
+        : `${strong}/36 ✅${weak ? ` • ${weak} zayıf` : ''} • ${missing || 'sarıları tekrar geç'}`;
+    }
+    // Auto-advance guided room tour bar!
+    const tb = $('tourBar');
+    if (tb && state.tourEnabled) {
+      if (rowCounts[1] < 10) tb.textContent = `1/4 Göz Hizası 360° (${rowCounts[1]}/12) — yavaş dön`;
+      else if (rowCounts[0] < 8) tb.textContent = `2/4 Tavan +35° eğ (${rowCounts[0]}/12) — yukarı bak`;
+      else if (rowCounts[2] < 8) tb.textContent = `3/4 Zemin -30° eğ (${rowCounts[2]}/12) — aşağı bak`;
+      else if (!state.loopClosed && state.recording) tb.textContent = '4/4 Başlangıç köşesine dön (döngüyü kapat)';
+      else tb.textContent = '✅ Oda turu hazır! Kaydı bitirebilirsin';
     }
   }
 
   function resetDomeUI() {
     state.ringFilled.fill(false);
-    state.domeFilled = [new Array(12).fill(false), new Array(12).fill(false), new Array(12).fill(false)];
-    domeGrid?.querySelectorAll('.ring-dot').forEach(d => d.classList.remove('filled', 'cursor'));
+    state.domeFilled = [new Array(12).fill(0), new Array(12).fill(0), new Array(12).fill(0)];
+    domeGrid?.querySelectorAll('.ring-dot').forEach(d => d.classList.remove('filled', 'weak', 'cursor'));
     if (domeHint) domeHint.textContent = 'Tavan / Göz / Zemin — yavaşça dön';
   }
 
@@ -288,7 +309,7 @@
       }
 
       if (state.ringEnabled && state.alphaDeg >= 0) {
-        updateDome(state.alphaDeg, state.pitchDeg - 90, state.rotSpeed, absR);
+        updateDome(state.alphaDeg, state.pitchDeg - 90, state.rotSpeed, absR, state.prevLiveVision?.sharpness || 60, state.prevLiveVision?.textureScore || 50);
       }
       if (state.recording && state.startAzimuthDeg != null && !state.loopClosed) {
         const elapsedSec = (Date.now() - state.recStartTs) / 1000;
@@ -326,10 +347,16 @@
       }
 
       if (state.rotSpeed <= 35 && Math.abs(state.tiltDeg) <= 22) {
-        if (v.exposureLabel === 'dark') setAlert('💡 Ortam çok karanlık — biraz daha ışığa dön', 'warn');
+        if (v.fingerAlert) setAlert('✋ Parmağın alt kenarda (0.6x) — biraz aşağı çek!', 'danger');
+        else if (v.exposureLabel === 'dark') setAlert('💡 Ortam çok karanlık — biraz daha ışığa dön', 'warn');
         else if (v.exposureLabel === 'bright') setAlert('☀️ Aşırı parlama — pencereden hafif açı değiştir', 'warn');
         else if (v.textureScore < 18) setAlert('🧱 Düz/boş duvar! Köşe, tablo veya eşya da kadraja girsin', 'warn');
       }
+      if (state.prevLiveVision && state.mode === 'video' && state.recording) {
+        const px = window.VisionAnalyzer.estimateParallaxHint(state.prevLiveVision, v);
+        if (!px.ok && px.mode === 'too_fast') setAlert('⛔ Görüntü çok hızlı kayıyor — yavaşla!', 'danger');
+      }
+      state.prevLiveVision = v;
     }, 420);
   }
 
@@ -413,8 +440,8 @@
             navigator.vibrate?.(60);
           }
 
-          if (state.ringEnabled || state.recording) {
-            updateDome(st.azimuthDeg || 0, st.pitchDeg || 0, state.rotSpeed, st.tiltDeg || 0);
+          if (state.ringEnabled || state.recording || state.tourEnabled) {
+            updateDome(st.azimuthDeg || 0, st.pitchDeg || 0, state.rotSpeed, st.tiltDeg || 0, st.sharpness || 40, 50);
           }
 
           let loopJustClosed = false;
@@ -430,10 +457,10 @@
 
           const qBtn = $('qualityToggleBtn');
           if (qBtn) {
-            qBtn.classList.toggle('hidden', !st.has4k);
-            const is4k = st.quality === '4k';
-            setTxt(qBtn, is4k ? '4K' : 'HD');
-            qBtn.classList.toggle('active', is4k);
+            qBtn.classList.toggle('hidden', !st.has4k && !st.has60fps);
+            const qLblShort = st.quality === '4k' ? '4K' : (st.quality === '1080p60' ? '60' : 'HD');
+            setTxt(qBtn, qLblShort);
+            qBtn.classList.toggle('active', st.quality !== '1080p');
           }
 
           const mp = st.photoW && st.photoH ? `${((st.photoW * st.photoH) / 1e6).toFixed(1)}MP` : '';
@@ -837,13 +864,15 @@
 
   function buildManifestObject() {
     const refVal = parseFloat($('refScaleInput')?.value || state.referenceScaleM || '');
-    const domeFilledCount = state.domeFilled.reduce((sum, row) => sum + row.filter(Boolean).length, 0);
+    const domeFilledCount = state.domeFilled.reduce((sum, row) => sum + row.filter(v => v >= 2).length, 0);
+    const domeWeakCount = state.domeFilled.reduce((sum, row) => sum + row.filter(v => v === 1).length, 0);
     return {
       app: 'Hibrit-3D-Yakala',
-      version: isNativeCam2 ? '2.0-camera2' : '2.0',
+      version: isNativeCam2 ? '3.0-camera2' : '3.0',
       createdAt: new Date().toISOString(),
       ring360FilledSectors: state.ringFilled.filter(Boolean).length,
       domeFilledCells: domeFilledCount,
+      domeWeakCells: domeWeakCount,
       referenceScaleM: Number.isFinite(refVal) && refVal > 0 ? refVal : undefined,
       clusters: state.clusters.filter(c => c.photos.length).map(c => ({
         id: c.id,
@@ -965,13 +994,45 @@
     ring360El.classList.toggle('hidden', !state.ringEnabled);
     if (state.ringEnabled) enableSensors();
   };
+  if ($('tourToggleBtn')) {
+    $('tourToggleBtn').onclick = () => {
+      state.tourEnabled = !state.tourEnabled;
+      $('tourToggleBtn').classList.toggle('active', state.tourEnabled);
+      $('tourBar')?.classList.toggle('hidden', !state.tourEnabled);
+      if (state.tourEnabled && !state.ringEnabled) {
+        state.ringEnabled = true;
+        $('ringToggleBtn')?.classList.add('active');
+        ring360El.classList.remove('hidden');
+      }
+      if (state.tourEnabled) enableSensors();
+    };
+  }
+  if ($('batteryCard') && isNativeApk) {
+    $('batteryCard').classList.remove('hidden');
+    $('batteryOptBtn').onclick = () => fetch('/__native_battery', { method: 'POST' }).catch(() => {});
+  }
+  document.querySelectorAll('.preset-chip').forEach(ch => {
+    ch.onclick = () => {
+      const inp = $('refScaleInput');
+      if (inp) {
+        inp.value = ch.dataset.scale;
+        state.referenceScaleM = ch.dataset.scale;
+        localStorage.setItem('yakala_ref_scale_m', state.referenceScaleM);
+        showToast(`📏 Ölçek seçildi: ${ch.dataset.scale} m`, 1600);
+      }
+    };
+  });
   $('qualityToggleBtn').onclick = async () => {
-    if (!isNativeCam2 || !cam2State.has4k) return;
-    const next = cam2State.quality === '4k' ? '1080p' : '4k';
+    if (!isNativeCam2 || (!cam2State.has4k && !cam2State.has60fps)) return;
+    const modes = ['1080p'];
+    if (cam2State.has60fps) modes.push('1080p60');
+    if (cam2State.has4k) modes.push('4k');
+    const curIdx = Math.max(0, modes.indexOf(cam2State.quality || '1080p'));
+    const next = modes[(curIdx + 1) % modes.length];
     const r = await fetch(`/__cam/quality?mode=${next}`, { method: 'POST' });
     const st = await r.json();
     if (st.error) showToast(`⚠️ ${st.error}`);
-    else showToast(next === '4k' ? '🎬 4K HEVC 40 Mbps aktif!' : '🎬 1080p H.264 20 Mbps aktif!', 2000);
+    else showToast(next === '4k' ? '🎬 4K HEVC 40 Mbps aktif!' : (next === '1080p60' ? '⚡ 1080p 60 FPS aktif!' : '🎬 1080p 30 FPS H.264 aktif!'), 2000);
   };
   $('lensToggleBtn').onclick = async () => {
     if (!isNativeCam2) return;

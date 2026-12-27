@@ -287,12 +287,15 @@ USE_ABSGRAD = False #@param {type:"boolean"}
 
 EXP_ARG = "--exposure-comp" if USE_EXPOSURE_COMP else ""
 ABS_ARG = "--absgrad" if USE_ABSGRAD else ""
+W_JSON = TRAIN_DATA / 'images' / 'frame_weights.json'
+W_ARG = f'--weights-json "{W_JSON}"' if W_JSON.is_file() else ""
 !python -u /content/hibrit/hybrid/train_3dgs.py \\
     --data "{TRAIN_DATA}" \\
     --out "{OUT_3DGS}" \\
     --steps {MAX_STEPS} \\
     --max-side {MAX_SIDE} \\
-    {MASK_ARG} {DEPTH_ARG} {EXP_ARG} {ABS_ARG}"""
+    --eval-every 8 \\
+    {MASK_ARG} {DEPTH_ARG} {EXP_ARG} {ABS_ARG} {W_ARG}"""
     ),
     code(
         """#@title 6) Metrik Ölçek, Eksiklik Analizi, Önizleme ve Temiz .ply İndir
@@ -323,10 +326,16 @@ if scale_m > 0:
     metric_ply = OUT_3DGS / 'ODA_3DGS_SUPERSPLAT.ply'
     sp_dir = RECON_DIR / 'sparse' / '0'
     sp_arg = f'--sparse-in "{sp_dir}" --sparse-out "{OUT_3DGS}/sparse_metric"' if sp_dir.is_dir() else ''
-    !python /content/hibrit/hybrid/metric_scale.py {sp_arg} --ply-in "{ply}" --ply-out "{metric_ply}" --floor-to-ceiling-m {scale_m} --yup --report "{OUT_3DGS}/metric_scale_report.json"
+    !python /content/hibrit/hybrid/metric_scale.py {sp_arg} --ply-in "{ply}" --ply-out "{metric_ply}" --floor-to-ceiling-m {scale_m} --yup --ransac-floor --report "{OUT_3DGS}/metric_scale_report.json"
     if metric_ply.exists():
         ply = metric_ply
-        print(f"✅ Gerçek metre + SuperSplat Y-up (taban Y=0) kalibre edildi: {ply.name}")
+        print(f"✅ Gerçek metre + SuperSplat Y-up + RANSAC Y=0 kalibre edildi: {ply.name}")
+
+# Otomatik mobil <15MB .splat sıkıştırma + .glb üçgen mesh dışa aktarım
+kompakt_splat = OUT_3DGS / 'ODA_3DGS_KOMPAKT.splat'
+mesh_glb = OUT_3DGS / 'ODA_MESH.glb'
+!python /content/hibrit/hybrid/compress_splat.py "{ply}" "{kompakt_splat}" --min-opacity 0.08 --max-gaussians 440000
+!python /content/hibrit/hybrid/export_mesh.py "{ply}" "{mesh_glb}" --min-opacity 0.25 --max-surfels 60000
 
 # Otomatik 360° kapsama & Gaussian eksiklik raporu
 try:

@@ -141,6 +141,29 @@ window.VisionAnalyzer = (() => {
     for (let i = desc.pw * desc.ph; i < desc.vec.length; i++) gradSum += Math.abs(desc.vec[i]);
     const textureScore = Math.min(100, Math.round(gradSum * 4.2));
 
+    // Bottom-edge finger/case occluder check (skin-warm + blurry/out-of-focus bottom 16% band!)
+    const { data: rgba } = ctx.getImageData(0, Math.floor(H * 0.84), W, H - Math.floor(H * 0.84));
+    let skinPixels = 0;
+    const bandTotal = rgba.length / 4;
+    for (let p = 0; p < rgba.length; p += 4) {
+      const r = rgba[p], g = rgba[p + 1], b = rgba[p + 2];
+      const cr = 128 + 0.5 * r - 0.4187 * g - 0.0813 * b;
+      const cb = 128 - 0.1687 * r - 0.3313 * g + 0.5 * b;
+      const y = 0.299 * r + 0.587 * g + 0.114 * b;
+      if (y > 65 && cr >= 133 && cr <= 175 && cb >= 77 && cb <= 128 && r > b + 8) skinPixels++;
+    }
+    const fingerRatio = skinPixels / Math.max(1, bandTotal);
+    let bottomGrad = 0, bn = 0;
+    for (let y = Math.floor(H * 0.85); y < H - 1; y++) {
+      for (let x = 1; x < W - 1; x++) {
+        const i = y * W + x;
+        bottomGrad += Math.abs(gray[i + 1] - gray[i - 1]) + Math.abs(gray[i + W] - gray[i - W]);
+        bn++;
+      }
+    }
+    const bottomSharp = bn ? bottomGrad / bn : 50;
+    const fingerAlert = fingerRatio > 0.28 && bottomSharp < 18;
+
     return {
       sharpness: Math.round(sharpness),
       meanLuma: Math.round(mean),
@@ -148,10 +171,24 @@ window.VisionAnalyzer = (() => {
       brightRatio: Number(brightRatio.toFixed(3)),
       exposureLabel,
       textureScore,
+      fingerAlert,
+      fingerRatio: Number(fingerRatio.toFixed(2)),
       desc: Array.from(desc.vec),
       pw: desc.pw,
       ph: desc.ph
     };
+  }
+
+  // Lightweight parallax estimator: compares center vs side shifts across frames (detects pure in-place rotation!)
+  function estimateParallaxHint(prev, cur) {
+    if (!prev || !cur || !prev.desc || !cur.desc) return { ok: true, mode: 'idle', score: 1 };
+    const cmp = compareDescriptors(prev, cur);
+    if (cmp.direct > 0.94) return { ok: true, mode: 'static', score: cmp.direct };
+    if (cmp.score > 0.52 && cmp.shiftRatio >= 0.08 && cmp.shiftRatio <= 0.28) {
+      return { ok: true, mode: 'good_step', score: cmp.score };
+    }
+    if (cmp.score < 0.30) return { ok: false, mode: 'too_fast', score: cmp.score };
+    return { ok: true, mode: 'ok', score: cmp.score };
   }
 
   function compareDescriptors(dA, dB) {
@@ -206,5 +243,5 @@ window.VisionAnalyzer = (() => {
     return { level: 'danger', label: `Küme kopuk (%${Math.round(bestIntra * 100)}) — önceki açıya dön!`, bestIntra, bestBridge: null };
   }
 
-  return { analyzeFrame, compareDescriptors, assessClusterCompatibility };
+  return { analyzeFrame, compareDescriptors, assessClusterCompatibility, estimateParallaxHint };
 })();

@@ -429,13 +429,21 @@ def calibrate_session_metric(session_dir: Path, floor_to_ceiling_m: float) -> di
     if r.returncode != 0:
         raise RuntimeError((r.stderr or r.stdout)[-400:])
 
-    # Also emit Y-up floor-grounded PLY specifically for SuperSplat / Three.js / PlayCanvas!
+    # Also emit Y-up floor-grounded PLY + <15MB .splat + .glb mesh for SuperSplat / Mobile / Blender / Unity!
+    splat_out = out_dir / "ODA_3DGS_KOMPAKT.splat"
+    glb_out = out_dir / "ODA_MESH.glb"
     if sparse_in.is_dir():
-        cmd_ss = [py, str(ROOT / "hybrid" / "metric_scale.py"), "--sparse-in", str(sparse_in), "--ply-in", str(ply_in), "--ply-out", str(ply_ss_out), "--floor-to-ceiling-m", str(floor_to_ceiling_m), "--yup"]
+        cmd_ss = [py, str(ROOT / "hybrid" / "metric_scale.py"), "--sparse-in", str(sparse_in), "--ply-in", str(ply_in), "--ply-out", str(ply_ss_out), "--floor-to-ceiling-m", str(floor_to_ceiling_m), "--yup", "--ransac-floor"]
         subprocess.run(cmd_ss, capture_output=True, text=True, timeout=180)
+    src_for_export = ply_ss_out if ply_ss_out.is_file() else ply_out
+    if src_for_export.is_file():
+        subprocess.run([py, str(ROOT / "hybrid" / "compress_splat.py"), str(src_for_export), str(splat_out), "--min-opacity", "0.08", "--max-gaussians", "440000"], capture_output=True, text=True, timeout=120)
+        subprocess.run([py, str(ROOT / "hybrid" / "export_mesh.py"), str(src_for_export), str(glb_out), "--min-opacity", "0.25", "--max-surfels", "60000"], capture_output=True, text=True, timeout=120)
 
     rep = json.loads(rep_path.read_text(encoding="utf-8"))
     rep["supersplat_ply"] = str(ply_ss_out) if ply_ss_out.is_file() else None
+    rep["kompakt_splat"] = str(splat_out) if splat_out.is_file() else None
+    rep["mesh_glb"] = str(glb_out) if glb_out.is_file() else None
     return rep
 
 
@@ -467,6 +475,8 @@ def list_sessions() -> list[dict[str, Any]]:
         has_clean_ply = find_session_file(d, "ODA_3DGS_TEMIZ.ply") is not None
         has_metric_ply = find_session_file(d, "ODA_3DGS_METRIK.ply") is not None
         has_supersplat_ply = find_session_file(d, "ODA_3DGS_SUPERSPLAT.ply") is not None
+        has_kompakt_splat = find_session_file(d, "ODA_3DGS_KOMPAKT.splat") is not None
+        has_mesh_glb = find_session_file(d, "ODA_MESH.glb") is not None
         has_masked_zip = find_session_file(d, "ODA_V2_ULTRA_MASKELI_HAZIR.zip") is not None
         has_v2_zip = any(recon_dir.glob("ODA_COLMAP_GSPLAT*.zip"))
         with RECON_LOCK:
@@ -486,6 +496,8 @@ def list_sessions() -> list[dict[str, Any]]:
             "has_clean_ply": has_clean_ply,
             "has_metric_ply": has_metric_ply,
             "has_supersplat_ply": has_supersplat_ply,
+            "has_kompakt_splat": has_kompakt_splat,
+            "has_mesh_glb": has_mesh_glb,
             "has_masked_zip": has_masked_zip,
             "has_colmap_zip": has_v2_zip,
             "comp_score": comp_score,
@@ -672,6 +684,8 @@ async function loadSessions() {{
           ${{s.has_comp_report ? `<a class="btn" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/EKSIKLIK_ANALIZ_RAPORU.html" target="_blank">📊 Eksiklik Raporu${{s.comp_score != null ? ' ('+s.comp_score+')' : ''}}</a>` : ''}}
           ${{s.has_clean_ply ? `<a class="btn" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_3DGS_TEMIZ.ply">⬇ Temiz 3DGS .ply</a>` : ''}}
           ${{s.has_supersplat_ply ? `<a class="btn primary" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_3DGS_SUPERSPLAT.ply">⬇ SuperSplat .ply (Düz)</a>` : (s.has_metric_ply ? `<a class="btn primary" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_3DGS_METRIK.ply">⬇ Metrik .ply</a>` : '')}}
+          ${{s.has_kompakt_splat ? `<a class="btn" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_3DGS_KOMPAKT.splat">⚡ Mobil .splat</a>` : ''}}
+          ${{s.has_mesh_glb ? `<a class="btn" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_MESH.glb">🧊 Mesh .glb</a>` : ''}}
           ${{s.has_clean_ply ? `<button onclick="runMetricScale('${{esc(s.session_id)}}', '${{esc(s.ref_scale_m || '')}}', this)">📏 Metrik Ölçekle</button>` : ''}}
           ${{s.has_masked_zip ? `<a class="btn primary" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_V2_ULTRA_MASKELI_HAZIR.zip">⬇ Ultra+Maskeli ZIP</a>` : ''}}
           ${{(s.videos > 0 || s.photos >= 4) && !(s.recon_job && s.recon_job.status === 'running') ? `<button onclick="runRecon('${{esc(s.session_id)}}', this)">🧠 Yerel 3D Çıkar</button>` : ''}}
@@ -751,6 +765,13 @@ class YakalaHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True, "app": "Hibrit3DYakala", "url": self.app_url, "https": self.https_enabled})
             return
 
+        if path.startswith("/api/progress/"):
+            sid = safe_filename(urllib.parse.unquote(path.removeprefix("/api/progress/")))
+            with RECON_LOCK:
+                job = RECON_JOBS.get(sid) or {"session_id": sid, "status": "idle", "message": "Hazır"}
+            self._send_json(200, job)
+            return
+
         if path == "/api/jobs":
             with RECON_LOCK:
                 self._send_json(200, list(RECON_JOBS.values()))
@@ -769,6 +790,7 @@ class YakalaHandler(BaseHTTPRequestHandler):
             fname = safe_filename(urllib.parse.unquote(rest[1]))
             allowed = {
                 "ODA_3D_ONIZLEME.html", "EKSIKLIK_ANALIZ_RAPORU.html", "ODA_3DGS_TEMIZ.ply", "ODA_3DGS_METRIK.ply", "ODA_3DGS_SUPERSPLAT.ply",
+                "ODA_3DGS_SH0.ply", "ODA_3DGS_KOMPAKT.splat", "ODA_MESH.glb",
                 "ODA_3DGS_MODELI.ply", "room_points.ply", "ODA_COLMAP_GSPLAT_HAZIR.zip",
                 "ODA_COLMAP_GSPLAT_V2_HAZIR.zip", "ODA_V2_ULTRA_HAZIR.zip", "ODA_V2_ULTRA_MASKELI_HAZIR.zip", "ODA_V3_FUSED_HAZIR.zip",
                 "completeness_report.json", "report.json", "metric_scale_report.json", "occlusion_preview.jpg", "occlusion_report.json",

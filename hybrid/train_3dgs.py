@@ -302,13 +302,34 @@ def train(args) -> None:
     strategy.check_sanity(params, optimizers)
     state = strategy.initialize_state(scene_scale=scene_scale)
 
+    # Optional per-frame quality weights (written by SmartEnhanceEngine v3 -> blurry frames contribute less!)
+    frame_weights = np.ones(n_img, dtype=np.float32)
+    if args.weights_json:
+        wp = Path(args.weights_json)
+        if wp.is_file():
+            wmap = json.loads(wp.read_text(encoding="utf-8"))
+            for i, nm in enumerate(names):
+                frame_weights[i] = float(np.clip(wmap.get(nm, wmap.get(Path(nm).stem, 1.0)), 0.25, 1.0))
+
+    # Honest held-out evaluation split: every Nth frame is strictly unseen during training!
+    if args.eval_every > 1 and n_img >= args.eval_every * 2:
+        eval_idx = [i for i in range(n_img) if i % args.eval_every == 0]
+        train_idx = [i for i in range(n_img) if i % args.eval_every != 0]
+    else:
+        eval_idx = []
+        train_idx = list(range(n_img))
+    print(f"[split] train={len(train_idx)} | held-out test={len(eval_idx)} | eval_every={args.eval_every} | aniso_reg={args.aniso_reg}")
+
     rng = np.random.default_rng(0)
-    order = rng.permutation(n_img)
+    order = rng.permutation(train_idx)
+    ptr = 0
     t0 = time.perf_counter()
     for step in range(args.steps):
-        idx = int(order[step % n_img])
-        if step % n_img == n_img - 1:
-            order = rng.permutation(n_img)
+        if ptr >= len(order):
+            order = rng.permutation(train_idx)
+            ptr = 0
+        idx = int(order[ptr])
+        ptr += 1
         gt = gt_all[idx].float()[None] / 255.0
         h, w = gt.shape[1:3]
         sh_deg = min(step // 1000, args.sh_degree)
@@ -351,7 +372,7 @@ def train(args) -> None:
         else:
             l1 = torch.abs(pred_cmp - gt).mean()
             ssim_v = ssim(pred_cmp.permute(0, 3, 1, 2), gt.permute(0, 3, 1, 2))
-        loss = (1 - args.ssim_lambda) * l1 + args.ssim_lambda * (1 - ssim_v)
+        loss = float(frame_weights[idx]) * ((1 - args.ssim_lambda) * l1 + args.ssim_lambda * (1 - ssim_v))
         if use_depth:
             p_depth = renders[0, ..., 3]
             valid_d = (alphas[0, ..., 0] > 0.5) & (p_depth > 1e-3)
@@ -360,10 +381,14 @@ def train(args) -> None:
             loss = loss + args.depth_weight * depth_correlation_loss(p_depth, d_t, valid_d)
         if exp_opt is not None:
             loss = loss + 1e-3 * (exp_gain.pow(2).mean() + exp_bias.pow(2).mean())
-        # Scale-invariant max-scale regularization (works equally well on macro objects, rooms, and buildings!)
-        if args.scale_reg > 0:
+        # Scale-invariant max-scale + anisotropy spike regularization (kills needle floaters!)
+        if args.scale_reg > 0 or args.aniso_reg > 0:
             sc_exp = torch.exp(params["scales"])
-            loss = loss + args.scale_reg * (sc_exp.max(dim=1).values / max(scene_scale, 1e-6)).mean()
+            if args.scale_reg > 0:
+                loss = loss + args.scale_reg * (sc_exp.max(dim=1).values / max(scene_scale, 1e-6)).mean()
+            if args.aniso_reg > 0:
+                ratio = sc_exp.max(dim=1).values / sc_exp.min(dim=1).values.clamp_min(1e-6)
+                loss = loss + args.aniso_reg * torch.relu(ratio - 12.0).mean()
         loss.backward()
 
         for opt in optimizers.values():
@@ -397,9 +422,9 @@ def train(args) -> None:
         except Exception as exc:
             print(f"[prune] atlandi: {exc}")
 
-    # Quick eval on all views (both raw and pruned mask to prove ~0 dB loss from ghost removal!)
-    psnrs = []
-    clean_psnrs = []
+    # Quick honest eval: separates train PSNR vs strictly held-out TEST PSNR/SSIM!
+    train_psnrs, test_psnrs, test_ssims, clean_psnrs = [], [], [], []
+    eval_set = set(eval_idx)
     with torch.no_grad():
         colors = torch.cat([params["sh0"], params["shN"]], 1)
         opac_sig = torch.sigmoid(params["opacities"])
@@ -414,7 +439,13 @@ def train(args) -> None:
                 viewmats=viewmats_t[i : i + 1], Ks=Ks_t[i : i + 1],
                 width=gt.shape[2], height=gt.shape[1], sh_degree=args.sh_degree, packed=False,
             )
-            psnrs.append(-10 * math.log10(max(float(torch.mean((r[..., :3] - gt) ** 2)), 1e-10)))
+            p_rgb = r[..., :3].clamp(0, 1)
+            pv = -10 * math.log10(max(float(torch.mean((p_rgb - gt) ** 2)), 1e-10))
+            if i in eval_set:
+                test_psnrs.append(pv)
+                test_ssims.append(float(ssim(p_rgb.permute(0, 3, 1, 2), gt.permute(0, 3, 1, 2))))
+            else:
+                train_psnrs.append(pv)
             if keep_mask.any() and i % 4 == 0:
                 rc, _, _ = rasterization(
                     means=params["means"][keep_mask], quats=params["quats"][keep_mask], scales=sc_exp[keep_mask],
@@ -422,14 +453,16 @@ def train(args) -> None:
                     viewmats=viewmats_t[i : i + 1], Ks=Ks_t[i : i + 1],
                     width=gt.shape[2], height=gt.shape[1], sh_degree=args.sh_degree, packed=False,
                 )
-                clean_psnrs.append(-10 * math.log10(max(float(torch.mean((rc[..., :3] - gt) ** 2)), 1e-10)))
-            if i == n_img // 2:
-                prev = (r[0, ..., :3].clamp(0, 1).cpu().numpy() * 255).astype(np.uint8)
+                clean_psnrs.append(-10 * math.log10(max(float(torch.mean((rc[..., :3].clamp(0, 1) - gt) ** 2)), 1e-10)))
+            if i == (eval_idx[len(eval_idx) // 2] if eval_idx else n_img // 2):
+                prev = (p_rgb[0].cpu().numpy() * 255).astype(np.uint8)
                 side = np.concatenate([images[i], prev], axis=1)
                 cv2.imwrite(str(out / "onizleme_gercek_vs_3dgs.jpg"), cv2.cvtColor(side, cv2.COLOR_RGB2BGR))
 
     report = {
         "frames": n_img,
+        "train_frames": len(train_idx),
+        "test_frames": len(eval_idx),
         "masked_frames": n_masked,
         "depth_frames": n_depth,
         "exposure_comp": bool(args.exposure_comp),
@@ -438,7 +471,10 @@ def train(args) -> None:
         "steps": args.steps,
         "init_points": int(len(pts)),
         "final_gaussians": int(n_final),
-        "mean_psnr_db": round(float(np.mean(psnrs)), 2),
+        "mean_psnr_db": round(float(np.mean(train_psnrs + test_psnrs)), 2),
+        "train_psnr_db": round(float(np.mean(train_psnrs)), 2) if train_psnrs else None,
+        "test_psnr_db": round(float(np.mean(test_psnrs)), 2) if test_psnrs else None,
+        "test_ssim": round(float(np.mean(test_ssims)), 4) if test_ssims else None,
         "clean_psnr_db": round(float(np.mean(clean_psnrs)), 2) if clean_psnrs else None,
         "train_sec": round(time.perf_counter() - t0, 1),
         "ply": str(ply_path),
@@ -461,6 +497,9 @@ def main() -> None:
     ap.add_argument("--sh-degree", type=int, default=3)
     ap.add_argument("--ssim-lambda", type=float, default=0.2)
     ap.add_argument("--scale-reg", type=float, default=0.01, help="Sivri igne ve sismis bulut azaltma katsayisi")
+    ap.add_argument("--aniso-reg", type=float, default=0.001, help="Igne/cubuk Gaussian oranti cezasi (ratio > 12)")
+    ap.add_argument("--eval-every", type=int, default=8, help="Her N. kare egitim disi birakilir (durust test PSNR/SSIM!)")
+    ap.add_argument("--weights-json", default="", help="SmartEnhance kare kalite agirliklari JSON yolu")
     ap.add_argument("--no-prune", action="store_true", help="Otomatik hayalet Gaussian temizligini kapat")
     ap.add_argument("--mask-dir", default="", help="Opsiyonel ikili maske klasoru (255=oda, 0=el/parmak engeli)")
     ap.add_argument("--depth-dir", default="", help="Opsiyonel Depth Anything V2 ters-derinlik prior (.npy) klasoru")

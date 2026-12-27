@@ -116,6 +116,22 @@ def denoise_and_recover(bgr: np.ndarray, noise_sigma: float) -> np.ndarray:
     return halo_clamped_unsharp(den, strength=0.55, sigma=1.1)
 
 
+def recover_shadows_highlights(bgr: np.ndarray) -> np.ndarray:
+    """Gentle HDR-like soft tone recovery for bright window clips and dark indoor corners."""
+    lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
+    l_ch, a_ch, b_ch = cv2.split(lab)
+    p5, p95 = float(np.percentile(l_ch, 5)), float(np.percentile(l_ch, 95))
+    # Only engage if image genuinely suffers strong shadow crush or blown highlights
+    if p5 > 35 and p95 < 232:
+        return bgr
+    lf = l_ch.astype(np.float32) / 255.0
+    # Smooth S-curve lift in deep shadows + gentle roll-off near highlights (preserves midtone realism!)
+    l_adj = np.where(lf < 0.25, lf + 0.08 * (1.0 - lf / 0.25) * np.sqrt(np.maximum(lf, 1e-6)), lf)
+    l_adj = np.where(l_adj > 0.80, l_adj - 0.04 * ((l_adj - 0.80) / 0.20) ** 2, l_adj)
+    l_out = np.clip(l_adj * 255.0, 0, 255).astype(np.uint8)
+    return cv2.cvtColor(cv2.merge((l_out, a_ch, b_ch)), cv2.COLOR_LAB2BGR)
+
+
 def harmonize_lab(bgr: np.ndarray, target_l: float, target_a: float, target_b: float) -> np.ndarray:
     """Gentle bounded exposure & white-balance leveling across views for cleaner 3DGS walls."""
     lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB).astype(np.float32)
@@ -254,7 +270,7 @@ def run_smart_enhance(
             route_counts[route] += 1
             sharp_after.append(m["sharpness"])
             noise_after.append(m["noise_sigma"])
-            per_frame.append({"file": p.name, "route": route, "before": m["sharpness"], "after": m["sharpness"]})
+            per_frame.append({"file": p.name, "route": route, "before": m["sharpness"], "after": m["sharpness"], "train_weight": 0.5 if route == "BLANK_LOW_TEX" else 1.0})
             continue
 
         bgr = cv2.imread(str(p))
@@ -275,6 +291,7 @@ def run_smart_enhance(
             out = halo_clamped_unsharp(out, strength=0.72, sigma=1.15)
 
         if harmonize and not is_blank:
+            out = recover_shadows_highlights(out)
             out = harmonize_lab(out, target_l, target_a, target_b)
 
         if use_sr2x and not is_blank:
@@ -290,7 +307,10 @@ def run_smart_enhance(
         sharp_after.append(m_after["sharpness"])
         noise_after.append(m_after["noise_sigma"])
         route_counts[used_route] += 1
-        per_frame.append({"file": p.name, "route": used_route, "before": m["sharpness"], "after": m_after["sharpness"], "noise_after": m_after["noise_sigma"]})
+        frame_w = round(float(np.clip(0.35 + 0.65 * (m_after["sharpness"] / max(p_high_sharp, 1.0)), 0.35, 1.0)), 3)
+        if is_blank:
+            frame_w = round(min(frame_w, 0.55), 3)
+        per_frame.append({"file": p.name, "route": used_route, "before": m["sharpness"], "after": m_after["sharpness"], "noise_after": m_after["noise_sigma"], "train_weight": frame_w})
 
         if preview_path is not None and idx in sample_pick:
             h, w = bgr.shape[:2]
@@ -328,6 +348,11 @@ def run_smart_enhance(
         "peak_vram_gib": peak_vram,
         "frames_detail": per_frame[:20],
     }
+    # Write per-frame training confidence weights JSON for train_3dgs.py --weights-json!
+    weights_map = {item["file"]: item.get("train_weight", 1.0) for item in per_frame}
+    weights_path = output_dir / "frame_weights.json"
+    weights_path.write_text(json.dumps(weights_map, indent=2), encoding="utf-8")
+
     (output_dir / "smart_enhance_report.json").write_text(json.dumps(rep, indent=2, ensure_ascii=False), encoding="utf-8")
     return rep
 

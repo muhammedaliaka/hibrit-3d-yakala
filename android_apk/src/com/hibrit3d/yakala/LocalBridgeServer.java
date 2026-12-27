@@ -197,6 +197,24 @@ public class LocalBridgeServer {
                 handleNativeDiscover(out);
                 return;
             }
+            if ("POST".equals(method) && "/__native_battery".equals(path)) {
+                mainHandler.post(() -> {
+                    try {
+                        Intent i = new Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+                        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        context.startActivity(i);
+                    } catch (Exception e) {
+                        try {
+                            Intent fb = new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    Uri.parse("package:" + context.getPackageName()));
+                            fb.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                            context.startActivity(fb);
+                        } catch (Exception ignored) {}
+                    }
+                });
+                sendResponse(out, 200, "OK", "application/json; charset=utf-8", "{\"ok\":true}".getBytes(StandardCharsets.UTF_8));
+                return;
+            }
             if ("POST".equals(method) && "/__native_share".equals(path)) {
                 handleNativeShare(in, out, contentLength, parseQuery(query));
                 return;

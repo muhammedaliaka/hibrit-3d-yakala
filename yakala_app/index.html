@@ -9,7 +9,7 @@
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="icon.svg" />
   <title>Hibrit 3D Yakala — Kamera, Kümeleme &amp; Aktarım</title>
-  <link rel="stylesheet" href="styles.css?v=6" />
+  <link rel="stylesheet" href="styles.css?v=7" />
 </head>
 <body>
   <!-- Üst Kontrol Çubuğu -->
@@ -62,6 +62,9 @@
     <!-- 0.6x Ultra-Geniş Parmak Koruma Çizgisi -->
     <div class="finger-guard hidden" id="fingerGuard">✋ 0.6x kenarı — parmağını bu çizginin altında tutma</div>
 
+    <!-- Rehberli Oda Turu Çubuğu -->
+    <div class="tour-bar hidden" id="tourBar">1/4 Göz Hizası 360° (yavaş dön)</div>
+
     <!-- 360° 12×3 Kubbe Kapsama Radarı (Tavan / Göz / Zemin) -->
     <div class="ring-360 hidden" id="ring360">
       <div class="dome-grid" id="domeGrid"></div>
@@ -84,6 +87,7 @@
       <button type="button" class="mini-tool hidden" id="lockToggleBtn" title="Odak + Işık + Beyaz Dengesi Kilidi (3D için Sabit Lens)">🔓</button>
       <button type="button" class="mini-tool active" id="ghostToggleBtn" title="Hayalet Hizalama (Önceki Kare)">👻</button>
       <button type="button" class="mini-tool" id="ringToggleBtn" title="360° Halka Rehberi">360°</button>
+      <button type="button" class="mini-tool" id="tourToggleBtn" title="Adım Adım Rehberli Oda Turu">🧭</button>
       <button type="button" class="mini-tool" id="switchCamBtn" title="Ön / Arka Kamera">🔄</button>
       <label class="mini-tool" title="Galeriden Ekle">
         ＋<input type="file" id="quickImportInput" accept="image/*,video/*" multiple hidden />
@@ -170,7 +174,18 @@
             <input type="number" step="0.01" min="0.1" max="50" id="refScaleInput" class="text-input" placeholder="ör. 2.70 (tavan yüksekliği) veya 2.10 (kapı)" />
             <span class="unit-pill">metre</span>
           </div>
+          <div class="preset-row">
+            <button type="button" class="preset-chip" data-scale="2.10">Kapı 2.10m</button>
+            <button type="button" class="preset-chip" data-scale="2.70">Tavan 2.70m</button>
+            <button type="button" class="preset-chip" data-scale="3.00">Yüksek 3.00m</button>
+          </div>
           <div class="transfer-status">Girersen 3DGS model (.ply) gerçek metre ölçeğine otomatik kalibre edilir.</div>
+        </div>
+
+        <div class="transfer-card hidden" id="batteryCard">
+          <div class="transfer-title">🔋 Ultra Cleaner / Pil Koruması</div>
+          <button type="button" class="btn-secondary" id="batteryOptBtn">Pil Kısıtlamasını Kaldır (Çekimde Kapanmasın)</button>
+          <div class="transfer-status">HyperOS / Ultra Cleaner bellek süpürmesinden korunmak için "Kısıtlama yok" seç.</div>
         </div>
 
         <div class="transfer-card">

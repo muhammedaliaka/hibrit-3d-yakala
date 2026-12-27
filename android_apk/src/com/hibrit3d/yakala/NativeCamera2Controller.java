@@ -98,7 +98,8 @@ public class NativeCamera2Controller implements SensorEventListener {
     private int photoH = 1080;
     private int videoW = 1920;
     private int videoH = 1080;
-    private String videoQuality = "1080p"; // "1080p" | "4k"
+    private String videoQuality = "1080p"; // "1080p" | "1080p60" | "4k"
+    private int targetVideoFps = 30;
     private boolean useHevc = false;
     private boolean has4k = false;
     private int videoBitrate = 20_000_000;
@@ -362,10 +363,19 @@ public class NativeCamera2Controller implements SensorEventListener {
         }
         if ("4k".equals(videoQuality) && found4k != null) {
             useHevc = true;
-            videoBitrate = "ULTRA".equals(deviceTier) || "PRO".equals(deviceTier) ? 40_000_000 : 30_000_000;
+            targetVideoFps = 30;
+            videoBitrate = getThermalStatus() >= 2 ? 28_000_000
+                    : ("ULTRA".equals(deviceTier) || "PRO".equals(deviceTier) ? 40_000_000 : 30_000_000);
             return found4k;
         }
+        if ("1080p60".equals(videoQuality) && has60fps && found1080 != null) {
+            useHevc = false;
+            targetVideoFps = 60;
+            videoBitrate = 28_000_000;
+            return found1080;
+        }
         useHevc = false;
+        targetVideoFps = 30;
         videoBitrate = "ULTRA".equals(deviceTier) || "PRO".equals(deviceTier) ? 20_000_000
                 : ("BALANCED".equals(deviceTier) ? 16_000_000 : 12_000_000);
         if (found1080 != null) return found1080;
@@ -385,11 +395,21 @@ public class NativeCamera2Controller implements SensorEventListener {
         if (recording) return "{\"ok\":false,\"error\":\"Kayıt sırasında kalite değiştirilemez\"}";
         if ("4k".equalsIgnoreCase(mode)) {
             videoQuality = "4k";
+        } else if ("1080p60".equalsIgnoreCase(mode)) {
+            videoQuality = has60fps ? "1080p60" : "1080p";
         } else {
             videoQuality = "1080p";
         }
         openCameraInternal();
         return getStatusJson();
+    }
+
+    /** Pure DEPTH16 Android spec decoder (testable on host JVM): returns meters or -1 if invalid/low confidence. */
+    public static float decodeDepth16Meters(int rawUnsigned16) {
+        int mm = rawUnsigned16 & 0x1FFF;
+        int conf = (rawUnsigned16 >>> 13) & 0x7;
+        if (mm < 80 || mm > 8000 || conf > 3) return -1f;
+        return mm / 1000f;
     }
 
     private void readCharacteristics(String id) {
@@ -454,16 +474,25 @@ public class NativeCamera2Controller implements SensorEventListener {
             } else {
                 focusCalib = "uncalibrated";
             }
-            // Pick rock-solid constant FPS range + probe 60fps support
+            // Pick rock-solid constant FPS range (60-60 in 1080p60 mode, else 30-30!)
             Range<Integer>[] fpsRanges = cc.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
             has60fps = false;
+            int wantFps = "1080p60".equals(videoQuality) ? 60 : 30;
             lockedFpsRange = new Range<>(30, 30);
             if (fpsRanges != null && fpsRanges.length > 0) {
                 Range<Integer> best = null;
                 for (Range<Integer> r : fpsRanges) {
                     if (r.getUpper() >= 60) has60fps = true;
-                    if (r.getLower() == 30 && r.getUpper() == 30) {
+                    if (r.getLower() == wantFps && r.getUpper() == wantFps) {
                         best = r;
+                    }
+                }
+                if (best == null) {
+                    for (Range<Integer> r : fpsRanges) {
+                        if (r.getLower() == 30 && r.getUpper() == 30) {
+                            best = r;
+                            break;
+                        }
                     }
                 }
                 if (best == null) {
@@ -663,11 +692,9 @@ public class NativeCamera2Controller implements SensorEventListener {
                             int x = Math.max(0, Math.min(w - 1, w / 2 + dx * Math.max(1, w / 20)));
                             int off = y * rs + x * ps;
                             if (off + 2 <= buf.limit()) {
-                                int raw = buf.getShort(off) & 0xFFFF;
-                                int mm = raw & 0x1FFF;
-                                int conf = (raw >>> 13) & 0x7;
-                                if (mm >= 80 && mm <= 8000 && conf <= 3) {
-                                    samples[cnt++] = mm / 1000f;
+                                float dm = decodeDepth16Meters(buf.getShort(off) & 0xFFFF);
+                                if (dm > 0f) {
+                                    samples[cnt++] = dm;
                                 }
                             }
                         }
@@ -917,7 +944,7 @@ public class NativeCamera2Controller implements SensorEventListener {
             mediaRecorder.setOutputFile(currentVideoFile.getAbsolutePath());
             mediaRecorder.setVideoEncoder(useHevc ? MediaRecorder.VideoEncoder.HEVC : MediaRecorder.VideoEncoder.H264);
             mediaRecorder.setVideoEncodingBitRate(videoBitrate);
-            mediaRecorder.setVideoFrameRate(30);
+            mediaRecorder.setVideoFrameRate(targetVideoFps);
             mediaRecorder.setVideoSize(videoW, videoH);
             mediaRecorder.setOrientationHint(sensorOrientation);
             mediaRecorder.prepare();
@@ -966,8 +993,8 @@ public class NativeCamera2Controller implements SensorEventListener {
                 return "{\"ok\":false,\"error\":\"" + safeEsc(err.get()) + "\"}";
             }
             return String.format(Locale.US,
-                    "{\"ok\":true,\"filename\":\"%s\",\"imuFile\":\"%s\",\"width\":%d,\"height\":%d,\"fps\":30,\"codec\":\"%s\",\"bitrateMbps\":%d,\"lens\":\"%s\",\"locked\":%s}",
-                    currentVideoName, currentImuName != null ? currentImuName : "", videoW, videoH,
+                    "{\"ok\":true,\"filename\":\"%s\",\"imuFile\":\"%s\",\"width\":%d,\"height\":%d,\"fps\":%d,\"codec\":\"%s\",\"bitrateMbps\":%d,\"lens\":\"%s\",\"locked\":%s}",
+                    currentVideoName, currentImuName != null ? currentImuName : "", videoW, videoH, targetVideoFps,
                     useHevc ? "HEVC" : "H264", videoBitrate / 1_000_000, currentLens, aeAwLock ? "true" : "false");
         } catch (Exception e) {
             releaseRecorder();
@@ -1010,10 +1037,10 @@ public class NativeCamera2Controller implements SensorEventListener {
         double fyPx = fxPx;
         return String.format(Locale.US,
                 "{\"ok\":true,\"filename\":\"%s\",\"imuFile\":\"%s\",\"imuSamples\":%d,\"bytes\":%d,\"durationSec\":%d,\"width\":%d,\"height\":%d,"
-                        + "\"fps\":30,\"codec\":\"%s\",\"bitrateMbps\":%d,\"maxSpeedDegS\":%.1f,\"lens\":\"%s\",\"locked\":%s,"
+                        + "\"fps\":%d,\"codec\":\"%s\",\"bitrateMbps\":%d,\"maxSpeedDegS\":%.1f,\"lens\":\"%s\",\"locked\":%s,"
                         + "\"focalMm\":%.3f,\"fxPx\":%.1f,\"fyPx\":%.1f,\"sensorW\":%.3f,\"sensorH\":%.3f,"
                         + "\"url\":\"/__cam/media/%s\"}",
-                fname, imuOut, imuSamples, sizeBytes, durSec, videoW, videoH,
+                fname, imuOut, imuSamples, sizeBytes, durSec, videoW, videoH, targetVideoFps,
                 useHevc ? "HEVC" : "H264", videoBitrate / 1_000_000, maxSpd, currentLens, aeAwLock ? "true" : "false",
                 focalMm, fxPx, fyPx, sensorW, sensorH, fname);
     }

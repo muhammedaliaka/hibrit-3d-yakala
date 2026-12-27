@@ -1,0 +1,20 @@
+# Hibrit 3D Yakala — Otomatik Benchmark Raporu
+
+| Kontrol | Durum | Detay |
+|---|---|---|
+| `py_compile` | ✅ | 26 Python files |
+| `colab_notebooks` | ✅ | 3 notebooks valid JSON |
+| `js_syntax` | ✅ | 4 JS files |
+| `metric_scale_ransac` | ✅ | RMSE=0.0 cm, inliers=120 |
+| `compress_splat` | ✅ | splat=9.49x, sh0=4.42x |
+| `export_mesh_glb` | ✅ | 400 tris, 0.02 MB |
+| `prune_ply` | ✅ | 300/300 kept |
+| `imu_preintegration` | ✅ | 90 deg test -> 90.00 deg, pairs=1 |
+| `mask_occluders` | ✅ | 3 mixed-size frames OK |
+
+## Yerel Gerçek Veri Sonuçları
+
+| Model | Kayıtlı Kare | Ortalama Hata | Skor |
+|---|---:|---:|---:|
+| `recon_3d` | 75/96 | 1.0128 px | **89.6/100** |
+| `recon_3d_v2` | 78/96 | 0.9615 px | **90.8/100** |

@@ -70,9 +70,8 @@ public class MainActivity extends Activity {
         bridge.setCameraController(cam2);
 
         webView = new WebView(this);
-        // Transparent background lets the hardware SurfaceView camera overlay shine straight through!
+        // Transparent background lets the zero-copy SurfaceView shine straight through without an extra double-buffered hardware layer!
         webView.setBackgroundColor(Color.TRANSPARENT);
-        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         WebSettings ws = webView.getSettings();
         ws.setJavaScriptEnabled(true);
         ws.setDomStorageEnabled(true);
@@ -81,7 +80,7 @@ public class MainActivity extends Activity {
         ws.setAllowFileAccess(true);
         ws.setAllowContentAccess(true);
         ws.setCacheMode(WebSettings.LOAD_NO_CACHE);
-        ws.setUserAgentString(ws.getUserAgentString() + " Hibrit3DYakalaAPK/2.3 NativeCam2");
+        ws.setUserAgentString(ws.getUserAgentString() + " Hibrit3DYakalaAPK/3.0 NativeCam2");
 
         webView.setWebViewClient(new WebViewClient());
         webView.setWebChromeClient(new WebChromeClient() {
