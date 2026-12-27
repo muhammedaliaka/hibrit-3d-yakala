@@ -745,6 +745,7 @@
         del.className = 'gal-del';
         del.textContent = '×';
         del.onclick = () => {
+          if (isNativeCam2 && p.nativeFile) fetch(`/__cam/media/${encodeURIComponent(p.nativeFile)}`, { method: 'DELETE' }).catch(() => {});
           c.photos.splice(idx, 1);
           saveSession();
           renderGalleryModal();
@@ -768,7 +769,11 @@
         del.className = 'btn-secondary';
         del.style.cssText = 'padding:4px 8px;font-size:11px;';
         del.textContent = 'Sil';
-        del.onclick = () => { state.videos.splice(idx, 1); saveSession(); renderGalleryModal(); renderUI(); };
+        del.onclick = () => {
+          if (isNativeCam2 && v.nativeFile) fetch(`/__cam/media/${encodeURIComponent(v.nativeFile)}`, { method: 'DELETE' }).catch(() => {});
+          if (isNativeCam2 && v.imuFile) fetch(`/__cam/media/${encodeURIComponent(v.imuFile)}`, { method: 'DELETE' }).catch(() => {});
+          state.videos.splice(idx, 1); saveSession(); renderGalleryModal(); renderUI();
+        };
         row.appendChild(del);
         vbox.appendChild(row);
       });
@@ -1130,6 +1135,17 @@
   };
 
   $('clearSessionBtn').onclick = () => {
+    if (isNativeCam2) {
+      for (const c of state.clusters) {
+        for (const p of c.photos) {
+          if (p.nativeFile) fetch(`/__cam/media/${encodeURIComponent(p.nativeFile)}`, { method: 'DELETE' }).catch(() => {});
+        }
+      }
+      for (const v of state.videos) {
+        if (v.nativeFile) fetch(`/__cam/media/${encodeURIComponent(v.nativeFile)}`, { method: 'DELETE' }).catch(() => {});
+        if (v.imuFile) fetch(`/__cam/media/${encodeURIComponent(v.imuFile)}`, { method: 'DELETE' }).catch(() => {});
+      }
+    }
     state.clusters = [{ id: 'c1', name: 'Küme 1: Ana Açı', photos: [], health: { level: 'root', label: 'İlk fotoğraf (Kök)' } }];
     state.activeClusterId = 'c1';
     state.videos = [];

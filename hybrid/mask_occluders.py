@@ -22,13 +22,19 @@ import cv2
 import numpy as np
 
 
-def detect_persistent_bottom_band(imgs_bgr: list[np.ndarray], max_pct: float = 0.20) -> tuple[int, np.ndarray]:
-    """Detect a persistent blurry finger/case edge band along the bottom of the frame.
-    Returns (bottom_crop_px, temporal_std_map)."""
-    h, w = imgs_bgr[0].shape[:2]
-    # Work at compact resolution for speed
-    sw, sh = 180, int(180 * h / w)
-    stack = np.stack([cv2.resize(im, (sw, sh), interpolation=cv2.INTER_AREA).astype(np.float32) for im in imgs_bgr], axis=0)
+def detect_persistent_bottom_band(paths: list[Path], ref_h: int, ref_w: int, max_pct: float = 0.20) -> tuple[int, np.ndarray]:
+    """Streaming detector for a persistent blurry finger/case edge band along the bottom edge.
+    Never loads full-res frames into RAM and safely normalizes mixed image sizes."""
+    sw, sh = 180, max(32, int(180 * ref_h / max(1, ref_w)))
+    thumbs = []
+    for p in paths:
+        im = cv2.imread(str(p))
+        if im is None:
+            continue
+        thumbs.append(cv2.resize(im, (sw, sh), interpolation=cv2.INTER_AREA).astype(np.float32))
+    if len(thumbs) < 3:
+        return 0, np.zeros((sh, sw), dtype=np.float32)
+    stack = np.stack(thumbs, axis=0)
     # Compute pixel-wise temporal std (low std = stuck on the lens across the whole video!)
     t_std = np.std(stack, axis=0).mean(axis=2)
     # Per-row median temporal std & sharpness
@@ -47,11 +53,11 @@ def detect_persistent_bottom_band(imgs_bgr: list[np.ndarray], max_pct: float = 0
             stuck_rows += 1
         elif stuck_rows > 0:
             break
-    # Convert back to full-res pixels with a small +2% safety feather
+    # Convert back to full-res pixels with a small +1.5% safety feather
     band_pct = (stuck_rows / sh)
     if band_pct < 0.025:
         return 0, t_std
-    safe_px = min(int(h * max_pct), int(h * (band_pct + 0.015)))
+    safe_px = min(int(ref_h * max_pct), int(ref_h * (band_pct + 0.015)))
     return safe_px, t_std
 
 
@@ -96,21 +102,32 @@ def generate_masks(img_dir: Path, out_dir: Path, force_bottom_pct: float = 0.0) 
     if not paths:
         raise FileNotFoundError(f"Gorsel bulunamadi: {img_dir}")
     out_dir.mkdir(parents=True, exist_ok=True)
-    imgs = [cv2.imread(str(p)) for p in paths]
-    h, w = imgs[0].shape[:2]
+    first = next((cv2.imread(str(p)) for p in paths if cv2.imread(str(p)) is not None), None)
+    if first is None:
+        raise RuntimeError(f"Okunabilir gorsel bulunamadi: {img_dir}")
+    h, w = first.shape[:2]
 
     if force_bottom_pct > 0:
-        band_px = int(h * min(0.30, force_bottom_pct / 100.0))
+        band_pct = min(0.30, force_bottom_pct / 100.0)
         method = "manual_bottom_pct"
     else:
-        band_px, _ = detect_persistent_bottom_band(imgs, max_pct=0.20)
+        band_px, _ = detect_persistent_bottom_band(paths, h, w, max_pct=0.20)
+        band_pct = band_px / max(1, h)
         method = "temporal_persistence_auto"
 
     masked_pcts = []
     preview_tiles = []
     pick = set(np.linspace(0, len(paths) - 1, min(6, len(paths)), dtype=int).tolist())
-    for i, (p, im) in enumerate(zip(paths, imgs)):
-        m = build_per_frame_mask(im, band_px, skin_blur_guard=True)
+    tile_h = max(64, int(240 * h / max(1, w)))
+    processed = 0
+    for i, p in enumerate(paths):
+        im = cv2.imread(str(p))
+        if im is None:
+            continue
+        processed += 1
+        im_h = im.shape[0]
+        local_band_px = int(im_h * band_pct)
+        m = build_per_frame_mask(im, local_band_px, skin_blur_guard=True)
         cv2.imwrite(str(out_dir / f"{p.stem}.png"), m)
         mp = 100.0 * (1.0 - float((m > 0).mean()))
         masked_pcts.append(mp)
@@ -120,7 +137,7 @@ def generate_masks(img_dir: Path, out_dir: Path, force_bottom_pct: float = 0.0) 
             red[:, :, 2] = 255
             inv = m == 0
             vis[inv] = (vis[inv] * 0.45 + red[inv] * 0.55).astype(np.uint8)
-            tile = cv2.resize(vis, (240, int(240 * h / w)))
+            tile = cv2.resize(vis, (240, tile_h))
             cv2.putText(tile, f"{p.stem} ({mp:.0f}%)", (6, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (255, 255, 0), 2)
             preview_tiles.append(tile)
 
@@ -128,13 +145,13 @@ def generate_masks(img_dir: Path, out_dir: Path, force_bottom_pct: float = 0.0) 
         cv2.imwrite(str(out_dir / "occlusion_preview.jpg"), np.hstack(preview_tiles), [cv2.IMWRITE_JPEG_QUALITY, 90])
 
     rep = {
-        "frames": len(paths),
+        "frames": processed,
         "image_size": [w, h],
         "method": method,
-        "persistent_bottom_band_px": band_px,
-        "persistent_bottom_band_pct": round(100.0 * band_px / h, 2),
-        "avg_masked_pct": round(float(np.mean(masked_pcts)), 2),
-        "max_masked_pct": round(float(np.max(masked_pcts)), 2),
+        "persistent_bottom_band_px": int(h * band_pct),
+        "persistent_bottom_band_pct": round(100.0 * band_pct, 2),
+        "avg_masked_pct": round(float(np.mean(masked_pcts)), 2) if masked_pcts else 0.0,
+        "max_masked_pct": round(float(np.max(masked_pcts)), 2) if masked_pcts else 0.0,
         "preview": str(out_dir / "occlusion_preview.jpg"),
     }
     (out_dir / "occlusion_report.json").write_text(json.dumps(rep, indent=2), encoding="utf-8")

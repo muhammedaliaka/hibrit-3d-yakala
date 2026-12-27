@@ -327,12 +327,15 @@ def main() -> None:
 
     t_all = time.perf_counter()
     sdir = args.session_dir.resolve()
-    manifest = json.loads((sdir / "session_manifest.json").read_text(encoding="utf-8"))
-    vid_meta = manifest["videos"][0]
-    video_path = sdir / vid_meta["path"]
-    imu_name = vid_meta.get("imuFile") or f"{video_path.stem}_imu.csv"
-    imu_cand = video_path.parent / imu_name
-    imu_csv = imu_cand if imu_cand.is_file() else None
+    manifest_p = sdir / "session_manifest.json"
+    manifest = json.loads(manifest_p.read_text(encoding="utf-8")) if manifest_p.is_file() else {}
+    vids_meta = list(manifest.get("videos") or [])
+    if not vids_meta and (sdir / "videos").is_dir():
+        vids_meta = [{"path": f"videos/{p.name}"} for p in sorted((sdir / "videos").iterdir()) if p.suffix.lower() in {".mp4", ".mov", ".webm", ".mkv"}]
+    cluster_photos = sorted(
+        p for p in (sdir / "clusters").rglob("*") if p.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"}
+    ) if (sdir / "clusters").is_dir() else []
+    vid_meta = vids_meta[0] if vids_meta else {}
     intr = vid_meta.get("intrinsics") or {}
 
     work = sdir / args.out_subdir
@@ -348,9 +351,9 @@ def main() -> None:
     sparse_raw.mkdir(parents=True, exist_ok=True)
     sparse_fused.mkdir(parents=True, exist_ok=True)
 
-    # 1) Reuse already extracted keyframes only if count matches and explicitly requested
+    # 1) Reuse already extracted keyframes, OR extract from 1+ video(s) AND/OR cluster photos!
     imu_stats = None
-    existing_frames = sorted(img_dir.glob("frame_*.jpg")) if img_dir.exists() else []
+    existing_frames = sorted(p for p in img_dir.iterdir() if p.suffix.lower() in {".jpg", ".jpeg", ".png"}) if img_dir.exists() else []
     if len(existing_frames) >= 24 and not args.fresh:
         print(f"[1/5] Mevcut {len(existing_frames)} keskin kare yeniden kullanılıyor (bulanık olanlar eleniyor)...")
         kept = []
@@ -366,33 +369,79 @@ def main() -> None:
         frames = kept
         print(f"      Temiz kare: {len(frames)}/{len(existing_frames)} | Medyan netlik: {np.median(shs):.1f} (min {min(shs):.1f}, max {max(shs):.1f})")
     else:
-        frames, imu_stats = extract_adaptive_keyframes(video_path, img_dir, target_frames=args.frames, max_side=args.max_side, imu_csv=imu_csv)
+        if img_dir.exists():
+            shutil.rmtree(img_dir)
+        img_dir.mkdir(parents=True, exist_ok=True)
+        frames = []
+        if vids_meta:
+            per_vid = max(12, args.frames // len(vids_meta))
+            imu_list = []
+            for vi, vm in enumerate(vids_meta):
+                vp = sdir / vm["path"]
+                if not vp.is_file():
+                    continue
+                imu_nm = vm.get("imuFile") or f"{vp.stem}_imu.csv"
+                imu_c = vp.parent / imu_nm
+                tmp_dir = work / f"_tmp_v{vi}"
+                vf, v_imu = extract_adaptive_keyframes(vp, tmp_dir, target_frames=per_vid, max_side=args.max_side, imu_csv=imu_c if imu_c.is_file() else None)
+                if v_imu:
+                    imu_list.append(v_imu)
+                for p in vf:
+                    dst_nm = p.name if len(vids_meta) == 1 and not cluster_photos else f"v{vi}_{p.name}"
+                    dst_p = img_dir / dst_nm
+                    shutil.move(str(p), str(dst_p))
+                    frames.append(dst_p)
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+            if imu_list:
+                imu_stats = imu_list[0] if len(imu_list) == 1 else {"videos": imu_list}
+        if cluster_photos:
+            print(f"[1b/5] Fotoğraf kümelerinden {len(cluster_photos)} kare ekleniyor...")
+            for pi, p in enumerate(cluster_photos):
+                im = cv2.imread(str(p))
+                if im is None:
+                    continue
+                h_p, w_p = im.shape[:2]
+                sc_p = min(1.0, args.max_side / max(h_p, w_p))
+                if sc_p < 1.0:
+                    im = cv2.resize(im, (round(w_p * sc_p), round(h_p * sc_p)), interpolation=cv2.INTER_AREA)
+                dst_p = img_dir / f"photo_{pi:04d}.jpg"
+                cv2.imwrite(str(dst_p), im, [cv2.IMWRITE_JPEG_QUALITY, 95])
+                frames.append(dst_p)
     if len(frames) < 4:
         raise RuntimeError(f"3D icin en az 4 temiz kare gerekli, bulunan: {len(frames)}")
     sample_im = cv2.imread(str(frames[0]))
     H, W = sample_im.shape[:2]
+    all_sizes = set()
+    for p in frames:
+        _im = cv2.imread(str(p))
+        if _im is not None:
+            all_sizes.add(_im.shape[:2])
+    multi_cam = len(all_sizes) > 1 or (bool(vids_meta) and bool(cluster_photos))
+    cam_model_name = "SIMPLE_RADIAL" if multi_cam else "OPENCV"
 
     # Exact square-pixel focal length prior scaled to extracted keyframe size!
     orig_max = max(vid_meta.get("width", W), vid_meta.get("height", H))
     f_prior = float(intr.get("fxPx") or 0.0)
-    if f_prior > 0 and orig_max > 0:
+    if not multi_cam and f_prior > 0 and orig_max > 0:
         f_init = f_prior * (max(W, H) / orig_max)
     else:
         f_init = 0.85 * max(W, H)
-    print(f"[2/5] Kare boyutu: {W}×{H} | Camera2 focal prior: {f_init:.1f} px (lens={intr.get('lens')}, locked={intr.get('locked')})")
+    print(f"[2/5] Kare sayisi: {len(frames)} | Boyut: {W}×{H} ({len(all_sizes)} farkli) | model={cam_model_name} | prior={f_init:.1f} px")
 
-    # 2) Pre-create SQLite DB (required by pycolmap 4.2.1!) and import images with shared OPENCV lens
+    # 2) Pre-create SQLite DB (required by pycolmap 4.2.1!) and import images
     db_init = pc.Database.open(str(db_path))
     db_init.close()
     cam_opts = pc.ImageReaderOptions()
-    cam_opts.camera_model = "OPENCV"
-    pc.import_images(str(db_path), str(img_dir), camera_mode=pc.CameraMode.SINGLE, image_names=[p.name for p in frames], options=cam_opts)
+    cam_opts.camera_model = cam_model_name
+    cam_mode = pc.CameraMode.AUTO if multi_cam else pc.CameraMode.SINGLE
+    pc.import_images(str(db_path), str(img_dir), camera_mode=cam_mode, image_names=[p.name for p in frames], options=cam_opts)
 
     db = pc.Database.open(str(db_path))
-    for cam in db.read_all_cameras():
-        if cam.width == W and cam.height == H:
-            cam.params = np.array([f_init, f_init, W * 0.5, H * 0.5, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
-            db.write_camera(cam)
+    if not multi_cam:
+        for cam in db.read_all_cameras():
+            if cam.width == W and cam.height == H:
+                cam.params = np.array([f_init, f_init, W * 0.5, H * 0.5, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
+                db.write_camera(cam)
     name_to_id = {im.name: im.image_id for im in db.read_all_images()}
 
     # 3) Full-res GPU ALIKED + LightGlue
@@ -542,7 +591,7 @@ def main() -> None:
         "reproj_mean_px": round(float(errs.mean()), 4),
         "reproj_median_px": round(float(np.median(errs)), 4),
         "reproj_p95_px": round(float(np.percentile(errs, 95)), 4),
-        "camera_model": "OPENCV",
+        "camera_model": cam_model_name,
         "camera_params": [round(float(x), 5) for x in final_cam.params.tolist()],
         "imu_stats": imu_stats,
         "metric_scale": metric_info,

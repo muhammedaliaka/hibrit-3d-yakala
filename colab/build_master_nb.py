@@ -124,9 +124,9 @@ if HAS_SPARSE:
 else:
     print("🔧 Ham çekim algılandı: LightGlue kuruluyor ve GPU 3D hizalama başlıyor...")
     !pip install -q --no-warn-conflicts git+https://github.com/cvg/LightGlue.git
-    vids = sorted((RAW / 'videos').glob('*')) if (RAW / 'videos').exists() else []
-    if vids and (RAW / 'session_manifest.json').exists():
-        # Doğrudan kendi doğruladığımız reconstruct_video_local.py hattımız!
+    vids = sorted(p for p in (RAW / 'videos').iterdir() if p.suffix.lower() in {'.mp4', '.mov', '.webm', '.mkv'}) if (RAW / 'videos').exists() else []
+    if vids:
+        # Doğrudan kendi doğruladığımız reconstruct_video_local.py hattımız (video + varsa clusters/ fotoğraflarını birleştirir!)
         !python -u /content/hibrit/hybrid/reconstruct_video_local.py "{RAW}" --frames 96 --max-side 1600
         RECON_DIR = RAW / 'recon_3d'
     else:
@@ -308,13 +308,13 @@ if scale_m <= 0 and (RAW / 'session_manifest.json').exists():
         pass
 
 if scale_m > 0:
-    metric_ply = OUT_3DGS / 'ODA_3DGS_METRIK.ply'
+    metric_ply = OUT_3DGS / 'ODA_3DGS_SUPERSPLAT.ply'
     sp_dir = RECON_DIR / 'sparse' / '0'
     sp_arg = f'--sparse-in "{sp_dir}" --sparse-out "{OUT_3DGS}/sparse_metric"' if sp_dir.is_dir() else ''
-    !python /content/hibrit/hybrid/metric_scale.py {sp_arg} --ply-in "{ply}" --ply-out "{metric_ply}" --floor-to-ceiling-m {scale_m} --level-gravity --report "{OUT_3DGS}/metric_scale_report.json"
+    !python /content/hibrit/hybrid/metric_scale.py {sp_arg} --ply-in "{ply}" --ply-out "{metric_ply}" --floor-to-ceiling-m {scale_m} --yup --report "{OUT_3DGS}/metric_scale_report.json"
     if metric_ply.exists():
         ply = metric_ply
-        print(f"✅ Gerçek metre ölçeğine kalibre edildi: {ply.name}")
+        print(f"✅ Gerçek metre + SuperSplat Y-up (taban Y=0) kalibre edildi: {ply.name}")
 
 # Otomatik 360° kapsama & Gaussian eksiklik raporu
 try:

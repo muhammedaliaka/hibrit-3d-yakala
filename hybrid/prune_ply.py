@@ -11,15 +11,20 @@ import numpy as np
 def prune_ply(src: Path, dst: Path, min_opacity: float = 0.05, max_scale_mult: float = 18.0) -> dict:
     with open(src, "rb") as f:
         hdr_bytes = b""
-        while not hdr_bytes.endswith(b"end_header\n"):
+        while True:
             line = f.readline()
             if not line:
                 raise ValueError("Missing end_header")
             hdr_bytes += line
+            if line.strip() == b"end_header":
+                break
         hdr = hdr_bytes.decode("ascii")
         props = [l.split()[-1] for l in hdr.splitlines() if l.startswith("property float ")]
         verts = int([l for l in hdr.splitlines() if l.startswith("element vertex ")][0].split()[-1])
-        data = np.fromfile(f, dtype=np.float32, count=verts * len(props)).reshape(verts, len(props))
+        raw = np.fromfile(f, dtype="<f4")
+        if raw.size != verts * len(props):
+            raise ValueError(f"PLY boyutu uyusmuyor: {raw.size} != {verts * len(props)}")
+        data = raw.reshape(verts, len(props))
 
     idx = {n: i for i, n in enumerate(props)}
     finite_mask = np.all(np.isfinite(data), axis=1)

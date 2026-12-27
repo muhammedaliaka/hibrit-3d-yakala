@@ -277,7 +277,7 @@ html.native-cam2 .camera-fallback {
 /* 360 COVERAGE DOME (3 rows x 12 azimuth sectors = 36 cells) */
 .ring-360 {
   position: absolute;
-  bottom: 40px;
+  bottom: 58px;
   left: 50%;
   transform: translateX(-50%);
   display: flex;
@@ -349,7 +349,7 @@ html.native-cam2 .camera-fallback {
 
 .shot-toast {
   position: absolute;
-  bottom: 98px;
+  bottom: 122px;
   left: 50%;
   transform: translateX(-50%);
   background: rgba(7, 10, 16, 0.94);

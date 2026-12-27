@@ -403,7 +403,9 @@ def find_session_file(session_dir: Path, fname: str) -> Path | None:
 
 
 def calibrate_session_metric(session_dir: Path, floor_to_ceiling_m: float) -> dict[str, Any]:
-    """Scale session's best 3DGS .ply (and sparse/0 if available) into real-world meters."""
+    """Scale session's best 3DGS .ply into real meters:
+      - ODA_3DGS_METRIK.ply (OpenCV Y-down, aligned with sparse_metric/)
+      - ODA_3DGS_SUPERSPLAT.ply (PlayCanvas Y-up, floor at Y=0, right-side up in SuperSplat!)"""
     if floor_to_ceiling_m <= 0 or floor_to_ceiling_m > 50:
         raise ValueError("Geçerli bir yükseklik değeri gir (ör. 2.70 metre).")
     ply_in = find_session_file(session_dir, "ODA_3DGS_TEMIZ.ply") or find_session_file(session_dir, "ODA_3DGS_MODELI.ply")
@@ -411,6 +413,7 @@ def calibrate_session_metric(session_dir: Path, floor_to_ceiling_m: float) -> di
         raise FileNotFoundError("Önce 3DGS .ply modeli (ODA_3DGS_TEMIZ.ply) gerekli.")
     out_dir = ply_in.parent
     ply_out = out_dir / "ODA_3DGS_METRIK.ply"
+    ply_ss_out = out_dir / "ODA_3DGS_SUPERSPLAT.ply"
     sparse_in = best_recon_dir(session_dir) / "sparse" / "0"
     if not sparse_in.is_dir():
         sparse_in = out_dir / "sparse" / "0"
@@ -425,7 +428,15 @@ def calibrate_session_metric(session_dir: Path, floor_to_ceiling_m: float) -> di
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
     if r.returncode != 0:
         raise RuntimeError((r.stderr or r.stdout)[-400:])
-    return json.loads(rep_path.read_text(encoding="utf-8"))
+
+    # Also emit Y-up floor-grounded PLY specifically for SuperSplat / Three.js / PlayCanvas!
+    if sparse_in.is_dir():
+        cmd_ss = [py, str(ROOT / "hybrid" / "metric_scale.py"), "--sparse-in", str(sparse_in), "--ply-in", str(ply_in), "--ply-out", str(ply_ss_out), "--floor-to-ceiling-m", str(floor_to_ceiling_m), "--yup"]
+        subprocess.run(cmd_ss, capture_output=True, text=True, timeout=180)
+
+    rep = json.loads(rep_path.read_text(encoding="utf-8"))
+    rep["supersplat_ply"] = str(ply_ss_out) if ply_ss_out.is_file() else None
+    return rep
 
 
 def list_sessions() -> list[dict[str, Any]]:
@@ -455,6 +466,7 @@ def list_sessions() -> list[dict[str, Any]]:
         has_comp = find_session_file(d, "EKSIKLIK_ANALIZ_RAPORU.html") is not None
         has_clean_ply = find_session_file(d, "ODA_3DGS_TEMIZ.ply") is not None
         has_metric_ply = find_session_file(d, "ODA_3DGS_METRIK.ply") is not None
+        has_supersplat_ply = find_session_file(d, "ODA_3DGS_SUPERSPLAT.ply") is not None
         has_masked_zip = find_session_file(d, "ODA_V2_ULTRA_MASKELI_HAZIR.zip") is not None
         has_v2_zip = any(recon_dir.glob("ODA_COLMAP_GSPLAT*.zip"))
         with RECON_LOCK:
@@ -473,6 +485,7 @@ def list_sessions() -> list[dict[str, Any]]:
             "has_comp_report": has_comp,
             "has_clean_ply": has_clean_ply,
             "has_metric_ply": has_metric_ply,
+            "has_supersplat_ply": has_supersplat_ply,
             "has_masked_zip": has_masked_zip,
             "has_colmap_zip": has_v2_zip,
             "comp_score": comp_score,
@@ -658,10 +671,10 @@ async function loadSessions() {{
           ${{s.has_viewer ? `<a class="btn" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_3D_ONIZLEME.html" target="_blank">🧊 3D Önizle</a>` : ''}}
           ${{s.has_comp_report ? `<a class="btn" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/EKSIKLIK_ANALIZ_RAPORU.html" target="_blank">📊 Eksiklik Raporu${{s.comp_score != null ? ' ('+s.comp_score+')' : ''}}</a>` : ''}}
           ${{s.has_clean_ply ? `<a class="btn" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_3DGS_TEMIZ.ply">⬇ Temiz 3DGS .ply</a>` : ''}}
-          ${{s.has_metric_ply ? `<a class="btn primary" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_3DGS_METRIK.ply">⬇ Metrik .ply</a>` : ''}}
+          ${{s.has_supersplat_ply ? `<a class="btn primary" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_3DGS_SUPERSPLAT.ply">⬇ SuperSplat .ply (Düz)</a>` : (s.has_metric_ply ? `<a class="btn primary" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_3DGS_METRIK.ply">⬇ Metrik .ply</a>` : '')}}
           ${{s.has_clean_ply ? `<button onclick="runMetricScale('${{esc(s.session_id)}}', '${{esc(s.ref_scale_m || '')}}', this)">📏 Metrik Ölçekle</button>` : ''}}
           ${{s.has_masked_zip ? `<a class="btn primary" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_V2_ULTRA_MASKELI_HAZIR.zip">⬇ Ultra+Maskeli ZIP</a>` : ''}}
-          ${{s.videos > 0 && !(s.recon_job && s.recon_job.status === 'running') ? `<button onclick="runRecon('${{esc(s.session_id)}}', this)">🧠 Yerel 3D Çıkar</button>` : ''}}
+          ${{(s.videos > 0 || s.photos >= 4) && !(s.recon_job && s.recon_job.status === 'running') ? `<button onclick="runRecon('${{esc(s.session_id)}}', this)">🧠 Yerel 3D Çıkar</button>` : ''}}
           ${{s.recon_job && s.recon_job.status === 'running' ? `<span class="b warn">⏳ 3D çalışıyor...</span>` : ''}}
           <button onclick="runAnalyze('${{esc(s.session_id)}}', this)">🔍 Küme Analizi</button>
           <a class="btn" href="/api/download/${{encodeURIComponent(s.session_id)}}">⬇ Ham ZIP</a>
@@ -755,7 +768,7 @@ class YakalaHandler(BaseHTTPRequestHandler):
             sid = safe_filename(urllib.parse.unquote(rest[0]))
             fname = safe_filename(urllib.parse.unquote(rest[1]))
             allowed = {
-                "ODA_3D_ONIZLEME.html", "EKSIKLIK_ANALIZ_RAPORU.html", "ODA_3DGS_TEMIZ.ply", "ODA_3DGS_METRIK.ply",
+                "ODA_3D_ONIZLEME.html", "EKSIKLIK_ANALIZ_RAPORU.html", "ODA_3DGS_TEMIZ.ply", "ODA_3DGS_METRIK.ply", "ODA_3DGS_SUPERSPLAT.ply",
                 "ODA_3DGS_MODELI.ply", "room_points.ply", "ODA_COLMAP_GSPLAT_HAZIR.zip",
                 "ODA_COLMAP_GSPLAT_V2_HAZIR.zip", "ODA_V2_ULTRA_HAZIR.zip", "ODA_V2_ULTRA_MASKELI_HAZIR.zip", "ODA_V3_FUSED_HAZIR.zip",
                 "completeness_report.json", "report.json", "metric_scale_report.json", "occlusion_preview.jpg", "occlusion_report.json",
@@ -945,6 +958,7 @@ def main() -> None:
     lan_ip = detect_lan_ip()
     use_https = not args.http_only
 
+    ThreadingHTTPServer.allow_reuse_address = True
     httpd = ThreadingHTTPServer((args.host, args.port), YakalaHandler)
 
     if use_https:

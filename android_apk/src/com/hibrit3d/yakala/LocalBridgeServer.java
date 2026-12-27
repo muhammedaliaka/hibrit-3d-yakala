@@ -438,6 +438,14 @@ public class LocalBridgeServer {
                     cam2.stopVideo().getBytes(StandardCharsets.UTF_8));
             return;
         }
+        if ("DELETE".equals(method) && path.startsWith("/__cam/media/")) {
+            String name = path.substring("/__cam/media/".length()).replaceAll("[^A-Za-z0-9._-]", "_");
+            File f = new File(cam2.getMediaDir(), name);
+            boolean deleted = f.exists() && f.isFile() && f.delete();
+            sendResponse(out, 200, "OK", "application/json; charset=utf-8",
+                    ("{\"ok\":" + (deleted ? "true" : "false") + ",\"deleted\":\"" + name + "\"}").getBytes(StandardCharsets.UTF_8));
+            return;
+        }
         if ("GET".equals(method) && path.startsWith("/__cam/media/")) {
             String name = path.substring("/__cam/media/".length()).replaceAll("[^A-Za-z0-9._-]", "_");
             File f = new File(cam2.getMediaDir(), name);

@@ -27,8 +27,9 @@ import pycolmap as pc
 def read_ply_fast(ply_path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[str]]:
     """Vectorized reader for binary_little_endian 3DGS .ply (no slow Python loops!)."""
     with open(ply_path, "rb") as f:
+        # Ensure sparse points exist before computing elevation/sector bounds
         hdr_bytes = b""
-        while not hdr_bytes.endswith(b"end_header\n"):
+        while not hdr_bytes.rstrip(b"\r\n").endswith(b"end_header"):
             line = f.readline()
             if not line:
                 raise ValueError("Invalid PLY: missing end_header")
@@ -46,17 +47,22 @@ def read_ply_fast(ply_path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray, l
 
 def analyze_session(recon_dir: Path) -> dict:
     sparse = recon_dir / "sparse" / "0"
+    if not ((sparse / "cameras.bin").exists() or (sparse / "cameras.txt").exists()):
+        sparse = recon_dir / "sparse"
     rec = pc.Reconstruction(str(sparse))
     session_dir = recon_dir.parent
     manifest_p = session_dir / "session_manifest.json"
     report_p = recon_dir / "report.json"
     gs_rep_p = recon_dir / "3dgs_report.json"
-    ply_p = recon_dir / "ODA_3DGS_MODELI.ply"
+    ply_p = next(
+        (recon_dir / nm for nm in ("ODA_3DGS_METRIK.ply", "ODA_3DGS_TEMIZ.ply", "ODA_3DGS_MODELI.ply") if (recon_dir / nm).is_file()),
+        recon_dir / "ODA_3DGS_MODELI.ply",
+    )
 
     manifest = json.loads(manifest_p.read_text(encoding="utf-8")) if manifest_p.exists() else {}
     colmap_rep = json.loads(report_p.read_text(encoding="utf-8")) if report_p.exists() else {}
     img_dir = recon_dir / "images"
-    all_imgs = sorted(p.name for p in img_dir.glob("*.jpg")) if img_dir.exists() else []
+    all_imgs = sorted(p.name for p in img_dir.iterdir() if p.suffix.lower() in {".jpg", ".jpeg", ".png"}) if img_dir.exists() else []
 
     # 1) Camera poses & trajectory health
     reg_ids = sorted(rec.reg_image_ids())

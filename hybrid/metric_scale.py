@@ -207,7 +207,8 @@ def main() -> None:
     ap.add_argument("--floor-to-ceiling-m", type=float, default=0.0)
     ap.add_argument("--known-span-m", type=float, default=0.0)
     ap.add_argument("--scale-factor", type=float, default=0.0)
-    ap.add_argument("--level-gravity", action="store_true", help="Odayi yatay duzleme hizala (up_vec -> [0,-1,0]) ve tabani Y=0'a oturt")
+    ap.add_argument("--level-gravity", action="store_true", help="Odayi yatay duzleme hizala ve tabani Y=0'a oturt")
+    ap.add_argument("--yup", action="store_true", help="SuperSplat/PlayCanvas/Three.js Y-up yonu (up -> [0,+1,0], tavan +Y, taban Y=0)")
     ap.add_argument("--report", type=Path, default=None)
     args = ap.parse_args()
 
@@ -238,15 +239,16 @@ def main() -> None:
     R_lvl = None
     shift = None
     tilt_deg = 0.0
-    if args.level_gravity and len(cam_mats) > 0:
-        target_up = np.array([0.0, -1.0, 0.0], dtype=np.float64)
+    if (args.level_gravity or args.yup) and len(cam_mats) > 0:
+        target_up = np.array([0.0, 1.0, 0.0], dtype=np.float64) if args.yup else np.array([0.0, -1.0, 0.0], dtype=np.float64)
         tilt_deg = math.degrees(math.acos(max(-1.0, min(1.0, float(np.dot(up, target_up))))))
         R_lvl = rodrigues_align(up, target_up)
         pts_lvl = (pts * s) @ R_lvl.T
-        # OpenCV Y-down: floor is at max Y (p98), center horizontally around median X/Z
+        # Floor is at p2(Y) in Y-up (SuperSplat) and at p98(Y) in OpenCV Y-down!
+        floor_y = float(np.percentile(pts_lvl[:, 1], 2)) if args.yup else float(np.percentile(pts_lvl[:, 1], 98))
         shift = np.array([
             -float(np.median(pts_lvl[:, 0])),
-            -float(np.percentile(pts_lvl[:, 1], 98)),
+            -floor_y,
             -float(np.median(pts_lvl[:, 2])),
         ], dtype=np.float64)
 
@@ -255,6 +257,7 @@ def main() -> None:
         "up_vec": [round(float(x), 4) for x in up],
         "tilt_corrected_deg": round(tilt_deg, 2),
         "leveled": bool(R_lvl is not None),
+        "yup": bool(args.yup),
         "span_before": round(span_before, 4),
         "floor_to_ceiling_m": args.floor_to_ceiling_m or None,
         "known_span_m": args.known_span_m or None,
