@@ -20,12 +20,12 @@
     position: fixed; top: 14px; right: 14px; z-index: 10;
     display: flex; gap: 7px; flex-wrap: wrap; justify-content: flex-end; max-width: 52vw;
   }
-  button, a.btn {
+  button, a.btn, label.btn {
     background: #132036; color: #e2e8f0; border: 1px solid rgba(34, 211, 238, 0.4);
     border-radius: 10px; padding: 8px 12px; font-size: 12px; font-weight: 700;
     cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 5px;
   }
-  button:hover, a.btn:hover { background: #1c2f4f; }
+  button:hover, a.btn:hover, label.btn:hover { background: #1c2f4f; }
   button.active { background: #0e7490; border-color: #67e8f9; color: #fff; }
   .loader {
     position: fixed; inset: 0; z-index: 20; display: flex; flex-direction: column;
@@ -54,9 +54,10 @@
   <button id="btnRaw">☁️ Eski Ham Model</button>
   <button id="btnCenter">🏠 Oda Ortası</button>
   <button id="btnTop">🦅 Kuş Bakışı</button>
+  <label class="btn" style="cursor:pointer;">📂 .splat/.ply Aç<input id="filePick" type="file" accept=".splat,.ply" hidden /></label>
   <a class="btn" href="/pc">⬅ Panel</a>
 </div>
-<div class="help">Sürükle: etrafa bak • W A S D / Oklar: yürü • Q/E: yukarı/aşağı • Tekerlek: ileri/geri</div>
+<div class="help">Sürükle: etrafa bak • W A S D / Oklar: yürü • Q/E: yukarı/aşağı • Tekerlek: ileri/geri • Dosya sürükle-bırak (.splat / .ply)</div>
 <div class="loader" id="loader">
   <div id="loadMsg">3DGS modeli indiriliyor...</div>
   <div class="prog"><div id="loadFill"></div></div>
@@ -338,17 +339,153 @@
     return { m, fx, fy };
   }
 
-  // Front-to-back 16-bit counting sort (exact match for premultiplied ONE_MINUS_DST_ALPHA blend!)
+  // Background Web Worker for zero-jank 60 fps 16-bit counting sort
+  let sortWorker = null;
+  let workerBusy = false;
+  let pendingView = null;
+  try {
+    const wSrc = `
+      let pos = null, count = 0;
+      let counts = new Uint32Array(65536), starts = new Uint32Array(65536);
+      let keys = null;
+      self.onmessage = e => {
+        const d = e.data;
+        if (d.type === 'init') {
+          pos = new Float32Array(d.positions);
+          count = d.count;
+          keys = new Int32Array(count);
+          return;
+        }
+        if (d.type === 'sort' && pos && count > 0) {
+          const v2 = d.v2, v6 = d.v6, v10 = d.v10, v14 = d.v14;
+          let minD = 1e9, maxD = -1e9;
+          for (let i = 0; i < count; i++) {
+            const dist = -(v2 * pos[3*i] + v6 * pos[3*i+1] + v10 * pos[3*i+2] + v14);
+            const di = (dist * 4096) | 0;
+            keys[i] = di;
+            if (di < minD) minD = di;
+            if (di > maxD) maxD = di;
+          }
+          const range = Math.max(1, maxD - minD);
+          const inv = 65535 / range;
+          counts.fill(0);
+          for (let i = 0; i < count; i++) {
+            const b = Math.min(65535, Math.max(0, ((keys[i] - minD) * inv) | 0));
+            keys[i] = b;
+            counts[b]++;
+          }
+          let acc = 0;
+          for (let i = 0; i < 65536; i++) { starts[i] = acc; acc += counts[i]; }
+          const out = new Int32Array(count);
+          for (let i = 0; i < count; i++) out[starts[keys[i]]++] = i;
+          self.postMessage({ idx: out.buffer }, [out.buffer]);
+        }
+      };
+    `;
+    sortWorker = new Worker(URL.createObjectURL(new Blob([wSrc], { type: 'application/javascript' })));
+    sortWorker.onmessage = e => {
+      const sorted = new Int32Array(e.data.idx);
+      if (sorted.length === splatCount) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, idxBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, sorted, gl.DYNAMIC_DRAW);
+      }
+      workerBusy = false;
+      if (pendingView) {
+        const pv = pendingView; pendingView = null;
+        dispatchWorkerSort(pv);
+      }
+    };
+  } catch (e) {
+    sortWorker = null;
+  }
+
+  function dispatchWorkerSort(view) {
+    if (!sortWorker) return false;
+    if (workerBusy) { pendingView = view; return true; }
+    workerBusy = true;
+    sortWorker.postMessage({ type: 'sort', v2: view[2], v6: view[6], v10: view[10], v14: view[14] });
+    return true;
+  }
+
+  function initWorkerPositions() {
+    if (sortWorker && positions && splatCount > 0) {
+      const copy = new Float32Array(positions);
+      sortWorker.postMessage({ type: 'init', positions: copy.buffer, count: splatCount }, [copy.buffer]);
+      workerBusy = false;
+      pendingView = null;
+      // Seed identity draw order immediately so frame 0 renders without blank wait
+      for (let i = 0; i < splatCount; i++) depthIndex[i] = i;
+      gl.bindBuffer(gl.ARRAY_BUFFER, idxBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, depthIndex, gl.DYNAMIC_DRAW);
+    }
+  }
+
+  // Convert standard binary little-endian float32 INRIA 3DGS .ply -> 32-byte .splat buffer in browser!
+  function plyToSplatBuffer(buf) {
+    const u8 = new Uint8Array(buf);
+    const dec = new TextDecoder('ascii');
+    const scanLen = Math.min(u8.length, 65536);
+    const headTxt = dec.decode(u8.subarray(0, scanLen));
+    const endMarker = 'end_header';
+    const endIdx = headTxt.indexOf(endMarker);
+    if (endIdx < 0) throw new Error('Geçersiz PLY başlığı');
+    let bodyOff = endIdx + endMarker.length;
+    if (u8[bodyOff] === 13) bodyOff++;
+    if (u8[bodyOff] === 10) bodyOff++;
+    const lines = headTxt.slice(0, endIdx).split(/\r?\n/);
+    let n = 0;
+    const props = [];
+    for (const ln of lines) {
+      if (ln.startsWith('element vertex ')) n = parseInt(ln.split(/\s+/)[2], 10);
+      else if (ln.startsWith('property float ')) props.push(ln.split(/\s+/)[2]);
+    }
+    if (!n || !props.length) throw new Error('PLY float vertex bulunamadı');
+    const idx = {};
+    props.forEach((p, i) => { idx[p] = i; });
+    const req = ['x', 'y', 'z', 'f_dc_0', 'f_dc_1', 'f_dc_2', 'opacity', 'scale_0', 'scale_1', 'scale_2', 'rot_0', 'rot_1', 'rot_2', 'rot_3'];
+    for (const r of req) if (idx[r] === undefined) throw new Error(`Eksik PLY özelliği: ${r}`);
+
+    const stride = props.length;
+    const fArr = new Float32Array(buf, bodyOff, n * stride);
+    const out = new ArrayBuffer(n * 32);
+    const oF = new Float32Array(out);
+    const oU = new Uint8Array(out);
+    const C0 = 0.28209479177387814;
+    for (let i = 0; i < n; i++) {
+      const b = i * stride;
+      oF[8 * i + 0] = fArr[b + idx.x];
+      oF[8 * i + 1] = fArr[b + idx.y];
+      oF[8 * i + 2] = fArr[b + idx.z];
+      oF[8 * i + 3] = Math.exp(Math.max(-20, Math.min(10, fArr[b + idx.scale_0])));
+      oF[8 * i + 4] = Math.exp(Math.max(-20, Math.min(10, fArr[b + idx.scale_1])));
+      oF[8 * i + 5] = Math.exp(Math.max(-20, Math.min(10, fArr[b + idx.scale_2])));
+      const r = Math.max(0, Math.min(255, Math.round((0.5 + C0 * fArr[b + idx.f_dc_0]) * 255)));
+      const g = Math.max(0, Math.min(255, Math.round((0.5 + C0 * fArr[b + idx.f_dc_1]) * 255)));
+      const bl = Math.max(0, Math.min(255, Math.round((0.5 + C0 * fArr[b + idx.f_dc_2]) * 255)));
+      const op = 1 / (1 + Math.exp(-Math.max(-25, Math.min(25, fArr[b + idx.opacity]))));
+      oU[32 * i + 24] = r; oU[32 * i + 25] = g; oU[32 * i + 26] = bl;
+      oU[32 * i + 27] = Math.max(0, Math.min(255, Math.round(op * 255)));
+      const q0 = fArr[b + idx.rot_0], q1 = fArr[b + idx.rot_1], q2 = fArr[b + idx.rot_2], q3 = fArr[b + idx.rot_3];
+      const ql = Math.hypot(q0, q1, q2, q3) || 1;
+      oU[32 * i + 28] = Math.max(0, Math.min(255, Math.round((q0 / ql) * 128 + 128)));
+      oU[32 * i + 29] = Math.max(0, Math.min(255, Math.round((q1 / ql) * 128 + 128)));
+      oU[32 * i + 30] = Math.max(0, Math.min(255, Math.round((q2 / ql) * 128 + 128)));
+      oU[32 * i + 31] = Math.max(0, Math.min(255, Math.round((q3 / ql) * 128 + 128)));
+    }
+    return out;
+  }
+
+  // Front-to-back 16-bit counting sort (runs off main thread in Web Worker when available!)
   function sortSplats(view) {
     if (!splatCount) return;
     const k = `${cam.x.toFixed(2)},${cam.y.toFixed(2)},${cam.z.toFixed(2)},${cam.yaw.toFixed(2)},${cam.pitch.toFixed(2)}`;
     if (k === lastSortKey) return;
     lastSortKey = k;
+    if (dispatchWorkerSort(view)) return;
 
     const v2 = view[2], v6 = view[6], v10 = view[10], v14 = view[14];
     let minD = 1e9, maxD = -1e9;
     for (let i = 0; i < splatCount; i++) {
-      // Negative view-Z = forward distance in front of camera
       const d = -(v2 * positions[3 * i] + v6 * positions[3 * i + 1] + v10 * positions[3 * i + 2] + v14);
       const di = (d * 4096) | 0;
       sizeList[i] = di;
@@ -364,15 +501,35 @@
       counts[b]++;
     }
     let acc = 0;
-    for (let i = 0; i < 65536; i++) {
-      starts[i] = acc;
-      acc += counts[i];
-    }
-    for (let i = 0; i < splatCount; i++) {
-      depthIndex[starts[sizeList[i]]++] = i;
-    }
+    for (let i = 0; i < 65536; i++) { starts[i] = acc; acc += counts[i]; }
+    for (let i = 0; i < splatCount; i++) depthIndex[starts[sizeList[i]]++] = i;
     gl.bindBuffer(gl.ARRAY_BUFFER, idxBuf);
     gl.bufferData(gl.ARRAY_BUFFER, depthIndex, gl.DYNAMIC_DRAW);
+  }
+
+  let currentSizeMb = 0;
+  let fpsFrames = 0, fpsLast = performance.now(), curFps = 0;
+
+  async function loadLocalFile(file) {
+    const loader = document.getElementById('loader');
+    const msg = document.getElementById('loadMsg');
+    loader.classList.remove('hidden');
+    msg.textContent = `${file.name} okunuyor...`;
+    try {
+      const raw = await file.arrayBuffer();
+      const buf = file.name.toLowerCase().endsWith('.ply') ? plyToSplatBuffer(raw) : raw;
+      activeModelName = file.name;
+      currentSizeMb = raw.byteLength / 1048576;
+      buildTextureFromSplat(buf);
+      initWorkerPositions();
+      sortSplats(getViewMatrix());
+      document.getElementById('btnClean').classList.remove('active');
+      document.getElementById('btnRaw').classList.remove('active');
+      document.getElementById('titleLbl').textContent = `📂 ${file.name}`;
+      loader.classList.add('hidden');
+    } catch (err) {
+      msg.textContent = `Dosya açılamadı: ${err.message}`;
+    }
   }
 
   async function loadSplat(filename) {
@@ -404,9 +561,12 @@
       let off = 0;
       for (const c of chunks) { all.set(c, off); off += c.byteLength; }
       buildTextureFromSplat(all.buffer);
+      initWorkerPositions();
+      currentSizeMb = got / 1048576;
       document.getElementById('titleLbl').textContent = filename === cleanFile ? '✨ Havasız 3DGS (Işın Oymalı)' : '☁️ Eski Ham 3DGS';
-      document.getElementById('statLbl').textContent = `${splatCount.toLocaleString('tr-TR')} Gaussian • ${(got / 1048576).toFixed(2)} MB`;
+      document.getElementById('statLbl').textContent = `${splatCount.toLocaleString('tr-TR')} Gaussian • ${currentSizeMb.toFixed(2)} MB`;
       loader.classList.add('hidden');
+      sortSplats(getViewMatrix());
     } catch (err) {
       msg.textContent = `Yüklenemedi (${filename}): ${err.message}`;
     }
@@ -434,8 +594,15 @@
 
   document.getElementById('btnClean').onclick = () => loadSplat(cleanFile);
   document.getElementById('btnRaw').onclick = () => loadSplat(rawFile);
-  document.getElementById('btnCenter').onclick = () => { cam.x = roomCenter[0]; cam.y = 1.35; cam.z = roomCenter[2]; cam.yaw = 0.0; cam.pitch = -0.05; };
+  document.getElementById('btnCenter').onclick = () => { cam.x = roomCenter[0]; cam.y = 1.35; cam.z = roomCenter[2]; cam.yaw = 2.83; cam.pitch = -0.05; };
   document.getElementById('btnTop').onclick = () => { cam.x = roomCenter[0]; cam.y = 4.6; cam.z = roomCenter[2] + 0.1; cam.yaw = 0; cam.pitch = -1.42; };
+  document.getElementById('filePick').onchange = e => { if (e.target.files?.[0]) loadLocalFile(e.target.files[0]); };
+  addEventListener('dragover', e => e.preventDefault());
+  addEventListener('drop', e => {
+    e.preventDefault();
+    const f = e.dataTransfer?.files?.[0];
+    if (f && (f.name.toLowerCase().endsWith('.splat') || f.name.toLowerCase().endsWith('.ply'))) loadLocalFile(f);
+  });
 
   function resize() {
     const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
@@ -472,6 +639,14 @@
       gl.uniform2f(uFocal, flx, fly);
       gl.uniform2f(uViewport, canvas.width, canvas.height);
       gl.drawArraysInstanced(gl.TRIANGLE_FAN, 0, 4, splatCount);
+    }
+    fpsFrames++;
+    if (now - fpsLast >= 500) {
+      curFps = Math.round(fpsFrames * 1000 / (now - fpsLast));
+      fpsFrames = 0; fpsLast = now;
+      if (splatCount > 0) {
+        document.getElementById('statLbl').textContent = `${splatCount.toLocaleString('tr-TR')} Gaussian • ${currentSizeMb.toFixed(2)} MB • ${curFps} fps`;
+      }
     }
     document.getElementById('camLbl').textContent = `Konum: ${cam.x.toFixed(2)}, ${cam.y.toFixed(2)}, ${cam.z.toFixed(2)} m • Yön: ${Math.round(((cam.yaw * 180 / Math.PI) % 360 + 360) % 360)}°`;
     requestAnimationFrame(frame);

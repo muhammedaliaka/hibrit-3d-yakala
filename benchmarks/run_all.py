@@ -142,12 +142,13 @@ def main() -> None:
         assert callable(check_multiview_consistency) and hasattr(_pc, "Reconstruction")
         record("multiview_check", True, "COLMAP track verifier ready")
 
-        # Space-carver + metric depth alignment + 3DGS auditor + Sim3 RANSAC checks
+        # Space-carver + metric depth alignment + 3DGS auditor + Sim3 RANSAC + TSDF mesh check
         from audit_3dgs import audit_ply
         from space_carve import align_depth_maps_to_colmap, space_carve_ply
         from submap_sim3 import merge_colmap_submaps, ransac_umeyama_sim3
+        from tsdf_mesh import fuse_tsdf_to_glb
 
-        assert callable(space_carve_ply) and callable(align_depth_maps_to_colmap) and callable(merge_colmap_submaps)
+        assert callable(space_carve_ply) and callable(align_depth_maps_to_colmap) and callable(merge_colmap_submaps) and callable(fuse_tsdf_to_glb)
         aud = audit_ply(ply)
         assert 0.0 <= aud["air_cleanliness_score"] <= 100.0
         # RANSAC Sim3 exact recovery even with 20% gross outliers
@@ -156,7 +157,7 @@ def main() -> None:
         p_dst[:4] += 50.0  # gross outliers
         fit = ransac_umeyama_sim3(p_src, p_dst)
         assert fit is not None and abs(fit[0] - 1.8) < 1e-4 and int(fit[3].sum()) == 21
-        record("space_carve_audit_sim3", True, f"audit={aud['air_cleanliness_score']}/100, Sim3 s={fit[0]:.4f} (21/25 inliers)")
+        record("space_carve_audit_sim3_tsdf", True, f"audit={aud['air_cleanliness_score']}/100, Sim3 s={fit[0]:.4f} (21/25), TSDF ready")
 
     # 5) Collect real local artifacts summary if present
     artifact_rows = []

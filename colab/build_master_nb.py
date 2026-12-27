@@ -384,6 +384,13 @@ kompakt_splat = OUT_3DGS / 'ODA_3DGS_KOMPAKT.splat'
 mesh_glb = OUT_3DGS / 'ODA_MESH.glb'
 !python /content/hibrit/hybrid/compress_splat.py "{ply}" "{kompakt_splat}" --min-opacity 0.08 --max-gaussians 440000
 !python /content/hibrit/hybrid/export_mesh.py "{ply}" "{mesh_glb}" --min-opacity 0.25 --max-surfels 60000
+if Path('/content/oda_depths').is_dir():
+    !pip install -q --no-warn-conflicts scikit-image
+    d_sp_m = OUT_3DGS / 'undistorted' / 'sparse'
+    if not (d_sp_m / 'cameras.bin').exists() and not (d_sp_m / 'cameras.txt').exists():
+        d_sp_m = (TRAIN_DATA / 'sparse' / '0') if (TRAIN_DATA / 'sparse' / '0').is_dir() else (TRAIN_DATA / 'sparse')
+    d_img_m = OUT_3DGS / 'undistorted' / 'images' if (OUT_3DGS / 'undistorted' / 'images').is_dir() else (TRAIN_DATA / 'images')
+    !python /content/hibrit/hybrid/tsdf_mesh.py --sparse "{d_sp_m}" --images "{d_img_m}" --depths /content/oda_depths --out "{OUT_3DGS}/ODA_TSDF_MESH.glb" --floor-to-ceiling-m {scale_m if scale_m > 0 else 2.70} --voxel-res 112 --min-weight 2.5
 
 # Otomatik 360° kapsama & Gaussian eksiklik raporu
 try:

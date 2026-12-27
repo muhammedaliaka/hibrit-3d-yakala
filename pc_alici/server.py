@@ -523,6 +523,9 @@ def carve_session_floaters(session_dir: Path) -> dict[str, Any]:
 
     subprocess.run([py, str(ROOT / "hybrid" / "compress_splat.py"), str(ply_out), str(splat_out), "--min-opacity", "0.10", "--max-gaussians", "380000"], capture_output=True, text=True, timeout=120)
     subprocess.run([py, str(ROOT / "hybrid" / "export_mesh.py"), str(ply_out), str(glb_out), "--min-opacity", "0.25", "--max-surfels", "60000"], capture_output=True, text=True, timeout=120)
+    tsdf_glb = out_dir / "ODA_TSDF_MESH.glb"
+    if sparse_dir.is_dir() and img_dir.is_dir() and depths_dir.is_dir() and any(depths_dir.glob("*.npy")):
+        subprocess.run([py, str(ROOT / "hybrid" / "tsdf_mesh.py"), "--sparse", str(sparse_dir), "--images", str(img_dir), "--depths", str(depths_dir), "--out", str(tsdf_glb), "--voxel-res", "112", "--min-weight", "2.5"], capture_output=True, text=True, timeout=120)
     subprocess.run([py, str(ROOT / "hybrid" / "audit_3dgs.py"), str(ply_out), "--report", str(audit_rep)], capture_output=True, text=True, timeout=90)
     aud = json.loads(audit_rep.read_text(encoding="utf-8")) if audit_rep.is_file() else {}
     return {
@@ -564,6 +567,7 @@ def list_sessions() -> list[dict[str, Any]]:
         has_kompakt_splat = find_session_file(d, "ODA_3DGS_KOMPAKT.splat") is not None
         has_havasiz_splat = find_session_file(d, "ODA_3DGS_HAVASIZ_KOMPAKT.splat") is not None
         has_mesh_glb = find_session_file(d, "ODA_MESH.glb") is not None
+        has_tsdf_glb = find_session_file(d, "ODA_TSDF_MESH.glb") is not None
         has_masked_zip = find_session_file(d, "ODA_V2_ULTRA_MASKELI_HAZIR.zip") is not None
         has_v3_zip = find_session_file(d, "ODA_COLMAP_GSPLAT_V3_HAZIR.zip") is not None
         has_v2_zip = any(recon_dir.glob("ODA_COLMAP_GSPLAT*.zip"))
@@ -587,6 +591,7 @@ def list_sessions() -> list[dict[str, Any]]:
             "has_kompakt_splat": has_kompakt_splat,
             "has_havasiz_splat": has_havasiz_splat,
             "has_mesh_glb": has_mesh_glb,
+            "has_tsdf_glb": has_tsdf_glb,
             "has_masked_zip": has_masked_zip,
             "has_v3_zip": has_v3_zip,
             "has_colmap_zip": has_v2_zip,
@@ -791,7 +796,8 @@ async function loadSessions() {{
           ${{s.has_clean_ply ? `<a class="btn" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_3DGS_TEMIZ.ply">⬇ Temiz 3DGS .ply</a>` : ''}}
           ${{s.has_supersplat_ply ? `<a class="btn primary" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_3DGS_SUPERSPLAT.ply">⬇ SuperSplat .ply (Düz)</a>` : (s.has_metric_ply ? `<a class="btn primary" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_3DGS_METRIK.ply">⬇ Metrik .ply</a>` : '')}}
           ${{s.has_havasiz_splat ? `<a class="btn primary" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_3DGS_HAVASIZ_KOMPAKT.splat">✨ Havasız .splat (Işın Oymalı)</a>` : (s.has_kompakt_splat ? `<a class="btn" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_3DGS_KOMPAKT.splat">⚡ Mobil .splat</a>` : '')}}
-          ${{s.has_mesh_glb ? `<a class="btn" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_MESH.glb">🧊 Mesh .glb</a>` : ''}}
+          ${{s.has_tsdf_glb ? `<a class="btn primary" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_TSDF_MESH.glb">🏛 Katı Oda Mesh (.glb)</a>` : ''}}
+          ${{s.has_mesh_glb ? `<a class="btn" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_MESH.glb">🧊 Surfel .glb</a>` : ''}}
           ${{s.has_clean_ply ? `<button onclick="runMetricScale('${{esc(s.session_id)}}', '${{esc(s.ref_scale_m || '')}}', this)">📏 Metrik Ölçekle</button>` : ''}}
           ${{s.has_clean_ply ? `<button onclick="runCarve('${{esc(s.session_id)}}', this)">🧹 Işın Oymalı Temizle</button>` : ''}}
           ${{s.has_v3_zip ? `<a class="btn primary" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_COLMAP_GSPLAT_V3_HAZIR.zip">🚀 v3 Colab ZIP (33MB)</a><a class="btn" href="https://colab.research.google.com/github/muhammedaliaka/hibrit-3d-yakala/blob/main/colab/TEK_TIK_3DGS.ipynb" target="_blank">⚡ Colab L4 Aç</a>` : (s.has_masked_zip ? `<a class="btn primary" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_V2_ULTRA_MASKELI_HAZIR.zip">⬇ Ultra+Maskeli ZIP</a>` : '')}}
@@ -911,7 +917,7 @@ class YakalaHandler(BaseHTTPRequestHandler):
             fname = safe_filename(urllib.parse.unquote(rest[1]))
             allowed = {
                 "ODA_3D_ONIZLEME.html", "EKSIKLIK_ANALIZ_RAPORU.html", "ODA_3DGS_TEMIZ.ply", "ODA_3DGS_METRIK.ply", "ODA_3DGS_SUPERSPLAT.ply",
-                "ODA_3DGS_SH0.ply", "ODA_3DGS_KOMPAKT.splat", "ODA_3DGS_HAVASIZ_TEMIZ.ply", "ODA_3DGS_HAVASIZ_KOMPAKT.splat", "ODA_MESH.glb",
+                "ODA_3DGS_SH0.ply", "ODA_3DGS_KOMPAKT.splat", "ODA_3DGS_HAVASIZ_TEMIZ.ply", "ODA_3DGS_HAVASIZ_KOMPAKT.splat", "ODA_MESH.glb", "ODA_TSDF_MESH.glb",
                 "ODA_3DGS_MODELI.ply", "room_points.ply", "ODA_COLMAP_GSPLAT_HAZIR.zip",
                 "ODA_COLMAP_GSPLAT_V2_HAZIR.zip", "ODA_COLMAP_GSPLAT_V3_HAZIR.zip", "ODA_V2_ULTRA_HAZIR.zip", "ODA_V2_ULTRA_MASKELI_HAZIR.zip", "ODA_V3_FUSED_HAZIR.zip",
                 "completeness_report.json", "report.json", "metric_scale_report.json", "occlusion_preview.jpg", "occlusion_report.json",

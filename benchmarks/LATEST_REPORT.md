@@ -2,7 +2,7 @@
 
 | Kontrol | Durum | Detay |
 |---|---|---|
-| `py_compile` | ✅ | 31 Python files |
+| `py_compile` | ✅ | 32 Python files |
 | `colab_notebooks` | ✅ | 3 notebooks valid JSON |
 | `js_syntax` | ✅ | 4 JS files |
 | `metric_scale_ransac` | ✅ | RMSE=0.0 cm, inliers=120 |
@@ -13,7 +13,7 @@
 | `mask_occluders` | ✅ | 3 mixed-size frames OK |
 | `camera_model_select` | ✅ | 5 distortion models OK |
 | `multiview_check` | ✅ | COLMAP track verifier ready |
-| `space_carve_audit_sim3` | ✅ | audit=100.0/100, Sim3 s=1.8000 (21/25 inliers) |
+| `space_carve_audit_sim3_tsdf` | ✅ | audit=100.0/100, Sim3 s=1.8000 (21/25), TSDF ready |
 
 ## Yerel Gerçek Veri Sonuçları
 

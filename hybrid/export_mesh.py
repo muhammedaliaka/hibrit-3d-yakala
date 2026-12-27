@@ -24,8 +24,14 @@ from metric_scale import _read_ply_vertices  # noqa: E402
 C0 = 0.28209479177387814
 
 
-def write_glb_mesh(out_glb: Path, positions: np.ndarray, colors_u8: np.ndarray, indices: np.ndarray) -> dict:
-    """Write a valid binary glTF 2.0 (.glb) file with POSITION, COLOR_0, and uint32 indices."""
+def write_glb_mesh(
+    out_glb: Path,
+    positions: np.ndarray,
+    colors_u8: np.ndarray,
+    indices: np.ndarray,
+    normals: np.ndarray | None = None,
+) -> dict:
+    """Write a valid binary glTF 2.0 (.glb) file with POSITION, COLOR_0, optional NORMAL, and uint32 indices."""
     pos = np.ascontiguousarray(positions, dtype="<f4")
     col = np.ascontiguousarray(colors_u8, dtype="u1")
     idx = np.ascontiguousarray(indices.reshape(-1), dtype="<u4")
@@ -38,16 +44,38 @@ def write_glb_mesh(out_glb: Path, positions: np.ndarray, colors_u8: np.ndarray, 
         rem = (-len(b)) % 4
         return b + (b"\x00" * rem)
 
-    off0 = 0
     b0 = pad4(p_bytes)
-    off1 = len(b0)
     b1 = pad4(c_bytes)
-    off2 = off1 + len(b1)
     b2 = pad4(i_bytes)
-    bin_blob = b0 + b1 + b2
+    off0 = 0
+    off1 = len(b0)
+    off2 = off1 + len(b1)
 
+    attrs = {"POSITION": 0, "COLOR_0": 1}
+    buffer_views = [
+        {"buffer": 0, "byteOffset": off0, "byteLength": len(p_bytes), "target": 34962},
+        {"buffer": 0, "byteOffset": off1, "byteLength": len(c_bytes), "target": 34962},
+        {"buffer": 0, "byteOffset": off2, "byteLength": len(i_bytes), "target": 34963},
+    ]
     pmin = pos.min(axis=0).tolist()
     pmax = pos.max(axis=0).tolist()
+    accessors = [
+        {"bufferView": 0, "componentType": 5126, "count": len(pos), "type": "VEC3", "min": pmin, "max": pmax},
+        {"bufferView": 1, "componentType": 5121, "normalized": True, "count": len(col), "type": "VEC3"},
+        {"bufferView": 2, "componentType": 5125, "count": len(idx), "type": "SCALAR"},
+    ]
+    bin_parts = [b0, b1, b2]
+
+    if normals is not None:
+        nrm = np.ascontiguousarray(normals, dtype="<f4")
+        n_bytes = nrm.tobytes()
+        off3 = off2 + len(b2)
+        buffer_views.append({"buffer": 0, "byteOffset": off3, "byteLength": len(n_bytes), "target": 34962})
+        accessors.append({"bufferView": 3, "componentType": 5126, "count": len(nrm), "type": "VEC3"})
+        attrs["NORMAL"] = 3
+        bin_parts.append(pad4(n_bytes))
+
+    bin_blob = b"".join(bin_parts)
 
     gltf = {
         "asset": {"version": "2.0", "generator": "Hibrit-3D-Yakala export_mesh.py"},
@@ -55,26 +83,18 @@ def write_glb_mesh(out_glb: Path, positions: np.ndarray, colors_u8: np.ndarray, 
         "scenes": [{"nodes": [0]}],
         "nodes": [{"mesh": 0, "name": "Room3D"}],
         "materials": [{
-            "pbrMetallicRoughness": {"metallicFactor": 0.0, "roughnessFactor": 0.9},
+            "pbrMetallicRoughness": {"metallicFactor": 0.0, "roughnessFactor": 0.88},
             "doubleSided": True,
         }],
         "meshes": [{
             "primitives": [{
-                "attributes": {"POSITION": 0, "COLOR_0": 1},
+                "attributes": attrs,
                 "indices": 2,
                 "material": 0,
             }]
         }],
-        "bufferViews": [
-            {"buffer": 0, "byteOffset": off0, "byteLength": len(p_bytes), "target": 34962},
-            {"buffer": 0, "byteOffset": off1, "byteLength": len(c_bytes), "target": 34962},
-            {"buffer": 0, "byteOffset": off2, "byteLength": len(i_bytes), "target": 34963},
-        ],
-        "accessors": [
-            {"bufferView": 0, "componentType": 5126, "count": len(pos), "type": "VEC3", "min": pmin, "max": pmax},
-            {"bufferView": 1, "componentType": 5121, "normalized": True, "count": len(col), "type": "VEC3"},
-            {"bufferView": 2, "componentType": 5125, "count": len(idx), "type": "SCALAR"},
-        ],
+        "bufferViews": buffer_views,
+        "accessors": accessors,
         "buffers": [{"byteLength": len(bin_blob)}],
     }
 
