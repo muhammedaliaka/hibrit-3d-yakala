@@ -2,8 +2,8 @@
 
 | Kontrol | Durum | Detay |
 |---|---|---|
-| `py_compile` | ✅ | 33 Python files |
-| `colab_notebooks` | ✅ | 3 notebooks valid JSON |
+| `py_compile` | ✅ | 36 Python files |
+| `colab_notebooks` | ✅ | 4 notebooks valid JSON |
 | `js_syntax` | ✅ | 4 JS files |
 | `metric_scale_ransac` | ✅ | RMSE=0.0 cm, inliers=120 |
 | `compress_splat` | ✅ | splat=9.49x, sh0=4.42x |
@@ -16,6 +16,8 @@
 | `space_carve_audit_sim3_tsdf` | ✅ | audit=100.0/100, Sim3 s=1.8000 (21/25), merge_submaps & TSDF ready |
 | `v4_security_and_scale_cfg` | ✅ | Origin IP allowlist (spoof blocked) + dynamic ceiling height OK |
 | `floorplan_svg` | ✅ | 4.08x3.11 m (12.7 m2), 3.5 KB |
+| `equirect_split_360` | ✅ | indoor8 cov=100.0%, 8 views, seam_diff=1.27 |
+| `feedforward_prep` | ✅ | L4 cap=181 views, reg=2/3 (NaN dropped), fx=200px, pts=64 |
 
 ## Yerel Gerçek Veri Sonuçları
 

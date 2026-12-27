@@ -204,6 +204,59 @@ def main() -> None:
         assert 3.4 <= fp_rep["width_m"] <= 4.4 and 2.5 <= fp_rep["length_m"] <= 3.5 or (3.4 <= fp_rep["length_m"] <= 4.4 and 2.5 <= fp_rep["width_m"] <= 3.5), fp_rep
         record("floorplan_svg", True, f"{fp_rep['width_m']}x{fp_rep['length_m']} m ({fp_rep['area_m2']} m2), {fp_rep['size_kb']} KB")
 
+        # v4.4 360° equirectangular seamless splitter test (pure NumPy/OpenCV — CI-safe!)
+        from equirect_split import estimate_sphere_coverage_pct, is_equirectangular, split_equirect_source
+        assert is_equirectangular(4096, 2048) is True and is_equirectangular(1920, 1080) is False
+        cov8 = estimate_sphere_coverage_pct("indoor8")
+        assert cov8 >= 98.5, f"indoor8 coverage too low: {cov8}"
+        eq = np.zeros((256, 512, 3), dtype=np.uint8)
+        xs = np.linspace(0, 2.0 * math.pi, 512, endpoint=False)
+        # Continuous periodic color wave across the ±180° seam to verify zero tear!
+        eq[:, :, 0] = (127 + 100 * np.sin(xs))[None, :].astype(np.uint8)
+        eq[:, :, 1] = (127 + 100 * np.cos(xs))[None, :].astype(np.uint8)
+        eq[:, :, 2] = np.linspace(40, 210, 256)[:, None].astype(np.uint8)
+        eq_path = tp / "pano_test.png"
+        cv2.imwrite(str(eq_path), eq)
+        eq_out = tp / "eq_split"
+        eq_rep = split_equirect_source(eq_path, eq_out, preset="indoor8", out_size=128)
+        assert eq_rep["total_images"] == 8 and (eq_out / "rig_priors.json").is_file()
+        back = cv2.imread(str(eq_out / "images" / "pano_0000_y180.jpg"))
+        mid_diff = float(np.mean(np.abs(back[:, 63].astype(np.float32) - back[:, 64].astype(np.float32))))
+        assert mid_diff < 5.0, f"Seam tear detected across ±180° wrap: {mid_diff}"
+        record("equirect_split_360", True, f"indoor8 cov={cov8}%, 8 views, seam_diff={mid_diff:.2f}")
+
+        # v4.4 FeedForward VRAM budget + NPZ -> pycolmap sparse/0 bridge test (CI-safe!)
+        import pycolmap as _pc
+        from feedforward_prep import estimate_feedforward_budget, predictions_to_colmap
+        bud = estimate_feedforward_budget(22.0, "vggt-omega", resolution=512, views_per_panorama=7)
+        assert 100 <= bud["safe_max_views"] <= 220 and 0.25 <= bud["recommended_360_fps_for_20s"] <= 2.0, bud
+        ff_imgs = tp / "ff_imgs"
+        ff_imgs.mkdir()
+        ff_names = []
+        for idx in range(3):
+            nm = f"f_{idx:02d}.jpg"
+            cv2.imwrite(str(ff_imgs / nm), np.full((256, 256, 3), 120 + idx * 10, dtype=np.uint8))
+            ff_names.append(nm)
+        ext = np.repeat(np.eye(3, 4, dtype=np.float64)[None], 3, axis=0)
+        ext[0, :3, :3] *= 1.02  # slightly non-orthogonal network output
+        ext[0, :, 3] = [0.1, 0.0, 0.5]
+        ext[1, :, 3] = [np.nan, 0.0, 0.0]  # NaN pose must be safely rejected
+        ext[2, :, 3] = [-0.2, 0.0, 1.0]
+        # Intrinsics predicted at 128x128 must cleanly rescale 2x to 256x256
+        K128 = np.array([[100.0, 0.0, 64.0], [0.0, 100.0, 64.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+        pts = np.vstack([rng.uniform(-1.0, 1.0, (80, 3)), np.array([[np.nan, 0.0, 0.0], [999.0, 999.0, 999.0]])])
+        conf = np.concatenate([rng.uniform(0.5, 1.0, 80), np.array([1.0, 1.0])])
+        rgb = rng.uniform(0.0, 1.0, (82, 3))
+        ff_out = tp / "ff_colmap"
+        ff_rep = predictions_to_colmap(ff_imgs, ff_out, ext, K128, pts, rgb, conf, ff_names, conf_percentile=20.0)
+        recon_chk = _pc.Reconstruction(str(ff_out / "sparse" / "0"))
+        assert recon_chk.num_reg_images() == 2 and recon_chk.num_cameras() == 1
+        cam_chk = next(iter(recon_chk.cameras.values()))
+        assert cam_chk.model.name == "PINHOLE" and abs(float(cam_chk.params[0]) - 200.0) < 0.5, cam_chk.params
+        assert 40 <= recon_chk.num_points3D() <= 70, recon_chk.num_points3D()
+        assert ff_rep["skipped_invalid_poses"] == 1
+        record("feedforward_prep", True, f"L4 cap={bud['safe_max_views']} views, reg=2/3 (NaN dropped), fx=200px, pts={recon_chk.num_points3D()}")
+
     # 5) Collect real local artifacts summary if present
     artifact_rows = []
     sess_root = ROOT / "gelen_oturumlar"

@@ -2,12 +2,12 @@
   {
     "check": "py_compile",
     "ok": true,
-    "detail": "33 Python files"
+    "detail": "36 Python files"
   },
   {
     "check": "colab_notebooks",
     "ok": true,
-    "detail": "3 notebooks valid JSON"
+    "detail": "4 notebooks valid JSON"
   },
   {
     "check": "js_syntax",
@@ -68,5 +68,15 @@
     "check": "floorplan_svg",
     "ok": true,
     "detail": "4.08x3.11 m (12.7 m2), 3.5 KB"
+  },
+  {
+    "check": "equirect_split_360",
+    "ok": true,
+    "detail": "indoor8 cov=100.0%, 8 views, seam_diff=1.27"
+  },
+  {
+    "check": "feedforward_prep",
+    "ok": true,
+    "detail": "L4 cap=181 views, reg=2/3 (NaN dropped), fx=200px, pts=64"
   }
 ]
