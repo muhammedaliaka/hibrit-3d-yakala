@@ -576,6 +576,8 @@ def carve_session_floaters(session_dir: Path) -> dict[str, Any]:
         if masks_dir.is_dir():
             cmd_t.extend(["--masks", str(masks_dir)])
         subprocess.run(cmd_t, capture_output=True, text=True, timeout=180)
+        if tsdf_glb.is_file():
+            subprocess.run([py, str(ROOT / "hybrid" / "floorplan_svg.py"), str(tsdf_glb), str(out_dir / "ODA_KAT_PLANI.svg")], capture_output=True, text=True, timeout=60)
     subprocess.run([py, str(ROOT / "hybrid" / "audit_3dgs.py"), str(ply_out), "--report", str(audit_rep)], capture_output=True, text=True, timeout=90)
     aud = json.loads(audit_rep.read_text(encoding="utf-8")) if audit_rep.is_file() else {}
     return {
@@ -619,6 +621,7 @@ def list_sessions() -> list[dict[str, Any]]:
         has_havasiz_splat = find_session_file(d, "ODA_3DGS_HAVASIZ_KOMPAKT.splat") is not None
         has_mesh_glb = find_session_file(d, "ODA_MESH.glb") is not None
         has_tsdf_glb = find_session_file(d, "ODA_TSDF_MESH.glb") is not None
+        has_floorplan_svg = find_session_file(d, "ODA_KAT_PLANI.svg") is not None
         has_masked_zip = find_session_file(d, "ODA_V2_ULTRA_MASKELI_HAZIR.zip") is not None
         has_v3_zip = find_session_file(d, "ODA_COLMAP_GSPLAT_V3_HAZIR.zip") is not None
         has_v2_zip = any(recon_dir.glob("ODA_COLMAP_GSPLAT*.zip"))
@@ -643,6 +646,7 @@ def list_sessions() -> list[dict[str, Any]]:
             "has_havasiz_splat": has_havasiz_splat,
             "has_mesh_glb": has_mesh_glb,
             "has_tsdf_glb": has_tsdf_glb,
+            "has_floorplan_svg": has_floorplan_svg,
             "has_masked_zip": has_masked_zip,
             "has_v3_zip": has_v3_zip,
             "has_colmap_zip": has_v2_zip,
@@ -848,6 +852,7 @@ async function loadSessions() {{
           ${{s.has_supersplat_ply ? `<a class="btn primary" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_3DGS_SUPERSPLAT.ply">⬇ SuperSplat .ply (Düz)</a>` : (s.has_metric_ply ? `<a class="btn primary" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_3DGS_METRIK.ply">⬇ Metrik .ply</a>` : '')}}
           ${{s.has_havasiz_splat ? `<a class="btn primary" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_3DGS_HAVASIZ_KOMPAKT.splat">✨ Havasız .splat (Işın Oymalı)</a>` : (s.has_kompakt_splat ? `<a class="btn" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_3DGS_KOMPAKT.splat">⚡ Mobil .splat</a>` : '')}}
           ${{s.has_tsdf_glb ? `<a class="btn primary" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_TSDF_MESH.glb">🏛 Katı Oda Mesh (.glb)</a>` : ''}}
+          ${{s.has_floorplan_svg ? `<a class="btn" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_KAT_PLANI.svg" target="_blank">🗺️ Kat Planı (.svg)</a>` : ''}}
           ${{s.has_mesh_glb ? `<a class="btn" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_MESH.glb">🧊 Surfel .glb</a>` : ''}}
           ${{s.has_clean_ply ? `<button onclick="runMetricScale('${{esc(s.session_id)}}', '${{esc(s.ref_scale_m || '')}}', this)">📏 Metrik Ölçekle</button>` : ''}}
           ${{s.has_clean_ply ? `<button onclick="runCarve('${{esc(s.session_id)}}', this)">🧹 Işın Oymalı Temizle</button>` : ''}}
@@ -988,7 +993,7 @@ class YakalaHandler(BaseHTTPRequestHandler):
             fname = safe_filename(urllib.parse.unquote(rest[1]))
             allowed = {
                 "ODA_3D_ONIZLEME.html", "EKSIKLIK_ANALIZ_RAPORU.html", "ODA_3DGS_TEMIZ.ply", "ODA_3DGS_METRIK.ply", "ODA_3DGS_SUPERSPLAT.ply",
-                "ODA_3DGS_SH0.ply", "ODA_3DGS_KOMPAKT.splat", "ODA_3DGS_HAVASIZ_TEMIZ.ply", "ODA_3DGS_HAVASIZ_KOMPAKT.splat", "ODA_MESH.glb", "ODA_TSDF_MESH.glb",
+                "ODA_3DGS_SH0.ply", "ODA_3DGS_KOMPAKT.splat", "ODA_3DGS_HAVASIZ_TEMIZ.ply", "ODA_3DGS_HAVASIZ_KOMPAKT.splat", "ODA_MESH.glb", "ODA_TSDF_MESH.glb", "ODA_KAT_PLANI.svg",
                 "ODA_3DGS_MODELI.ply", "room_points.ply", "ODA_COLMAP_GSPLAT_HAZIR.zip",
                 "ODA_COLMAP_GSPLAT_V2_HAZIR.zip", "ODA_COLMAP_GSPLAT_V3_HAZIR.zip", "ODA_V2_ULTRA_HAZIR.zip", "ODA_V2_ULTRA_MASKELI_HAZIR.zip", "ODA_V3_FUSED_HAZIR.zip",
                 "completeness_report.json", "report.json", "metric_scale_report.json", "occlusion_preview.jpg", "occlusion_report.json",
@@ -1006,6 +1011,7 @@ class YakalaHandler(BaseHTTPRequestHandler):
                 else "application/json; charset=utf-8" if fname.endswith(".json")
                 else "image/jpeg" if fname.endswith((".jpg", ".jpeg"))
                 else "model/gltf-binary" if fname.endswith(".glb")
+                else "image/svg+xml; charset=utf-8" if fname.endswith(".svg")
                 else "application/octet-stream"
             )
             extra = {"Content-Disposition": f'attachment; filename="{fname}"'} if fname.endswith((".ply", ".zip")) else None

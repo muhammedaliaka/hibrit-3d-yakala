@@ -24,6 +24,92 @@ from metric_scale import compute_scale_from_points, ransac_floor_plane_y, rodrig
 from seed_densify import fit_scale_shift_robust  # noqa: E402
 
 
+def remove_small_mesh_components(
+    verts: np.ndarray,
+    cols_u8: np.ndarray,
+    faces: np.ndarray,
+    min_ratio: float = 0.01,
+    min_verts: int = 250,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict]:
+    """Keep only the main room shell & large valid components; delete tiny floating sawtooth shards."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    n = len(verts)
+    if n < 100 or len(faces) < 20:
+        return verts, cols_u8, faces, {"components_before": 1, "shards_removed": 0, "shard_verts_removed": 0}
+    rows = np.concatenate([faces[:, 0], faces[:, 1], faces[:, 2]])
+    cols = np.concatenate([faces[:, 1], faces[:, 2], faces[:, 0]])
+    adj = coo_matrix((np.ones(len(rows), dtype=np.int8), (rows, cols)), shape=(n, n))
+    n_comp, labels = connected_components(adj, directed=False)
+    sizes = np.bincount(labels)
+    largest = int(sizes.max())
+    keep_thr = max(min_verts, int(largest * min_ratio))
+    keep_c = sizes >= keep_thr
+    v_keep = keep_c[labels]
+    f_keep = v_keep[faces[:, 0]] & v_keep[faces[:, 1]] & v_keep[faces[:, 2]]
+    if int(f_keep.sum()) < 20:
+        return verts, cols_u8, faces, {"components_before": int(n_comp), "shards_removed": 0, "shard_verts_removed": 0}
+
+    old_idx = np.flatnonzero(v_keep)
+    remap = np.full(n, -1, dtype=np.int32)
+    remap[old_idx] = np.arange(len(old_idx), dtype=np.int32)
+    v_out = verts[old_idx]
+    c_out = cols_u8[old_idx]
+    f_out = remap[faces[f_keep]]
+    return v_out, c_out, f_out, {
+        "components_before": int(n_comp),
+        "kept_components": int(keep_c.sum()),
+        "shards_removed": int(n_comp - keep_c.sum()),
+        "shard_verts_removed": int(n - len(old_idx)),
+    }
+
+
+def taubin_smooth_mesh(
+    verts: np.ndarray,
+    faces: np.ndarray,
+    iters: int = 4,
+    lam: float = 0.45,
+    mu: float = -0.47,
+) -> np.ndarray:
+    """Volume-preserving Taubin smoothing (kills marching-cubes stair-stepping without shrinking walls!)."""
+    from scipy.sparse import coo_matrix
+
+    n = len(verts)
+    if n < 50 or len(faces) < 20 or iters <= 0:
+        return verts
+    i0, i1, i2 = faces[:, 0], faces[:, 1], faces[:, 2]
+    rows = np.concatenate([i0, i1, i1, i2, i2, i0])
+    cols = np.concatenate([i1, i0, i2, i1, i0, i2])
+    adj = coo_matrix((np.ones(len(rows), dtype=np.float32), (rows, cols)), shape=(n, n)).tocsr()
+    adj.sum_duplicates()
+    adj.data[:] = 1.0
+    deg = np.asarray(adj.sum(axis=1)).ravel()
+    inv_deg = np.where(deg > 0, 1.0 / np.maximum(deg, 1.0), 0.0).astype(np.float32)
+
+    v = verts.astype(np.float32, copy=True)
+    for _ in range(iters):
+        avg = (adj @ v) * inv_deg[:, None]
+        v += lam * (avg - v)
+        avg = (adj @ v) * inv_deg[:, None]
+        v += mu * (avg - v)
+    return v
+
+
+def compute_vertex_normals(verts: np.ndarray, faces: np.ndarray) -> np.ndarray:
+    """Compute exact area-weighted smooth vertex normals from triangle geometry."""
+    nrm = np.zeros_like(verts, dtype=np.float64)
+    v0 = verts[faces[:, 0]].astype(np.float64)
+    v1 = verts[faces[:, 1]].astype(np.float64)
+    v2 = verts[faces[:, 2]].astype(np.float64)
+    fn = np.cross(v1 - v0, v2 - v0)
+    np.add.at(nrm, faces[:, 0], fn)
+    np.add.at(nrm, faces[:, 1], fn)
+    np.add.at(nrm, faces[:, 2], fn)
+    ln = np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-8)
+    return (nrm / ln).astype(np.float32)
+
+
 def fuse_tsdf_to_glb(
     sparse_dir: Path,
     img_dir: Path,
@@ -36,6 +122,7 @@ def fuse_tsdf_to_glb(
     mask_dir: Path | None = None,
     glare_weight: float = 0.35,
     close_holes: bool = True,
+    smooth_iters: int = 4,
 ) -> dict:
     from scipy.ndimage import binary_closing, gaussian_filter
     from skimage.measure import marching_cubes
@@ -236,9 +323,19 @@ def fuse_tsdf_to_glb(
     vk = np.clip(np.rint((verts[:, 2] - bmin[2]) / vox_size).astype(np.int32), 0, nz - 1)
     cols_u8 = np.clip(cvol[vi, vj, vk], 0, 255).astype(np.uint8)
 
+    # Remove all tiny disconnected floating sawtooth shards (keeps main room shell clean!)
+    verts, cols_u8, faces, comp_info = remove_small_mesh_components(verts, cols_u8, faces, min_ratio=0.01, min_verts=250)
+
+    # Volume-preserving Taubin smoothing removes 4 cm voxel stair-steps on walls/furniture
+    if smooth_iters > 0:
+        verts = taubin_smooth_mesh(verts, faces, iters=smooth_iters)
+
     # Shift floor cleanly to Y = 0 using RANSAC on bottom vertices
     floor_y, floor_rmse_cm, floor_inl = ransac_floor_plane_y(verts.astype(np.float64), tol=0.04)
     verts[:, 1] -= float(floor_y)
+
+    # Recompute exact area-weighted smooth normals after shard removal & smoothing
+    normals = compute_vertex_normals(verts, faces)
 
     # Flip normals inward toward room interior if majority point outward (indoor shell viewing!)
     room_c = np.median(verts, axis=0)
@@ -247,18 +344,16 @@ def fuse_tsdf_to_glb(
         normals = -normals
         faces = faces[:, [0, 2, 1]]
 
-    # Normalize normals safely
-    nrm_l = np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-8)
-    normals = (normals / nrm_l).astype(np.float32)
-
     info = write_glb_mesh(out_glb, verts, cols_u8, faces, normals=normals)
     return {
-        "engine": "tsdf-marching-cubes-v2",
+        "engine": "tsdf-marching-cubes-v2.1",
         "fused_views": fused_views,
         "voxel_grid": [nx, ny, nz],
         "voxel_size_cm": round(vox_size * 100.0, 2),
         "glare_downweighted_pct": round(100.0 * glare_px_total / max(1, valid_px_total), 2),
         "closed_gap_voxels": closed_voxels,
+        "smooth_iters": smooth_iters,
+        **comp_info,
         "floor_rmse_cm": round(floor_rmse_cm, 2),
         "floor_inliers": int(floor_inl),
         "bounds_min_m": [round(float(x), 2) for x in verts.min(axis=0)],
@@ -280,6 +375,7 @@ def main() -> None:
     ap.add_argument("--work-max-side", type=int, default=360)
     ap.add_argument("--glare-weight", type=float, default=0.35)
     ap.add_argument("--no-close-holes", action="store_true")
+    ap.add_argument("--smooth-iters", type=int, default=4)
     ap.add_argument("--masks", type=Path, default=None)
     args = ap.parse_args()
 
@@ -292,6 +388,7 @@ def main() -> None:
         mask_dir=args.masks,
         glare_weight=args.glare_weight,
         close_holes=not args.no_close_holes,
+        smooth_iters=args.smooth_iters,
     )
     print(json.dumps(rep, indent=2))
 

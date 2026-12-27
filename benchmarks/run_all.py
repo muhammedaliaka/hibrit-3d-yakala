@@ -186,6 +186,24 @@ def main() -> None:
         assert abs(_srv.resolve_floor_to_ceiling_m(s_dir, r_dir) - 3.40) < 1e-6
         record("v4_security_and_scale_cfg", True, "Origin IP allowlist (spoof blocked) + dynamic ceiling height OK")
 
+        # v4.3 architectural metric floor plan SVG test (pure NumPy/OpenCV — runs in CI!)
+        from floorplan_svg import generate_floorplan_svg
+        from export_mesh import write_glb_mesh
+        room_v = np.vstack([
+            np.column_stack([rng.uniform(-2.0, 2.0, 400), rng.uniform(1.1, 2.1, 400), np.full(400, -1.5)]),
+            np.column_stack([rng.uniform(-2.0, 2.0, 400), rng.uniform(1.1, 2.1, 400), np.full(400, 1.5)]),
+            np.column_stack([np.full(400, -2.0), rng.uniform(1.1, 2.1, 400), rng.uniform(-1.5, 1.5, 400)]),
+            np.column_stack([np.full(400, 2.0), rng.uniform(1.1, 2.1, 400), rng.uniform(-1.5, 1.5, 400)]),
+        ]).astype(np.float32)
+        room_c = np.full((len(room_v), 3), 200, dtype=np.uint8)
+        room_f = np.array([[0, 1, 2]], dtype=np.uint32)
+        test_glb = tp / "box.glb"
+        write_glb_mesh(test_glb, room_v, room_c, room_f)
+        fp_rep = generate_floorplan_svg(test_glb, tp / "plan.svg")
+        assert (tp / "plan.svg").is_file() and "<svg" in (tp / "plan.svg").read_text(encoding="utf-8")
+        assert 3.4 <= fp_rep["width_m"] <= 4.4 and 2.5 <= fp_rep["length_m"] <= 3.5 or (3.4 <= fp_rep["length_m"] <= 4.4 and 2.5 <= fp_rep["width_m"] <= 3.5), fp_rep
+        record("floorplan_svg", True, f"{fp_rep['width_m']}x{fp_rep['length_m']} m ({fp_rep['area_m2']} m2), {fp_rep['size_kb']} KB")
+
     # 5) Collect real local artifacts summary if present
     artifact_rows = []
     sess_root = ROOT / "gelen_oturumlar"

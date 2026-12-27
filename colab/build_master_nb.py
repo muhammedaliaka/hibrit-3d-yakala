@@ -395,6 +395,8 @@ if Path('/content/oda_depths').is_dir():
     d_img_m = OUT_3DGS / 'undistorted' / 'images' if (OUT_3DGS / 'undistorted' / 'images').is_dir() else (TRAIN_DATA / 'images')
     tsdf_mask_arg = '--masks /content/oda_masks' if MASK_ARG == '--mask-dir /content/oda_masks' else (f'--masks "{RECON_DIR}/masks"' if (RECON_DIR / 'masks').is_dir() else '')
     !python /content/hibrit/hybrid/tsdf_mesh.py --sparse "{d_sp_m}" --images "{d_img_m}" --depths /content/oda_depths --out "{OUT_3DGS}/ODA_TSDF_MESH.glb" --floor-to-ceiling-m {scale_m if scale_m > 0 else 2.70} --voxel-res 148 --min-weight 2.0 {tsdf_mask_arg}
+    if (OUT_3DGS / 'ODA_TSDF_MESH.glb').is_file():
+        !python /content/hibrit/hybrid/floorplan_svg.py "{OUT_3DGS}/ODA_TSDF_MESH.glb" "{OUT_3DGS}/ODA_KAT_PLANI.svg"
 
 # Otomatik 360° kapsama & Gaussian eksiklik raporu
 try:
