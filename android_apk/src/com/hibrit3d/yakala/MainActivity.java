@@ -3,7 +3,9 @@ package com.hibrit3d.yakala;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.content.ClipData;
+import android.content.ComponentCallbacks2;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
@@ -11,7 +13,7 @@ import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.view.TextureView;
+import android.view.SurfaceView;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
@@ -23,6 +25,7 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
+import android.view.Gravity;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -33,7 +36,7 @@ public class MainActivity extends Activity {
     private static final int REQ_FILE = 102;
 
     private WebView webView;
-    private TextureView cameraPreview;
+    private SurfaceView cameraPreview;
     private NativeCamera2Controller cam2;
     private LocalBridgeServer bridge;
     private ValueCallback<Uri[]> fileCallback;
@@ -61,14 +64,15 @@ public class MainActivity extends Activity {
             throw new RuntimeException("LocalBridgeServer start failed", e);
         }
 
-        // Background Layer: Native Camera2 hardware preview (4080x3060 photo / 1080p30 20Mbps MP4 / 0.6x ultra-wide!)
-        cameraPreview = new TextureView(this);
+        // Background Layer: ZERO-COPY HWComposer SurfaceView (replaces TextureView -> kills UI draw stalls & cuts Graphics RAM!)
+        cameraPreview = new SurfaceView(this);
         cam2 = new NativeCamera2Controller(this, cameraPreview);
         bridge.setCameraController(cam2);
 
         webView = new WebView(this);
-        // Transparent background lets the hardware Camera2 TextureView shine through cleanly!
+        // Transparent background lets the hardware SurfaceView camera overlay shine straight through!
         webView.setBackgroundColor(Color.TRANSPARENT);
+        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         WebSettings ws = webView.getSettings();
         ws.setJavaScriptEnabled(true);
         ws.setDomStorageEnabled(true);
@@ -77,7 +81,7 @@ public class MainActivity extends Activity {
         ws.setAllowFileAccess(true);
         ws.setAllowContentAccess(true);
         ws.setCacheMode(WebSettings.LOAD_NO_CACHE);
-        ws.setUserAgentString(ws.getUserAgentString() + " Hibrit3DYakalaAPK/2.0 NativeCam2");
+        ws.setUserAgentString(ws.getUserAgentString() + " Hibrit3DYakalaAPK/2.3 NativeCam2");
 
         webView.setWebViewClient(new WebViewClient());
         webView.setWebChromeClient(new WebChromeClient() {
@@ -109,10 +113,12 @@ public class MainActivity extends Activity {
 
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.parseColor("#070a10"));
-        root.addView(cameraPreview, new FrameLayout.LayoutParams(
+        FrameLayout.LayoutParams camLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
-        ));
+        );
+        camLp.gravity = Gravity.CENTER;
+        root.addView(cameraPreview, camLp);
         root.addView(webView, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
@@ -185,6 +191,25 @@ public class MainActivity extends Activity {
             webView.goBack();
         } else {
             super.onBackPressed();
+        }
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        // Survive HyperOS / Ultra Cleaner memory sweeps without dropping active session data (IndexedDB + disk stay safe!)
+        if (webView != null && level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            runOnUiThread(() -> {
+                try { webView.clearCache(false); } catch (Exception ignored) {}
+            });
+        }
+    }
+
+    @Override
+    public void onLowMemory() {
+        super.onLowMemory();
+        if (webView != null) {
+            try { webView.clearCache(false); } catch (Exception ignored) {}
         }
     }
 

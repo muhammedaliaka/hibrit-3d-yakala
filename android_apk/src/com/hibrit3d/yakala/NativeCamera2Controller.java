@@ -29,7 +29,13 @@ import android.os.HandlerThread;
 import android.util.Range;
 import android.util.Size;
 import android.view.Surface;
-import android.view.TextureView;
+import android.app.ActivityManager;
+import android.os.Build;
+import android.os.PowerManager;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
 
 import java.io.BufferedWriter;
 import java.io.File;
@@ -58,10 +64,12 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 public class NativeCamera2Controller implements SensorEventListener {
     private final Context context;
-    private final TextureView textureView;
+    private final SurfaceView surfaceView;
     private final CameraManager cameraManager;
     private final SensorManager sensorManager;
+    private final PowerManager powerManager;
     private final File mediaDir;
+    private volatile boolean surfaceReady = false;
 
     private HandlerThread camThread;
     private Handler camHandler;
@@ -73,6 +81,7 @@ public class NativeCamera2Controller implements SensorEventListener {
     private CameraCaptureSession captureSession;
     private CaptureRequest.Builder previewBuilder;
     private ImageReader jpegReader;
+    private ImageReader depthReader;
     private MediaRecorder mediaRecorder;
 
     private String wideCamId = null;
@@ -95,13 +104,24 @@ public class NativeCamera2Controller implements SensorEventListener {
     private int videoBitrate = 20_000_000;
     private int sensorOrientation = 90;
     private boolean hasHardwareDepth = false;
+    private Size depthSize = null;
+    private volatile float tofDistanceM = 0f;
+    private volatile long lastDepthTsMs = 0L;
     private boolean hasOis = false;
+    private boolean has60fps = false;
+    private String hwLevel = "UNKNOWN";
+    private String deviceTier = "PRO";
+    private float totalRamGb = 0f;
+    private int cpuCores = 0;
     private String focusCalib = "uncalibrated";
     private Range<Integer> lockedFpsRange = new Range<>(30, 30);
     private volatile float lastFocusDistance = 0f;
     private volatile float estDistanceM = 0f;
     private volatile long lastExposureNs = 0L;
     private volatile int lastIso = 0;
+    private volatile int camFrameTicks = 0;
+    private volatile long lastCamFpsTs = 0L;
+    private volatile int measuredCamFps = 0;
 
     // State
     private volatile boolean active = false;
@@ -129,6 +149,7 @@ public class NativeCamera2Controller implements SensorEventListener {
     private volatile float pitchDeg = 0f;
     private volatile float azimuthDeg = 0f;
     private final float[] rotMat = new float[9];
+    private final float[] remapMat = new float[9];
     private final float[] orientAngles = new float[3];
     private volatile int frameTicks = 0;
     private volatile long lastFpsTs = 0L;
@@ -140,45 +161,62 @@ public class NativeCamera2Controller implements SensorEventListener {
     private AtomicReference<String> pendingPhotoResult;
     private String pendingPhotoName;
 
-    private final TextureView.SurfaceTextureListener surfaceListener = new TextureView.SurfaceTextureListener() {
+    private final SurfaceHolder.Callback surfaceCallback = new SurfaceHolder.Callback() {
         @Override
-        public void onSurfaceTextureAvailable(SurfaceTexture surface, int width, int height) {
-            configureTransform(width, height);
+        public void surfaceCreated(SurfaceHolder holder) {
+            surfaceReady = true;
+            configureTransform(surfaceView.getWidth(), surfaceView.getHeight());
             openCameraInternal();
         }
 
         @Override
-        public void onSurfaceTextureSizeChanged(SurfaceTexture surface, int width, int height) {
+        public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+            surfaceReady = true;
             configureTransform(width, height);
         }
 
         @Override
-        public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) {
+        public void surfaceDestroyed(SurfaceHolder holder) {
+            surfaceReady = false;
             closeCameraInternal();
-            return true;
-        }
-
-        @Override
-        public void onSurfaceTextureUpdated(SurfaceTexture surface) {
-            frameTicks++;
-            long now = System.currentTimeMillis();
-            if (lastFpsTs == 0L) lastFpsTs = now;
-            if (now - lastFpsTs >= 1000L) {
-                measuredFps = Math.round(frameTicks * 1000f / (now - lastFpsTs));
-                frameTicks = 0;
-                lastFpsTs = now;
-            }
         }
     };
 
-    public NativeCamera2Controller(Context ctx, TextureView tv) {
+    public NativeCamera2Controller(Context ctx, SurfaceView sv) {
         this.context = ctx.getApplicationContext();
-        this.textureView = tv;
+        this.surfaceView = sv;
         this.cameraManager = (CameraManager) context.getSystemService(Context.CAMERA_SERVICE);
         this.sensorManager = (SensorManager) context.getSystemService(Context.SENSOR_SERVICE);
+        this.powerManager = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
         this.mediaDir = new File(context.getFilesDir(), "native_media");
         if (!mediaDir.exists()) mediaDir.mkdirs();
+        detectDeviceProfile();
         discoverLenses();
+    }
+
+    private void detectDeviceProfile() {
+        try {
+            cpuCores = Runtime.getRuntime().availableProcessors();
+            ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+            if (am != null) {
+                ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+                am.getMemoryInfo(mi);
+                totalRamGb = mi.totalMem / (1024f * 1024f * 1024f);
+            }
+            if (totalRamGb >= 10f && cpuCores >= 8) deviceTier = "ULTRA";
+            else if (totalRamGb >= 6f && cpuCores >= 8) deviceTier = "PRO";
+            else if (totalRamGb >= 4f) deviceTier = "BALANCED";
+            else deviceTier = "LITE";
+        } catch (Exception ignored) {}
+    }
+
+    private int getThermalStatus() {
+        try {
+            if (Build.VERSION.SDK_INT >= 29 && powerManager != null) {
+                return powerManager.getCurrentThermalStatus();
+            }
+        } catch (Exception ignored) {}
+        return 0;
     }
 
     public File getMediaDir() {
@@ -247,9 +285,10 @@ public class NativeCamera2Controller implements SensorEventListener {
         if (accel != null) sensorManager.registerListener(this, accel, SensorManager.SENSOR_DELAY_GAME);
         if (rotVec != null) sensorManager.registerListener(this, rotVec, SensorManager.SENSOR_DELAY_GAME);
 
-        textureView.setSurfaceTextureListener(surfaceListener);
-        if (textureView.isAvailable()) {
-            configureTransform(textureView.getWidth(), textureView.getHeight());
+        surfaceView.getHolder().addCallback(surfaceCallback);
+        if (surfaceReady || (surfaceView.getHolder().getSurface() != null && surfaceView.getHolder().getSurface().isValid())) {
+            surfaceReady = true;
+            configureTransform(surfaceView.getWidth(), surfaceView.getHeight());
             openCameraInternal();
         }
     }
@@ -269,16 +308,24 @@ public class NativeCamera2Controller implements SensorEventListener {
     }
 
     private void configureTransform(int viewW, int viewH) {
-        if (viewW <= 0 || viewH <= 0) return;
-        textureView.post(() -> {
-            // Keep preview centered and properly scaled for portrait 4:3/16:9 camera buffer
-            Matrix m = new Matrix();
-            RectF viewRect = new RectF(0, 0, viewW, viewH);
+        // Zero-copy SurfaceView aspect fit (sizes the SurfaceView LayoutParams instead of GPU shader Matrix copy!)
+        surfaceView.post(() -> {
+            ViewGroup parent = (ViewGroup) surfaceView.getParent();
+            if (parent == null || parent.getWidth() <= 0 || parent.getHeight() <= 0) return;
+            int pw = parent.getWidth();
+            int ph = parent.getHeight();
             float bufW = (sensorOrientation == 90 || sensorOrientation == 270) ? videoH : videoW;
             float bufH = (sensorOrientation == 90 || sensorOrientation == 270) ? videoW : videoH;
-            float scale = Math.max(viewW / bufW, viewH / bufH);
-            m.setScale(scale * bufW / viewW, scale * bufH / viewH, viewRect.centerX(), viewRect.centerY());
-            textureView.setTransform(m);
+            float scale = Math.max(pw / bufW, ph / bufH);
+            int tw = Math.round(bufW * scale);
+            int th = Math.round(bufH * scale);
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) surfaceView.getLayoutParams();
+            if (lp.width != tw || lp.height != th) {
+                lp.width = tw;
+                lp.height = th;
+                lp.gravity = android.view.Gravity.CENTER;
+                surfaceView.setLayoutParams(lp);
+            }
         });
     }
 
@@ -315,11 +362,12 @@ public class NativeCamera2Controller implements SensorEventListener {
         }
         if ("4k".equals(videoQuality) && found4k != null) {
             useHevc = true;
-            videoBitrate = 40_000_000;
+            videoBitrate = "ULTRA".equals(deviceTier) || "PRO".equals(deviceTier) ? 40_000_000 : 30_000_000;
             return found4k;
         }
         useHevc = false;
-        videoBitrate = 20_000_000;
+        videoBitrate = "ULTRA".equals(deviceTier) || "PRO".equals(deviceTier) ? 20_000_000
+                : ("BALANCED".equals(deviceTier) ? 16_000_000 : 12_000_000);
         if (found1080 != null) return found1080;
         Size best = sizes[0];
         long bestArea = 0;
@@ -357,8 +405,18 @@ public class NativeCamera2Controller implements SensorEventListener {
             Integer orient = cc.get(CameraCharacteristics.SENSOR_ORIENTATION);
             sensorOrientation = orient != null ? orient : 90;
 
+            // Hardware level telemetry
+            Integer hwl = cc.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL);
+            if (hwl != null) {
+                hwLevel = hwl == CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_3 ? "LEVEL_3"
+                        : hwl == CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_FULL ? "FULL"
+                        : hwl == CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LIMITED ? "LIMITED"
+                        : "LEGACY";
+            }
+
             // Probe hardware DEPTH16 / LiDAR / ToF capability (true only on phones with physical depth output!)
             hasHardwareDepth = false;
+            depthSize = null;
             int[] caps = cc.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES);
             if (caps != null) {
                 for (int c : caps) {
@@ -366,6 +424,14 @@ public class NativeCamera2Controller implements SensorEventListener {
                         hasHardwareDepth = true;
                         break;
                     }
+                }
+            }
+            if (hasHardwareDepth) {
+                StreamConfigurationMap dm = cc.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+                if (dm != null) {
+                    Size[] ds = dm.getOutputSizes(ImageFormat.DEPTH16);
+                    if (ds != null && ds.length > 0) depthSize = ds[0];
+                    else hasHardwareDepth = false;
                 }
             }
             // Probe physical OIS (used strictly on STILL photos to stop hand shake without cropping FOV!)
@@ -388,15 +454,16 @@ public class NativeCamera2Controller implements SensorEventListener {
             } else {
                 focusCalib = "uncalibrated";
             }
-            // Pick rock-solid constant FPS range (prefers [30,30] so FPS NEVER drops/hunts!)
+            // Pick rock-solid constant FPS range + probe 60fps support
             Range<Integer>[] fpsRanges = cc.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
+            has60fps = false;
             lockedFpsRange = new Range<>(30, 30);
             if (fpsRanges != null && fpsRanges.length > 0) {
                 Range<Integer> best = null;
                 for (Range<Integer> r : fpsRanges) {
+                    if (r.getUpper() >= 60) has60fps = true;
                     if (r.getLower() == 30 && r.getUpper() == 30) {
                         best = r;
-                        break;
                     }
                 }
                 if (best == null) {
@@ -435,7 +502,7 @@ public class NativeCamera2Controller implements SensorEventListener {
         if (camHandler == null || activeCamId == null) return;
         closeCameraInternal();
         readCharacteristics(activeCamId);
-        configureTransform(textureView.getWidth(), textureView.getHeight());
+        configureTransform(surfaceView.getWidth(), surfaceView.getHeight());
         try {
             cameraManager.openCamera(activeCamId, new CameraDevice.StateCallback() {
                 @Override
@@ -490,6 +557,12 @@ public class NativeCamera2Controller implements SensorEventListener {
                 jpegReader = null;
             }
         } catch (Exception ignored) {}
+        try {
+            if (depthReader != null) {
+                depthReader.close();
+                depthReader = null;
+            }
+        } catch (Exception ignored) {}
     }
 
     private void applyPhotogrammetryControls(CaptureRequest.Builder b) {
@@ -538,12 +611,26 @@ public class NativeCamera2Controller implements SensorEventListener {
     private final CameraCaptureSession.CaptureCallback metaCallback = new CameraCaptureSession.CaptureCallback() {
         @Override
         public void onCaptureCompleted(CameraCaptureSession session, CaptureRequest request, TotalCaptureResult result) {
+            // Measure REAL hardware Camera2 ISP arrival FPS (immune to UI/WebView stalls!)
+            camFrameTicks++;
+            long now = System.currentTimeMillis();
+            if (lastCamFpsTs == 0L) lastCamFpsTs = now;
+            if (now - lastCamFpsTs >= 1000L) {
+                measuredCamFps = Math.round(camFrameTicks * 1000f / (now - lastCamFpsTs));
+                measuredFps = measuredCamFps;
+                camFrameTicks = 0;
+                lastCamFpsTs = now;
+            }
             Float fd = result.get(CaptureResult.LENS_FOCUS_DISTANCE);
             if (fd != null) {
                 if (!aeAwLock) lastFocusDistance = fd;
-                // Convert AF diopters (1/m) -> live optical distance meter (smooth low-pass filter, 0 FPS cost!)
-                float rawM = fd > 0.08f ? Math.min(20f, 1.0f / fd) : 0f;
-                estDistanceM = estDistanceM <= 0f ? rawM : (estDistanceM * 0.72f + rawM * 0.28f);
+                // Only estimate optical meters on calibrated/approx AF lenses!
+                if (!"uncalibrated".equals(focusCalib)) {
+                    float rawM = fd > 0.08f ? Math.min(20f, 1.0f / fd) : 0f;
+                    estDistanceM = estDistanceM <= 0f ? rawM : (estDistanceM * 0.72f + rawM * 0.28f);
+                } else {
+                    estDistanceM = 0f;
+                }
             }
             Long exp = result.get(CaptureResult.SENSOR_EXPOSURE_TIME);
             if (exp != null) lastExposureNs = exp;
@@ -552,8 +639,57 @@ public class NativeCamera2Controller implements SensorEventListener {
         }
     };
 
+    private void attachDepthReaderIfSupported(List<Surface> surfaces, CaptureRequest.Builder reqBuilder) {
+        if (!hasHardwareDepth || depthSize == null) return;
+        try {
+            if (depthReader != null) depthReader.close();
+            depthReader = ImageReader.newInstance(depthSize.getWidth(), depthSize.getHeight(), ImageFormat.DEPTH16, 2);
+            depthReader.setOnImageAvailableListener(reader -> {
+                Image img = reader.acquireLatestImage();
+                if (img == null) return;
+                try {
+                    long now = System.currentTimeMillis();
+                    if (now - lastDepthTsMs < 150L) return;
+                    lastDepthTsMs = now;
+                    Image.Plane plane = img.getPlanes()[0];
+                    ByteBuffer buf = plane.getBuffer().order(java.nio.ByteOrder.LITTLE_ENDIAN);
+                    int w = img.getWidth(), h = img.getHeight();
+                    int rs = plane.getRowStride(), ps = plane.getPixelStride();
+                    float[] samples = new float[25];
+                    int cnt = 0;
+                    for (int dy = -2; dy <= 2; dy++) {
+                        int y = Math.max(0, Math.min(h - 1, h / 2 + dy * Math.max(1, h / 20)));
+                        for (int dx = -2; dx <= 2; dx++) {
+                            int x = Math.max(0, Math.min(w - 1, w / 2 + dx * Math.max(1, w / 20)));
+                            int off = y * rs + x * ps;
+                            if (off + 2 <= buf.limit()) {
+                                int raw = buf.getShort(off) & 0xFFFF;
+                                int mm = raw & 0x1FFF;
+                                int conf = (raw >>> 13) & 0x7;
+                                if (mm >= 80 && mm <= 8000 && conf <= 3) {
+                                    samples[cnt++] = mm / 1000f;
+                                }
+                            }
+                        }
+                    }
+                    if (cnt >= 3) {
+                        Arrays.sort(samples, 0, cnt);
+                        tofDistanceM = samples[cnt / 2];
+                    }
+                } finally {
+                    img.close();
+                }
+            }, camHandler);
+            surfaces.add(depthReader.getSurface());
+            reqBuilder.addTarget(depthReader.getSurface());
+        } catch (Exception e) {
+            hasHardwareDepth = false;
+            depthReader = null;
+        }
+    }
+
     private void startPreviewSession() {
-        if (cameraDevice == null || !textureView.isAvailable()) return;
+        if (cameraDevice == null || !surfaceReady) return;
         try {
             if (jpegReader != null) jpegReader.close();
             jpegReader = ImageReader.newInstance(photoW, photoH, ImageFormat.JPEG, 2);
@@ -564,22 +700,21 @@ public class NativeCamera2Controller implements SensorEventListener {
                     ByteBuffer buf = img.getPlanes()[0].getBuffer();
                     byte[] bytes = new byte[buf.remaining()];
                     buf.get(bytes);
-                    // Offload disk write + Bitmap sharpness analysis OFF camHandler so Camera2 FPS NEVER stalls!
                     ioExecutor.execute(() -> saveCapturedJpeg(bytes));
                 } finally {
                     img.close();
                 }
             }, camHandler);
 
-            SurfaceTexture st = textureView.getSurfaceTexture();
-            st.setDefaultBufferSize(videoW, videoH);
-            Surface previewSurface = new Surface(st);
-
+            Surface previewSurface = surfaceView.getHolder().getSurface();
             previewBuilder = cameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
             previewBuilder.addTarget(previewSurface);
             applyPhotogrammetryControls(previewBuilder);
 
-            List<Surface> surfaces = Arrays.asList(previewSurface, jpegReader.getSurface());
+            List<Surface> surfaces = new ArrayList<>();
+            surfaces.add(previewSurface);
+            surfaces.add(jpegReader.getSurface());
+            attachDepthReaderIfSupported(surfaces, previewBuilder);
             cameraDevice.createCaptureSession(surfaces, new CameraCaptureSession.StateCallback() {
                 @Override
                 public void onConfigured(CameraCaptureSession session) {
@@ -771,7 +906,7 @@ public class NativeCamera2Controller implements SensorEventListener {
             try {
                 File imuFile = new File(mediaDir, currentImuName);
                 imuWriter = new BufferedWriter(new FileWriter(imuFile));
-                imuWriter.write("t_sec,az_deg,pitch_deg,tilt_deg,gyro_mag_dps,gx_rps,gy_rps,gz_rps,ax,ay,az\n");
+                imuWriter.write("t_sec,az_deg,pitch_deg,tilt_deg,gyro_mag_dps,gx_rps,gy_rps,gz_rps,ax,ay,az,depth_m\n");
             } catch (Exception ignored) {
                 imuWriter = null;
             }
@@ -787,9 +922,7 @@ public class NativeCamera2Controller implements SensorEventListener {
             mediaRecorder.setOrientationHint(sensorOrientation);
             mediaRecorder.prepare();
 
-            SurfaceTexture st = textureView.getSurfaceTexture();
-            st.setDefaultBufferSize(videoW, videoH);
-            Surface previewSurface = new Surface(st);
+            Surface previewSurface = surfaceView.getHolder().getSurface();
             Surface recSurface = mediaRecorder.getSurface();
 
             previewBuilder = cameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
@@ -799,7 +932,11 @@ public class NativeCamera2Controller implements SensorEventListener {
 
             CountDownLatch ready = new CountDownLatch(1);
             AtomicReference<String> err = new AtomicReference<>(null);
-            cameraDevice.createCaptureSession(Arrays.asList(previewSurface, recSurface), new CameraCaptureSession.StateCallback() {
+            List<Surface> recSurfaces = new ArrayList<>();
+            recSurfaces.add(previewSurface);
+            recSurfaces.add(recSurface);
+            attachDepthReaderIfSupported(recSurfaces, previewBuilder);
+            cameraDevice.createCaptureSession(recSurfaces, new CameraCaptureSession.StateCallback() {
                 @Override
                 public void onConfigured(CameraCaptureSession session) {
                     captureSession = session;
@@ -918,21 +1055,24 @@ public class NativeCamera2Controller implements SensorEventListener {
         double fxPx = sensorW > 0 ? (focalMm * Math.max(photoW, photoH) / Math.max(sensorW, sensorH)) : 0;
         int recSec = recording ? (int) ((System.currentTimeMillis() - recStartMs) / 1000L) : 0;
         return String.format(Locale.US,
-                "{\"active\":%s,\"native\":true,\"lens\":\"%s\",\"hasUltra\":%s,\"hasFront\":%s,\"has4k\":%s,"
-                        + "\"hasHardwareDepth\":%s,\"hasOis\":%s,\"focusCalib\":\"%s\",\"fpsRange\":\"%d-%d\","
-                        + "\"quality\":\"%s\",\"codec\":\"%s\",\"bitrateMbps\":%d,"
-                        + "\"locked\":%s,\"recording\":%s,\"recSec\":%d,\"fps\":%d,\"imuSamples\":%d,"
+                "{\"active\":%s,\"native\":true,\"lens\":\"%s\",\"hasUltra\":%s,\"hasFront\":%s,\"has4k\":%s,\"has60fps\":%s,"
+                        + "\"hasHardwareDepth\":%s,\"tofDistanceM\":%.2f,\"hasOis\":%s,\"focusCalib\":\"%s\","
+                        + "\"hwLevel\":\"%s\",\"deviceTier\":\"%s\",\"ramGb\":%.1f,\"cpuCores\":%d,\"thermalStatus\":%d,"
+                        + "\"fpsRange\":\"%d-%d\",\"quality\":\"%s\",\"codec\":\"%s\",\"bitrateMbps\":%d,"
+                        + "\"locked\":%s,\"recording\":%s,\"recSec\":%d,\"fps\":%d,\"camFps\":%d,\"exposureMs\":%.1f,\"imuSamples\":%d,"
                         + "\"photoW\":%d,\"photoH\":%d,\"videoW\":%d,\"videoH\":%d,"
                         + "\"focalMm\":%.3f,\"fxPx\":%.1f,\"sensorW\":%.3f,\"sensorH\":%.3f,"
                         + "\"focusDistance\":%.3f,\"estDistanceM\":%.2f,\"iso\":%d,\"sharpness\":%d,\"meanLuma\":%d,"
                         + "\"gyroDegS\":%.1f,\"tiltDeg\":%.1f,\"pitchDeg\":%.1f,\"azimuthDeg\":%.1f,"
                         + "\"photoCount\":%d,\"videoCount\":%d,\"lastError\":\"%s\"}",
                 active ? "true" : "false", currentLens, ultraCamId != null ? "true" : "false",
-                frontCamId != null ? "true" : "false", has4k ? "true" : "false",
-                hasHardwareDepth ? "true" : "false", hasOis ? "true" : "false", focusCalib,
+                frontCamId != null ? "true" : "false", has4k ? "true" : "false", has60fps ? "true" : "false",
+                hasHardwareDepth ? "true" : "false", tofDistanceM, hasOis ? "true" : "false", focusCalib,
+                hwLevel, deviceTier, totalRamGb, cpuCores, getThermalStatus(),
                 lockedFpsRange.getLower(), lockedFpsRange.getUpper(),
                 videoQuality, useHevc ? "HEVC" : "H264", videoBitrate / 1_000_000,
-                aeAwLock ? "true" : "false", recording ? "true" : "false", recSec, measuredFps, imuSampleCount,
+                aeAwLock ? "true" : "false", recording ? "true" : "false", recSec, measuredFps, measuredCamFps,
+                lastExposureNs / 1e6f, imuSampleCount,
                 photoW, photoH, videoW, videoH,
                 focalMm, fxPx, sensorW, sensorH, lastFocusDistance, estDistanceM, lastIso, lastSharpness, lastLuma,
                 gyroDegS, tiltDeg, pitchDeg, azimuthDeg, photoCount, videoCount, safeEsc(lastError));
@@ -958,9 +1098,18 @@ public class NativeCamera2Controller implements SensorEventListener {
                 if (imuWriter != null && (imuSampleCount % 2 == 0)) {
                     double tSec = (android.os.SystemClock.elapsedRealtimeNanos() - recStartNs) / 1e9;
                     synchronized (imuBuf) {
-                        imuBuf.append(String.format(Locale.US,
-                                "%.4f,%.1f,%.1f,%.1f,%.1f,%.4f,%.4f,%.4f,%.3f,%.3f,%.3f\n",
-                                tSec, azimuthDeg, pitchDeg, tiltDeg, degS, lastGx, lastGy, lastGz, lastAx, lastAy, lastAz));
+                        imuBuf.append(Math.round(tSec * 10000.0) / 10000.0).append(',')
+                              .append(Math.round(azimuthDeg * 10f) / 10f).append(',')
+                              .append(Math.round(pitchDeg * 10f) / 10f).append(',')
+                              .append(Math.round(tiltDeg * 10f) / 10f).append(',')
+                              .append(Math.round(degS * 10f) / 10f).append(',')
+                              .append(Math.round(lastGx * 10000f) / 10000f).append(',')
+                              .append(Math.round(lastGy * 10000f) / 10000f).append(',')
+                              .append(Math.round(lastGz * 10000f) / 10000f).append(',')
+                              .append(Math.round(lastAx * 1000f) / 1000f).append(',')
+                              .append(Math.round(lastAy * 1000f) / 1000f).append(',')
+                              .append(Math.round(lastAz * 1000f) / 1000f).append(',')
+                              .append(Math.round(tofDistanceM * 100f) / 100f).append('\n');
                         imuBufLines++;
                         if (imuBufLines >= 100) {
                             final String chunk = imuBuf.toString();
@@ -983,10 +1132,9 @@ public class NativeCamera2Controller implements SensorEventListener {
             pitchDeg = (float) Math.toDegrees(Math.atan2(lastAz, lastAy));
         } else if (t == Sensor.TYPE_ROTATION_VECTOR) {
             SensorManager.getRotationMatrixFromVector(rotMat, event.values);
-            // Remap to camera look-out axes (back camera pointing forward when held portrait!)
-            float[] remapped = new float[9];
-            SensorManager.remapCoordinateSystem(rotMat, SensorManager.AXIS_X, SensorManager.AXIS_Z, remapped);
-            SensorManager.getOrientation(remapped, orientAngles);
+            // Zero-GC pre-allocated matrix remap to back camera look-out axes!
+            SensorManager.remapCoordinateSystem(rotMat, SensorManager.AXIS_X, SensorManager.AXIS_Z, remapMat);
+            SensorManager.getOrientation(remapMat, orientAngles);
             float az = (float) Math.toDegrees(orientAngles[0]);
             if (az < 0) az += 360f;
             azimuthDeg = az;

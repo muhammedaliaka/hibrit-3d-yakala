@@ -392,7 +392,10 @@
     state.cameraReady = true;
     state.sensorsEnabled = true;
 
-    // Non-overlapping adaptive poll: prevents TCP/JSON pileups so Camera2 FPS stays locked!
+    const setTxt = (el, v) => { if (el && el.textContent !== v) el.textContent = v; };
+    const setCls = (el, v) => { if (el && el.className !== v) el.className = v; };
+
+    // Non-overlapping adaptive poll: dirty-checked DOM updates prevent Chromium style/layout thrash!
     const tick = async () => {
       try {
         const r = await fetch('/__cam/status', { cache: 'no-store' });
@@ -429,45 +432,55 @@
           if (qBtn) {
             qBtn.classList.toggle('hidden', !st.has4k);
             const is4k = st.quality === '4k';
-            qBtn.textContent = is4k ? '4K' : 'HD';
+            setTxt(qBtn, is4k ? '4K' : 'HD');
             qBtn.classList.toggle('active', is4k);
           }
 
           const mp = st.photoW && st.photoH ? `${((st.photoW * st.photoH) / 1e6).toFixed(1)}MP` : '';
-          const qLbl = st.quality === '4k' ? '4K HEVC' : '30fps MP4';
-          $('camModeChip').textContent = `PRO ${st.lens === 'ultra' ? '0.6x' : st.lens === 'front' ? 'Ön' : '1x'} • ${st.recording ? `${qLbl} (${st.imuSamples || 0} IMU)` : mp} ${st.locked ? '🔒' : ''}`;
-          $('camModeChip').className = 'hud-chip ' + (st.locked ? 'good' : 'warn');
-          $('lensToggleBtn').textContent = st.lens === 'ultra' ? '0.6x' : st.lens === 'front' ? 'Ön' : '1x';
+          const qLbl = st.quality === '4k' ? '4K HEVC' : `${st.bitrateMbps || 20}M MP4`;
+          const tier = st.deviceTier ? ` [${st.deviceTier}]` : '';
+          setTxt($('camModeChip'), `PRO ${st.lens === 'ultra' ? '0.6x' : st.lens === 'front' ? 'Ön' : '1x'} • ${st.recording ? `${qLbl} (${st.imuSamples || 0} IMU)` : `${mp}${tier}`} ${st.locked ? '🔒' : ''}`);
+          setCls($('camModeChip'), 'hud-chip ' + (st.locked ? 'good' : 'warn'));
+          setTxt($('lensToggleBtn'), st.lens === 'ultra' ? '0.6x' : st.lens === 'front' ? 'Ön' : '1x');
           $('lensToggleBtn').classList.toggle('active', st.lens === 'ultra');
           $('fingerGuard')?.classList.toggle('hidden', st.lens !== 'ultra');
-          $('lockToggleBtn').textContent = st.locked ? '🔒' : '🔓';
+          setTxt($('lockToggleBtn'), st.locked ? '🔒' : '🔓');
           $('lockToggleBtn').classList.toggle('active', Boolean(st.locked));
 
-          speedChip.textContent = `Hız: ${Math.round(state.rotSpeed)}°/s`;
-          speedChip.className = 'hud-chip ' + (state.rotSpeed > 70 ? 'danger' : state.rotSpeed > 35 ? 'warn' : 'good');
-          sharpChip.textContent = `Netlik: ${st.sharpness || '—'} | ${st.fps || 0}fps`;
-          sharpChip.className = 'hud-chip ' + (st.fps >= 28 ? 'good' : st.fps >= 22 ? 'warn' : 'danger');
+          setTxt(speedChip, `Hız: ${Math.round(state.rotSpeed)}°/s`);
+          setCls(speedChip, 'hud-chip ' + (state.rotSpeed > 70 ? 'danger' : state.rotSpeed > 35 ? 'warn' : 'good'));
+          const realFps = st.camFps || st.fps || 0;
+          const thTag = (st.thermalStatus || 0) >= 2 ? ' 🔥' : '';
+          setTxt(sharpChip, `Netlik: ${st.sharpness || '—'} | ${realFps}fps${thTag}`);
+          setCls(sharpChip, 'hud-chip ' + ((st.thermalStatus || 0) >= 3 || realFps < 22 ? 'danger' : realFps < 28 ? 'warn' : 'good'));
 
-          // Free zero-FPS-cost optical wall distance meter (AF diopter -> meters!) + hardware depth flag
-          const dM = Number(st.estDistanceM || 0);
+          // Real ToF/DEPTH16 first; calibrated/approx AF optical meter fallback; honest '—' on uncalibrated lenses!
+          const tofM = Number(st.tofDistanceM || 0);
+          const afOk = st.focusCalib === 'calibrated' || st.focusCalib === 'approx';
+          const afM = afOk ? Number(st.estDistanceM || 0) : 0;
+          const dM = tofM > 0.05 ? tofM : afM;
           if (distChip) {
             if (dM > 0.05 && dM < 19.5) {
-              const srcTag = st.hasHardwareDepth ? 'ToF' : 'AF';
-              distChip.textContent = `Mesafe(${srcTag}): ~${dM.toFixed(1)}m`;
-              distChip.className = 'hud-chip ' + (dM < 0.70 ? 'danger' : dM < 1.15 ? 'warn' : 'good');
+              const srcTag = tofM > 0.05 ? 'ToF' : 'AF';
+              setTxt(distChip, `Mesafe(${srcTag}): ~${dM.toFixed(1)}m`);
+              setCls(distChip, 'hud-chip ' + (dM < 0.70 ? 'danger' : dM < 1.15 ? 'warn' : 'good'));
             } else {
-              distChip.textContent = st.hasHardwareDepth ? 'Mesafe(ToF): —' : 'Mesafe: ∞';
-              distChip.className = 'hud-chip';
+              setTxt(distChip, st.hasHardwareDepth ? 'Mesafe(ToF): —' : 'Mesafe: AF Yok');
+              setCls(distChip, 'hud-chip');
             }
           }
 
           const clamped = Math.max(-35, Math.min(35, st.tiltDeg || 0));
-          horizonBar.style.transform = `rotate(${-clamped}deg)`;
+          const rotTf = `rotate(${-clamped}deg)`;
+          if (horizonBar.style.transform !== rotTf) horizonBar.style.transform = rotTf;
           const absR = Math.abs(st.tiltDeg || 0);
-          horizonBar.className = 'horizon-bar ' + (absR > 22 ? 'danger' : absR > 10 ? 'warn' : '');
+          setCls(horizonBar, 'horizon-bar ' + (absR > 22 ? 'danger' : absR > 10 ? 'warn' : ''));
 
+          const expMs = Number(st.exposureMs || 0);
           if (state.rotSpeed > 70) setAlert('⛔ ÇOK HIZLI ÇEVİRİYORSUN! Dur ve daha yavaş dön', 'danger');
+          else if ((st.thermalStatus || 0) >= 3) setAlert('🔥 Telefon çok ısındı — FPS düşmemesi için kısa mola ver', 'danger');
           else if (dM > 0.05 && dM < 0.65) setAlert(`🧱 Duvar/engel çok yakın (~${dM.toFixed(2)} m) — 1 adım geri git!`, 'warn');
+          else if (expMs > 36 && !st.locked) setAlert(`💡 Karanlık (${expMs.toFixed(0)} ms pozlama) — ışığı aç, FPS korunur!`, 'warn');
           else if (state.rotSpeed > 35) setAlert('⚠️ Biraz yavaşla — sabit tutarsan 3D çok keskin çıkar', 'warn');
           else if (absR > 22) setAlert(`⚠️ Telefon eğik (${Math.round(absR)}°) — çizgiye göre düz tut`, 'warn');
           else if (state.loopClosed && state.recording) setAlert('✅ Döngü kapandı! Kaydı güvenle bitirebilirsin', 'good');
@@ -475,7 +488,7 @@
           else if (!loopJustClosed) setAlert('', 'good');
         }
       } catch (_) {}
-      setTimeout(tick, state.recording ? 320 : 420);
+      setTimeout(tick, state.recording ? 380 : 500);
     };
     tick();
   }
