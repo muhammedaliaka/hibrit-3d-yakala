@@ -1,0 +1,164 @@
+{
+  "schema": "hibrit-museum-v1",
+  "museum_title": "Sanal Müze Demo — Topkapı Sarayı Eser Şablonu",
+  "museum_subtitle": "Eser numaralarına tıklayarak tarihçe, malzeme ve sesli anlatımı açın",
+  "demo_template": true,
+  "demo_note": "Örnek müze kürasyon şablonudur. Gerçek müze taramasında 'Küratör Modu' ile her eseri kendi duvar/vitrin noktasına sabitleyebilirsiniz.",
+  "exhibits": [
+    {
+      "id": "sedefli_saray_kasigi",
+      "title": "Sedef ve Bağalı Saray Kaşığı",
+      "category": "Saray Günlük Yaşamı",
+      "period": "17–19. yüzyıl, Osmanlı",
+      "material": "Şimşir ağacı, bağa (kaplumbağa kabuğu), sedef, mercan ve fildişi kakma",
+      "dimensions": "Yaklaşık 22–26 cm uzunluk (kaşık tipine göre değişir)",
+      "origin": "İstanbul (Saray Atölyeleri / Ehl-i Hiref)",
+      "gallery": "Matbah-ı Âmire / Saray Mutfakları Şablonu",
+      "anchor": [-0.76, 0.77, -1.76],
+      "smartboard_bullets": [
+        "Osmanlı sarayında çataldan önce en yaygın sofra gereci kaşıktır.",
+        "Altın/gümüş israf ve dinî hassasiyet nedeniyle şimşir, sedef ve bağa tercih edilmiştir.",
+        "Ağız bölümü yemeğin tadını bozmayan sıkı dokulu şimşir veya kemikten yapılır.",
+        "Sap ucu mercan ya da fildişi ile süslenerek kullanan kişinin statüsünü gösterir."
+      ],
+      "summary": "Osmanlı saray mutfağında ve sofralarında kaşık yalnızca yemek aracı değil, zanaatın ve saray adabının göstergesiydi. İnce sapları bağa ve sedefle işlenen bu tür kaşıklar, şimşir ya da kemik ağızları sayesinde yemeğin sıcaklığını eli yakmadan dengelerdi.",
+      "full_history": "Osmanlı sofra kültüründe çorba, pilav ve hoşaf başta olmak üzere pek çok yemek kaşıkla tüketildiği için kaşıkçılık başlı başına köklü bir sanat dalı hâline gelmiştir. İstanbul'da saray çevresindeki Ehl-i Hiref teşkilatına bağlı ustalar ile çarşı esnafı, şimşir, abanoz, kemik, fildişi, bağa ve sedef gibi malzemeleri bir araya getirerek hem günlük kullanıma hem de törensel sofralara uygun örnekler üretmiştir.\n\nKaşığın hazne (ağız) bölümünde çoğunlukla sıkı dokulu ve çatlamaya dayanıklı şimşir ağacı tercih edilir; metal kaşıkların özellikle sıcak çorba ve tatlılarda oluşturduğu ısı iletimi ve tat değişimi bu sayede önlenirdi. İnce ve zarif saplar ise doğal malzemelerin katman katman birleştirilmesi, sedef kakma ve kimi örneklerde mercan tepeliklerle bezenirdi. Hoşaf kaşıkları ise ağız yapısı ve derinliği bakımından çorba kaşıklarından ayrı biçimlendirilir, şerbet ve meyve tanelerini dengeli şekilde alacak genişlikte oyulurdu.\n\nSaray geleneklerinde sofrada kullanılan kaşığın malzemesi ve işçiliği aynı zamanda davetin önemini yansıtırdı. Günümüzde Topkapı Sarayı Müzesi koleksiyonlarında çok sayıda kaşık örneği, mutfak gereçleri ve sofra takımlarıyla birlikte korunarak Osmanlı günlük yaşamına dair somut veriler sunmaktadır.",
+      "sections": [
+        {
+          "heading": "Neden Metal Değil Şimşir ve Bağa?",
+          "text": "Hem İslam geleneğinde altın ve gümüş sofra kaplarına getirilen sınırlama hem de sıcak yemeklerde metalin eli yakması nedeniyle ahşap, kemik ve bağa öne çıkmıştır. Şimşir ağacı suyu kolay emmez, pürüzsüz parlatılır ve uzun yıllar dayanır."
+        },
+        {
+          "heading": "Ustalık ve Yapım Tekniği",
+          "text": "Hazne bölümü elle oyulup kum ve yağla parlatılır; sap kısmına ince kesilmiş bağa ve sedef parçaları doğal yapıştırıcılarla eklenir. Hoşaf, pilav ve çorba kaşıklarının ağız derinlikleri farklı ölçülerde tasarlanır."
+        },
+        {
+          "heading": "Saray Kültüründeki Yeri",
+          "text": "Matbah-ı Âmire'den çıkan yemekler sahanlarla sinilere gelir, konukların önüne temiz kaşıklar dizilirdi. Yemek sonrası kaşıkların ayrıca özenle yıkanıp bez keselerde saklanması, bu parçaların kıymetli kişisel eşya sayıldığını gösterir."
+        }
+      ],
+      "key_facts": [
+        "Çorba, pilav ve hoşaf için farklı ağız biçimlerinde kaşıklar üretilmiştir.",
+        "Ehl-i Hiref ustaları kaşık saplarında sedef, mercan ve bağa kombinasyonları kullanmıştır.",
+        "Aynı dönemde Avrupa'da yaygınlaşmaya başlayan çatal, Osmanlı saray sofrasına daha geç girmiştir."
+      ],
+      "sources": [
+        "Topkapı Sarayı Müzesi — Mutfak Koleksiyonu ve Matbah-ı Âmire yayınları",
+        "TDV İslâm Ansiklopedisi — 'Kaşık' ve 'Matbah-ı Âmire' maddeleri"
+      ]
+    },
+    {
+      "id": "kasikci_elmasi",
+      "title": "Kaşıkçı Elması",
+      "category": "Hazine-i Hümâyun",
+      "period": "17–18. yüzyıl (kayıtlı görünüm: 18–19. yy)",
+      "material": "86 kıratlık armudi kesim elmas, çevresinde 49 adet pırlanta, gümüş yuva",
+      "dimensions": "Merkez taş 86 kırat; çift sıra pırlanta çerçeveli",
+      "origin": "Hindistan (tarihsel köken değerlendirmesi) • Osmanlı Hazinesi",
+      "gallery": "Hazine Bölümü Şablonu",
+      "anchor": [-0.24, 1.36, -1.97],
+      "smartboard_bullets": [
+        "Merkezdeki elmas 86 kırat ağırlığında ve armudi (damla) kesimlidir.",
+        "Çevresi iki sıra hâlinde dizilmiş 49 adet küçük pırlanta ile çevrelenmiştir.",
+        "'Üç tahta kaşıkla takas' hikâyesi bir halk rivayetidir; resmî kayıtlarla kesinleşmemiştir.",
+        "Padişahların kılıç/kaftan gibi gösteriş objelerinde değil, hazinenin sembol eseri olarak korunur."
+      ],
+      "summary": "86 kıratlık merkez elması ve çevresindeki 49 pırlantayla Osmanlı Hazinesi'nin en tanınmış mücevheridir. 'Kaşıkçı' adının nereden geldiğine dair halk rivayetleri bulunsa da belgeli tarih, taşın 17–19. yüzyıllar arasında saray hazinesine kayıtlı olarak korunduğunu gösterir.",
+      "full_history": "Kaşıkçı Elması, Topkapı Sarayı Müzesi Hazine koleksiyonunun dünyaca en bilinen parçalarından biridir. Merkezde yer alan büyük elmas 86 kırat ağırlığındadır ve ışığı içeride güçlü biçimde kırmasını sağlayan armudi (damla) kesime sahiptir. Taşın çevresindeki iki sıra çerçevede toplam 49 adet küçük pırlanta bulunur.\n\nAdının kaynağı hakkında en yaygın anlatı, Eğrikapı çöplüğünde taşı bulan yoksul bir adamın onu bir kaşıkçıya üç tahta kaşık karşılığında sattığı yönündedir; ancak modern sanat tarihi ve arşiv araştırmaları bu öyküyü belgeli bir olgudan ziyade halk rivayeti olarak değerlendirir. Bir diğer tarihî teori, taşın 18. yüzyıl sonu–19. yüzyıl başında Avrupa ve Doğu Akdeniz arasında dolaşan büyük bir elmasla (örneğin Pigot Elması tartışmaları) ilişkili olabileceğini öne sürer; fakat bu bağ da kesin arşiv kanıtına dayanmamaktadır.\n\nBelgeli açıdan en sağlam bilgi, taşın Tepedelenli Ali Paşa'nın muhallefatı sürecinden sonra ya da saray hazinesindeki yeniden düzenlemeler kapsamında II. Mahmud döneminde Hazine kayıtlarında açık biçimde yer almasıdır. Bugün müzede bu ayrım — 'rivayet' ile 'belgelenmiş tarih' farkı — ziyaretçiye doğru bilgi vermenin temel kuralıdır.",
+      "sections": [
+        {
+          "heading": "Teknik Özellikler ve Kesim",
+          "text": "86 kıratlık merkez taş, gümüşten yapılmış yuva üzerine iki sıra hâlinde 49 pırlantayla çerçevelenmiştir. Eski kesim tarzı, modern parlak kesimlerden farklı olarak mum ve gün ışığında yumuşak ama derin bir yansıma verir."
+        },
+        {
+          "heading": "Rivayet mi, Belgeli Tarih mi?",
+          "text": "'Üç tahta kaşıkla takas' hikâyesi akılda kalıcı bir efsanedir; ancak Osmanlı arşiv belgeleriyle doğrulanmış tek bir alım-satım fişi yoktur. Güvenilir tarih anlatımı bu iki düzeyi birbirinden ayırır."
+        }
+      ],
+      "key_facts": [
+        "Ağırlığı 86 kırattır (~17,2 gram).",
+        "Çerçevesindeki 49 pırlanta iki sıra hâlinde dizilmiştir.",
+        "Halk arasında anlatılan 'üç kaşık' öyküsü arşivlerle kesinleştirilmemiştir."
+      ],
+      "sources": [
+        "Topkapı Sarayı Müzesi — Hazine Koleksiyonu katalogları",
+        "TDV İslâm Ansiklopedisi — 'Kaşıkçı Elması' maddesi"
+      ]
+    },
+    {
+      "id": "topkapi_hanceri",
+      "title": "Topkapı Hançeri",
+      "category": "Hazine-i Hümâyun",
+      "period": "1741, Sultan I. Mahmud dönemi",
+      "material": "Altın, 3 büyük zümrüt, elmaslar, çelik namlu, küçük saat mekanizması",
+      "dimensions": "Yaklaşık 35 cm uzunluk (kınıyla birlikte)",
+      "origin": "İstanbul (Osmanlı Saray Kuyumcuları)",
+      "gallery": "Hazine Bölümü Şablonu",
+      "anchor": [1.26, 1.36, 0.26],
+      "smartboard_bullets": [
+        "1741'de Sultan I. Mahmud tarafından İran Şahı Nadir Şah'a hediye olarak yaptırıldı.",
+        "Kabzasındaki üç büyük zümrüt dünyanın en tanınan saray taşları arasındadır.",
+        "Kabza tepesindeki kapak açıldığında küçük bir mekanik saat ortaya çıkar.",
+        "Nadir Şah 1747'de öldürülünce elçiler yoldan döndü ve hançer sarayda kaldı."
+      ],
+      "summary": "Sultan I. Mahmud'un 1741'de İran Şahı Nadir Şah'a göndermek üzere yaptırdığı bu zümrütlü hançer, Şah'ın öldürülmesi üzerine hediye kervanı İstanbul'a dönünce Osmanlı Hazinesi'nde kalmıştır.",
+      "full_history": "Topkapı Hançeri, diplomatik hediye geleneği ile 18. yüzyıl Osmanlı kuyumculuğunun birleştiği simgesel bir eserdir. Sultan I. Mahmud, İran hükümdarı Nadir Şah'ın gönderdiği değerli hediyelere karşılık olarak 1741 yılında İstanbul'da bu hançeri hazırlattı.\n\nHançerin kabzası üzerine yerleştirilmiş üç büyük ve berrak zümrüt, esere ilk bakışta benzersiz bir kimlik kazandırır. Kabzanın üst bölümündeki zümrüt kapak menteşeyle açıldığında altında İngiliz yapımı küçük bir saat mekanizması bulunur. Çelik namlu kını ise altın zemin üzerine elmas, mine ve kabartma bitkisel motiflerle bezenmiştir.\n\nEseri taşıyan Osmanlı elçilik heyeti İran sınırına ulaştığında Nadir Şah'ın 1747'de öldürüldüğü haberi geldi. Siyasi belirsizlik nedeniyle elçiler hediyeyi teslim etmeden İstanbul'a geri döndü; böylece hançer Osmanlı Hazinesi'ne kaydedilerek günümüze kadar Topkapı Sarayı'nda korundu.",
+      "sections": [
+        {
+          "heading": "Diplomatik Hediye Hikâyesi",
+          "text": "Hançer hiçbir zaman savaşta kullanılmamış, iki devlet arasındaki barış ve prestij mesajını taşıyan bir diplomatik armağan olarak hazırlanmıştır."
+        },
+        {
+          "heading": "Gizli Saat Detayı",
+          "text": "Kabzanın tepesindeki kapaklı saat, 18. yüzyılda Osmanlı sarayının ince mekanik saatlere ve Batı-Doğu zanaat iş birliğine duyduğu ilgiyi kanıtlar."
+        }
+      ],
+      "key_facts": [
+        "1741 yılında Sultan I. Mahmud siparişiyle üretildi.",
+        "Kabzasında 3 iri zümrüt ve gizli bir saat yer alır.",
+        "Nadir Şah'ın 1747'deki ölümü sayesinde İstanbul'da kaldı."
+      ],
+      "sources": [
+        "Topkapı Sarayı Müzesi — Hazine Sergi Rehberi"
+      ]
+    },
+    {
+      "id": "iznik_cini_pano",
+      "title": "İznik Çini Pano (Sıraltı Tekniği)",
+      "category": "Mimari & Çini Sanatı",
+      "period": "16. yüzyıl sonu, Klasik Osmanlı",
+      "material": "Kuvars ağırlıklı beyaz seramik hamuru, kobalt, firuze, mercan kırmızısı sır",
+      "dimensions": "Modüler kare karolar (~24 × 24 cm / karo)",
+      "origin": "İznik (Bursa) atölyeleri",
+      "gallery": "Enderun / Harem Duvar Çini Şablonu",
+      "anchor": [-1.79, 1.32, 1.21],
+      "smartboard_bullets": [
+        "İznik çinisi sıradan kil değil, yüksek kuvars içerikli sert beyaz hamurdan üretilir.",
+        "Hafif kabarık 'mercan kırmızısı' (kabarık kırmızı) en ayırt edici 16. yy imzasıdır.",
+        "Lale, karanfil, sümbül ve hatâyî motifleri bahçe hissini iç mekâna taşır.",
+        "Parlak sır tabakası mum ve gün ışığını yansıtarak kapalı odaları aydınlatır."
+      ],
+      "summary": "Yüksek kuvarslı beyaz hamuru, canlı kobalt-firuze renkleri ve hafif kabarık mercan kırmızısıyla 16. yüzyıl İznik çinileri, Osmanlı saray odalarını hem aydınlatan hem de akustik ve nem dengesini koruyan mimari yüzeylerdir.",
+      "full_history": "16. yüzyılda İznik atölyeleri dünya seramik tarihinin en yüksek teknik düzeylerinden birine ulaştı. Ustalar sıradan kırmızı kil yerine yüksek oranda öğütülmüş kuvars içeren beyaz bir hamur kullanarak hem kırılmaya dayanıklı hem de boyaları cam gibi canlı gösteren bir zemin elde ettiler.\n\nSıraltı tekniğinde önce beyaz astarlı yüzeye kobalt mavisi, firuze, adaçayı yeşili ve ünlü kabarık mercan kırmızısı boyalarla lale, karanfil, gül, çınar yaprağı ve saz yolu motifleri işlenir; ardından şeffaf kurşun-alkali sır sürülüp fırınlanırdı. Mercan kırmızısının pişme sırasında yüzeyde hafif kabarık bir doku oluşturması, bu dönem ürünlerini sonraki yüzyıllardan ayırmanın en güvenilir yoludur.\n\nTopkapı Sarayı'nda Bağdat Köşkü, Revan Köşkü ve Harem dairelerindeki çiniler yalnızca süsleme değildir: serinlik hissi verir, kolay temizlenir ve pencereden giren az ışığı iç mekâna dağıtarak duvarları canlı tutar.",
+      "sections": [
+        {
+          "heading": "Renk ve Motif Dili",
+          "text": "Lale, karanfil ve bahar dalları cennet bahçesini simgelerken hatâyî ve rumi kıvrımları mekânın köşelerinde ritmik bir devamlılık sağlar."
+        },
+        {
+          "heading": "Mimaride İşlevi",
+          "text": "Sırlı yüzey nemi duvardan uzak tutar, loş saray odalarında mum ışığını yansıtarak enerji verimliliğine katkı sunar."
+        }
+      ],
+      "key_facts": [
+        "Yüksek kuvars oranı çiniye porseleni andıran beyazlık ve sertlik kazandırır.",
+        "Hafif kabarık mercan kırmızısı 16. yüzyılın ikinci yarısında zirveye ulaşmıştır.",
+        "Sıraltı boyama sayesinde renkler şeffaf sır altında yüzyıllarca solmadan kalır."
+      ],
+      "sources": [
+        "TDV İslâm Ansiklopedisi — 'İznik Çinileri' maddesi",
+        "Topkapı Sarayı Müzesi — Mimari ve Çini Koleksiyonu"
+      ]
+    }
+  ]
+}

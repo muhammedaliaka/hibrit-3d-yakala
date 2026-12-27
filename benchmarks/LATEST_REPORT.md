@@ -2,7 +2,7 @@
 
 | Kontrol | Durum | Detay |
 |---|---|---|
-| `py_compile` | ✅ | 36 Python files |
+| `py_compile` | ✅ | 38 Python files |
 | `colab_notebooks` | ✅ | 4 notebooks valid JSON |
 | `js_syntax` | ✅ | 4 JS files |
 | `metric_scale_ransac` | ✅ | RMSE=0.0 cm, inliers=120 |
@@ -19,6 +19,7 @@
 | `equirect_split_360` | ✅ | indoor8 cov=100.0%, 8 views, seam_diff=1.27 |
 | `feedforward_prep` | ✅ | L4 cap=181 views, reg=2/3 (NaN dropped), fx=200px, pts=64, traversal blocked |
 | `v45_full_audit_guards` | ✅ | SVG XML esc, zero-quat guard, dashboard+viewer JS OK |
+| `v5_virtual_museum` | ✅ | 4/4 snapped, TSP ordered, offline=0.1 MB, museum JS OK |
 
 ## Yerel Gerçek Veri Sonuçları
 

@@ -845,6 +845,7 @@ async function loadSessions() {{
           <span class="sub" style="margin-left:8px;">${{esc(s.zip_mb || 0)}} MB • ${{esc(s.engine || 'hazır')}}</span>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          ${{s.has_tsdf_glb || s.has_havasiz_splat ? `<a class="btn primary" href="/museum/${{encodeURIComponent(s.session_id)}}" target="_blank" title="Tıklanabilir tarihçeli, 3 cihaz profilli sanal müze">🏛 Sanal Müze</a><a class="btn" href="/api/export_museum_html/${{encodeURIComponent(s.session_id)}}" title="Tek dosya çevrimdışı akıllı tahta / WhatsApp HTML paketi">📦 Müze HTML</a>` : ''}}
           ${{s.has_havasiz_splat || s.has_kompakt_splat ? `<a class="btn primary" href="/viewer/${{encodeURIComponent(s.session_id)}}" target="_blank">🌐 3DGS İçinde Gez</a>` : ''}}
           ${{s.has_viewer ? `<a class="btn" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_3D_ONIZLEME.html" target="_blank">🧊 Nokta Bulutu</a>` : ''}}
           ${{s.has_comp_report ? `<a class="btn" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/EKSIKLIK_ANALIZ_RAPORU.html" target="_blank">📊 Eksiklik Raporu${{s.comp_score != null ? ' ('+s.comp_score+')' : ''}}</a>` : ''}}
@@ -972,6 +973,59 @@ class YakalaHandler(BaseHTTPRequestHandler):
 
         if path == "/api/health":
             self._send_json(200, {"ok": True, "app": "Hibrit3DYakala", "url": self.app_url, "https": self.https_enabled})
+            return
+
+        if path == "/museum" or path.startswith("/museum/"):
+            mp = Path(__file__).resolve().parent / "museum_viewer.html"
+            if not mp.is_file():
+                self._send_json(404, {"error": "museum_viewer.html bulunamadı"})
+                return
+            self._send_bytes(200, mp.read_bytes(), "text/html; charset=utf-8")
+            return
+
+        if path.startswith("/api/exhibits/"):
+            sid = safe_filename(urllib.parse.unquote(path.removeprefix("/api/exhibits/")))
+            sdir = (SESSIONS_DIR / sid).resolve()
+            if not sdir.is_dir() or SESSIONS_DIR.resolve() not in sdir.parents:
+                self._send_json(404, {"error": "Oturum bulunamadı"})
+                return
+            ex_file = sdir / "museum_exhibits.json"
+            demo_file = Path(__file__).resolve().parent / "museum_data" / "topkapi_demo_exhibits.json"
+            src_file = ex_file if ex_file.is_file() else demo_file
+            if not src_file.is_file():
+                self._send_json(200, {"schema": "hibrit-museum-v1", "museum_title": sid, "exhibits": []})
+                return
+            try:
+                sys.path.insert(0, str(ROOT / "hybrid"))
+                from museum_curator import validate_and_enrich_exhibits
+                raw_ex = json.loads(src_file.read_text(encoding="utf-8"))
+                glb_p = find_session_file(sdir, "ODA_TSDF_MESH.glb")
+                enriched = validate_and_enrich_exhibits(raw_ex, glb_path=glb_p, reorder_tour=(src_file == demo_file))
+                self._send_json(200, enriched)
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
+            return
+
+        if path.startswith("/api/export_museum_html/"):
+            sid = safe_filename(urllib.parse.unquote(path.removeprefix("/api/export_museum_html/")))
+            sdir = (SESSIONS_DIR / sid).resolve()
+            if not sdir.is_dir() or SESSIONS_DIR.resolve() not in sdir.parents:
+                self._send_json(404, {"error": "Oturum bulunamadı"})
+                return
+            ex_file = sdir / "museum_exhibits.json"
+            demo_file = Path(__file__).resolve().parent / "museum_data" / "topkapi_demo_exhibits.json"
+            src_file = ex_file if ex_file.is_file() else demo_file
+            raw_ex = json.loads(src_file.read_text(encoding="utf-8")) if src_file.is_file() else {"museum_title": sid, "exhibits": []}
+            glb_p = find_session_file(sdir, "ODA_TSDF_MESH.glb")
+            out_dir = best_recon_dir(sdir)
+            out_html = out_dir / "SANAL_MUZE_CEVRIMDISI.html"
+            try:
+                sys.path.insert(0, str(ROOT / "hybrid"))
+                from export_museum_html import export_offline_museum_html
+                export_offline_museum_html(out_html, raw_ex, glb_path=glb_p, max_embed_glb_mb=8.0)
+                self._send_file(200, out_html, "text/html; charset=utf-8", {"Content-Disposition": f'attachment; filename="{sid}_SANAL_MUZE.html"'})
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
             return
 
         if path == "/viewer" or path.startswith("/viewer/"):
@@ -1107,6 +1161,30 @@ class YakalaHandler(BaseHTTPRequestHandler):
             try:
                 rep = calibrate_session_metric(sdir, target_m)
                 self._send_json(200, {"ok": True, **rep})
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
+            return
+
+        if path.startswith("/api/exhibits/"):
+            sid = safe_filename(urllib.parse.unquote(path.removeprefix("/api/exhibits/")))
+            sdir = (SESSIONS_DIR / sid).resolve()
+            if not sdir.is_dir() or SESSIONS_DIR.resolve() not in sdir.parents:
+                self._send_json(404, {"error": "Oturum bulunamadı"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length <= 0 or length > 262144:
+                    raise ValueError("Geçersiz müze JSON boyutu (max 256 KB)")
+                raw_ex = json.loads(self.rfile.read(length).decode("utf-8"))
+                sys.path.insert(0, str(ROOT / "hybrid"))
+                from museum_curator import validate_and_enrich_exhibits
+                glb_p = find_session_file(sdir, "ODA_TSDF_MESH.glb")
+                enriched = validate_and_enrich_exhibits(raw_ex, glb_path=glb_p, reorder_tour=False)
+                ex_file = sdir / "museum_exhibits.json"
+                tmp_file = sdir / "museum_exhibits.json.tmp"
+                tmp_file.write_text(json.dumps(enriched, ensure_ascii=False, indent=2), encoding="utf-8")
+                tmp_file.replace(ex_file)
+                self._send_json(200, enriched)
             except Exception as exc:
                 self._send_json(400, {"error": str(exc)})
             return

@@ -290,6 +290,36 @@ def main() -> None:
             js_note = "node skipped"
         record("v45_full_audit_guards", True, f"SVG XML esc, zero-quat guard, {js_note}")
 
+        # v5.0 Virtual Museum Curator + Offline Smartboard HTML Exporter test (CI-safe!)
+        from export_museum_html import export_offline_museum_html
+        from museum_curator import validate_and_enrich_exhibits
+        demo_p = ROOT / "pc_alici" / "museum_data" / "topkapi_demo_exhibits.json"
+        demo_raw = json.loads(demo_p.read_text(encoding="utf-8"))
+        # Test surface snapping + tour optimization + mobile summary + smartboard bullets + NaN rejection
+        demo_raw["exhibits"].append({"id": "bad", "title": "Bad", "anchor": [float("nan"), 1.0, 0.0]})
+        cur_out = validate_and_enrich_exhibits(demo_raw, glb_path=test_glb, snap_max_m=5.0, reorder_tour=True)
+        assert cur_out["audit"]["count"] == 4 and cur_out["audit"]["snapped_count"] == 4, cur_out["audit"]
+        for ex in cur_out["exhibits"]:
+            assert len(ex["mobile_summary"]) <= 190 and len(ex["smartboard_bullets"]) >= 2
+            assert all(k in ex["cam_pose"] for k in ("x", "y", "z", "yaw", "pitch"))
+        # Offline single-file HTML export with embedded GLB
+        off_html = tp / "offline_museum.html"
+        off_rep = export_offline_museum_html(off_html, demo_raw, glb_path=test_glb, max_embed_glb_mb=4.0)
+        off_txt = off_html.read_text(encoding="utf-8")
+        assert off_rep["offline_ready"] is True and "window.__OFFLINE_MUSEUM__" in off_txt and "Sedef ve Bağalı Saray Kaşığı" in off_txt
+        # Inline JS check on museum_viewer.html
+        mv_src = (ROOT / "pc_alici" / "museum_viewer.html").read_text(encoding="utf-8")
+        try:
+            mv_js = _re.findall(r"<script[^>]*>(.*?)</script>", mv_src, flags=_re.S)
+            assert mv_js, "missing script in museum_viewer"
+            mv_p = tp / "museum_viewer.js"
+            mv_p.write_text("\n".join(mv_js), encoding="utf-8")
+            subprocess.run(["node", "--check", str(mv_p)], check=True)
+            mv_note = "museum JS OK"
+        except FileNotFoundError:
+            mv_note = "node skipped"
+        record("v5_virtual_museum", True, f"4/4 snapped, TSP ordered, offline={off_rep['html_mb']} MB, {mv_note}")
+
     # 5) Collect real local artifacts summary if present
     artifact_rows = []
     sess_root = ROOT / "gelen_oturumlar"
