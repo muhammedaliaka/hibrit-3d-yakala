@@ -65,6 +65,9 @@ public class NativeCamera2Controller implements SensorEventListener {
 
     private HandlerThread camThread;
     private Handler camHandler;
+    private final java.util.concurrent.ExecutorService ioExecutor = java.util.concurrent.Executors.newSingleThreadExecutor();
+    private final StringBuilder imuBuf = new StringBuilder(16384);
+    private int imuBufLines = 0;
 
     private CameraDevice cameraDevice;
     private CameraCaptureSession captureSession;
@@ -91,7 +94,12 @@ public class NativeCamera2Controller implements SensorEventListener {
     private boolean has4k = false;
     private int videoBitrate = 20_000_000;
     private int sensorOrientation = 90;
+    private boolean hasHardwareDepth = false;
+    private boolean hasOis = false;
+    private String focusCalib = "uncalibrated";
+    private Range<Integer> lockedFpsRange = new Range<>(30, 30);
     private volatile float lastFocusDistance = 0f;
+    private volatile float estDistanceM = 0f;
     private volatile long lastExposureNs = 0L;
     private volatile int lastIso = 0;
 
@@ -348,6 +356,66 @@ public class NativeCamera2Controller implements SensorEventListener {
             }
             Integer orient = cc.get(CameraCharacteristics.SENSOR_ORIENTATION);
             sensorOrientation = orient != null ? orient : 90;
+
+            // Probe hardware DEPTH16 / LiDAR / ToF capability (true only on phones with physical depth output!)
+            hasHardwareDepth = false;
+            int[] caps = cc.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES);
+            if (caps != null) {
+                for (int c : caps) {
+                    if (c == CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_DEPTH_OUTPUT) {
+                        hasHardwareDepth = true;
+                        break;
+                    }
+                }
+            }
+            // Probe physical OIS (used strictly on STILL photos to stop hand shake without cropping FOV!)
+            hasOis = false;
+            int[] oisModes = cc.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION);
+            if (oisModes != null) {
+                for (int m : oisModes) {
+                    if (m == CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON) {
+                        hasOis = true;
+                        break;
+                    }
+                }
+            }
+            // Probe AF focus-distance calibration (powers FREE zero-FPS-cost optical wall distance meter!)
+            Integer fcal = cc.get(CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION);
+            if (fcal != null && fcal == CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION_CALIBRATED) {
+                focusCalib = "calibrated";
+            } else if (fcal != null && fcal == CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION_APPROXIMATE) {
+                focusCalib = "approx";
+            } else {
+                focusCalib = "uncalibrated";
+            }
+            // Pick rock-solid constant FPS range (prefers [30,30] so FPS NEVER drops/hunts!)
+            Range<Integer>[] fpsRanges = cc.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
+            lockedFpsRange = new Range<>(30, 30);
+            if (fpsRanges != null && fpsRanges.length > 0) {
+                Range<Integer> best = null;
+                for (Range<Integer> r : fpsRanges) {
+                    if (r.getLower() == 30 && r.getUpper() == 30) {
+                        best = r;
+                        break;
+                    }
+                }
+                if (best == null) {
+                    for (Range<Integer> r : fpsRanges) {
+                        if (r.getUpper() == 30 && r.getLower() >= 24) {
+                            if (best == null || r.getLower() > best.getLower()) best = r;
+                        }
+                    }
+                }
+                if (best == null) {
+                    for (Range<Integer> r : fpsRanges) {
+                        if (r.getUpper() >= 24 && r.getUpper() <= 30) {
+                            if (best == null || r.getLower() > best.getLower()) best = r;
+                        }
+                    }
+                }
+                if (best != null) lockedFpsRange = best;
+            }
+
             StreamConfigurationMap map = cc.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
             if (map != null) {
                 Size pSz = chooseBestPhotoSize(map);
@@ -425,9 +493,29 @@ public class NativeCamera2Controller implements SensorEventListener {
     }
 
     private void applyPhotogrammetryControls(CaptureRequest.Builder b) {
+        applyPhotogrammetryControls(b, false);
+    }
+
+    private void applyPhotogrammetryControls(CaptureRequest.Builder b, boolean isStillPhoto) {
         // Turn OFF digital EIS so lens principal point & focal length stay rigidly fixed for COLMAP / 3DGS!
         b.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF);
-        b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, new Range<>(30, 30));
+        b.set(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE, CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_AUTO);
+        if (!isStillPhoto) {
+            // Locked constant FPS + FAST ISP modes guarantee zero frame drops during preview/video!
+            b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, lockedFpsRange);
+            b.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_FAST);
+            b.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_FAST);
+            if (hasOis) {
+                b.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF);
+            }
+        } else {
+            // Maximum optical & ISP crispness on still photos (OIS ON prevents hand-shake blur without cropping FOV!)
+            b.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_HIGH_QUALITY);
+            b.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY);
+            if (hasOis) {
+                b.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON);
+            }
+        }
 
         if (aeAwLock) {
             b.set(CaptureRequest.CONTROL_AE_LOCK, true);
@@ -451,7 +539,12 @@ public class NativeCamera2Controller implements SensorEventListener {
         @Override
         public void onCaptureCompleted(CameraCaptureSession session, CaptureRequest request, TotalCaptureResult result) {
             Float fd = result.get(CaptureResult.LENS_FOCUS_DISTANCE);
-            if (fd != null && !aeAwLock) lastFocusDistance = fd;
+            if (fd != null) {
+                if (!aeAwLock) lastFocusDistance = fd;
+                // Convert AF diopters (1/m) -> live optical distance meter (smooth low-pass filter, 0 FPS cost!)
+                float rawM = fd > 0.08f ? Math.min(20f, 1.0f / fd) : 0f;
+                estDistanceM = estDistanceM <= 0f ? rawM : (estDistanceM * 0.72f + rawM * 0.28f);
+            }
             Long exp = result.get(CaptureResult.SENSOR_EXPOSURE_TIME);
             if (exp != null) lastExposureNs = exp;
             Integer iso = result.get(CaptureResult.SENSOR_SENSITIVITY);
@@ -471,7 +564,8 @@ public class NativeCamera2Controller implements SensorEventListener {
                     ByteBuffer buf = img.getPlanes()[0].getBuffer();
                     byte[] bytes = new byte[buf.remaining()];
                     buf.get(bytes);
-                    saveCapturedJpeg(bytes);
+                    // Offload disk write + Bitmap sharpness analysis OFF camHandler so Camera2 FPS NEVER stalls!
+                    ioExecutor.execute(() -> saveCapturedJpeg(bytes));
                 } finally {
                     img.close();
                 }
@@ -609,8 +703,8 @@ public class NativeCamera2Controller implements SensorEventListener {
         try {
             CaptureRequest.Builder sb = cameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
             sb.addTarget(jpegReader.getSurface());
-            applyPhotogrammetryControls(sb);
-            sb.set(CaptureRequest.JPEG_QUALITY, (byte) 95);
+            applyPhotogrammetryControls(sb, true);
+            sb.set(CaptureRequest.JPEG_QUALITY, (byte) 96);
             sb.set(CaptureRequest.JPEG_ORIENTATION, sensorOrientation);
             captureSession.capture(sb.build(), metaCallback, camHandler);
             latch.await(6000, TimeUnit.MILLISECONDS);
@@ -788,10 +882,25 @@ public class NativeCamera2Controller implements SensorEventListener {
     }
 
     private synchronized void closeImuWriter() {
-        if (imuWriter != null) {
-            try { imuWriter.flush(); imuWriter.close(); } catch (Exception ignored) {}
-            imuWriter = null;
+        final BufferedWriter wRef = imuWriter;
+        imuWriter = null;
+        if (wRef == null) return;
+        final String tail;
+        synchronized (imuBuf) {
+            tail = imuBuf.length() > 0 ? imuBuf.toString() : "";
+            imuBuf.setLength(0);
+            imuBufLines = 0;
         }
+        // Drain all earlier async IMU chunks on the single-threaded ioExecutor BEFORE closing!
+        try {
+            ioExecutor.submit(() -> {
+                try {
+                    if (!tail.isEmpty()) wRef.write(tail);
+                    wRef.flush();
+                    wRef.close();
+                } catch (Exception ignored) {}
+            }).get(1500, TimeUnit.MILLISECONDS);
+        } catch (Exception ignored) {}
     }
 
     private void releaseRecorder() {
@@ -810,19 +919,22 @@ public class NativeCamera2Controller implements SensorEventListener {
         int recSec = recording ? (int) ((System.currentTimeMillis() - recStartMs) / 1000L) : 0;
         return String.format(Locale.US,
                 "{\"active\":%s,\"native\":true,\"lens\":\"%s\",\"hasUltra\":%s,\"hasFront\":%s,\"has4k\":%s,"
+                        + "\"hasHardwareDepth\":%s,\"hasOis\":%s,\"focusCalib\":\"%s\",\"fpsRange\":\"%d-%d\","
                         + "\"quality\":\"%s\",\"codec\":\"%s\",\"bitrateMbps\":%d,"
                         + "\"locked\":%s,\"recording\":%s,\"recSec\":%d,\"fps\":%d,\"imuSamples\":%d,"
                         + "\"photoW\":%d,\"photoH\":%d,\"videoW\":%d,\"videoH\":%d,"
                         + "\"focalMm\":%.3f,\"fxPx\":%.1f,\"sensorW\":%.3f,\"sensorH\":%.3f,"
-                        + "\"focusDistance\":%.3f,\"iso\":%d,\"sharpness\":%d,\"meanLuma\":%d,"
+                        + "\"focusDistance\":%.3f,\"estDistanceM\":%.2f,\"iso\":%d,\"sharpness\":%d,\"meanLuma\":%d,"
                         + "\"gyroDegS\":%.1f,\"tiltDeg\":%.1f,\"pitchDeg\":%.1f,\"azimuthDeg\":%.1f,"
                         + "\"photoCount\":%d,\"videoCount\":%d,\"lastError\":\"%s\"}",
                 active ? "true" : "false", currentLens, ultraCamId != null ? "true" : "false",
                 frontCamId != null ? "true" : "false", has4k ? "true" : "false",
+                hasHardwareDepth ? "true" : "false", hasOis ? "true" : "false", focusCalib,
+                lockedFpsRange.getLower(), lockedFpsRange.getUpper(),
                 videoQuality, useHevc ? "HEVC" : "H264", videoBitrate / 1_000_000,
                 aeAwLock ? "true" : "false", recording ? "true" : "false", recSec, measuredFps, imuSampleCount,
                 photoW, photoH, videoW, videoH,
-                focalMm, fxPx, sensorW, sensorH, lastFocusDistance, lastIso, lastSharpness, lastLuma,
+                focalMm, fxPx, sensorW, sensorH, lastFocusDistance, estDistanceM, lastIso, lastSharpness, lastLuma,
                 gyroDegS, tiltDeg, pitchDeg, azimuthDeg, photoCount, videoCount, safeEsc(lastError));
     }
 
@@ -844,12 +956,22 @@ public class NativeCamera2Controller implements SensorEventListener {
             if (recording) {
                 if (gyroDegS > maxRecSpeedDegS) maxRecSpeedDegS = gyroDegS;
                 if (imuWriter != null && (imuSampleCount % 2 == 0)) {
-                    try {
-                        double tSec = (android.os.SystemClock.elapsedRealtimeNanos() - recStartNs) / 1e9;
-                        imuWriter.write(String.format(Locale.US,
+                    double tSec = (android.os.SystemClock.elapsedRealtimeNanos() - recStartNs) / 1e9;
+                    synchronized (imuBuf) {
+                        imuBuf.append(String.format(Locale.US,
                                 "%.4f,%.1f,%.1f,%.1f,%.1f,%.4f,%.4f,%.4f,%.3f,%.3f,%.3f\n",
                                 tSec, azimuthDeg, pitchDeg, tiltDeg, degS, lastGx, lastGy, lastGz, lastAx, lastAy, lastAz));
-                    } catch (Exception ignored) {}
+                        imuBufLines++;
+                        if (imuBufLines >= 100) {
+                            final String chunk = imuBuf.toString();
+                            imuBuf.setLength(0);
+                            imuBufLines = 0;
+                            final BufferedWriter wRef = imuWriter;
+                            ioExecutor.execute(() -> {
+                                try { wRef.write(chunk); } catch (Exception ignored) {}
+                            });
+                        }
+                    }
                 }
                 imuSampleCount++;
             }

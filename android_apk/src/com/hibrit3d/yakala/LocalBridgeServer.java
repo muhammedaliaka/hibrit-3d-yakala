@@ -90,6 +90,7 @@ public class LocalBridgeServer {
             while (running) {
                 try {
                     Socket sock = serverSocket.accept();
+                    sock.setTcpNoDelay(true);
                     pool.execute(() -> handleClient(sock));
                 } catch (IOException e) {
                     if (!running) break;

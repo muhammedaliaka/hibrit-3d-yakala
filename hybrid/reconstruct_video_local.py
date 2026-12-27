@@ -120,14 +120,10 @@ def extract_adaptive_keyframes(
             break
         b = min(n_buckets - 1, int(idx / bucket_size))
         h, w = frame.shape[:2]
-        # Resize first to exact scoring size for speed & fair comparison
-        s = min(1.0, max_side / max(h, w))
-        if s < 1.0:
-            small_bgr = cv2.resize(frame, (round(w * s), round(h * s)), interpolation=cv2.INTER_AREA)
-        else:
-            small_bgr = frame
-        gray = cv2.cvtColor(small_bgr, cv2.COLOR_BGR2GRAY)
-        sh = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+        # Score sharpness on fast 640px proxy; resize to full max_side ONLY when beating the bucket peak!
+        ps = min(1.0, 640.0 / max(h, w))
+        proxy = cv2.resize(frame, (round(w * ps), round(h * ps)), interpolation=cv2.INTER_AREA) if ps < 1.0 else frame
+        sh = float(cv2.Laplacian(cv2.cvtColor(proxy, cv2.COLOR_BGR2GRAY), cv2.CV_64F).var())
         g_dps = 0.0
         eff_score = sh
         if imu_t is not None and imu_g is not None:
@@ -140,7 +136,8 @@ def extract_adaptive_keyframes(
             best_sharp[b] = sh
             best_gyro[b] = g_dps
             best_frame_idx[b] = idx
-            best_img[b] = small_bgr
+            s = min(1.0, max_side / max(h, w))
+            best_img[b] = cv2.resize(frame, (round(w * s), round(h * s)), interpolation=cv2.INTER_AREA) if s < 1.0 else frame.copy()
         idx += 1
     cap.release()
 

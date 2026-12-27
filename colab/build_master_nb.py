@@ -209,8 +209,9 @@ else:
         print(f"✅ Fotoğraf kümeleri hizalandı: {rec.num_reg_images()}/{N} kare | {rec.num_points3D()} nokta")"""
     ),
     code(
-        """#@title 4) (Opsiyonel) AI Netleştirme, El Maskeleme & Derinlik Prior
+        """#@title 4) (Opsiyonel) Akıllı Netleştirme Motoru, El Maskeleme & Derinlik Prior
 AUTO_MASK_HAND = True #@param {type:"boolean"}
+USE_SMART_ENHANCE = True #@param {type:"boolean"}
 SELECTIVE_DEBLUR = False #@param {type:"boolean"}
 USE_DEBLUR = False #@param {type:"boolean"}
 USE_SR_2X = False #@param {type:"boolean"}
@@ -234,7 +235,18 @@ elif AUTO_MASK_HAND:
     MASK_ARG = '--mask-dir /content/oda_masks'
     print("✅ Otomatik el/parmak maskeleri hazır (3DGS'te hayalet bulutlar engellenecek)!")
 
-if USE_DEBLUR or SELECTIVE_DEBLUR or USE_SR_2X:
+if USE_SMART_ENHANCE:
+    !python /content/hibrit/hybrid/train_3dgs.py --data "{RECON_DIR}" --out "{OUT_3DGS}" --dry-run
+    src_imgs = OUT_3DGS / 'undistorted' / 'images'
+    src_sparse = OUT_3DGS / 'undistorted' / 'sparse'
+    if not src_imgs.is_dir():
+        src_imgs, src_sparse = RECON_DIR / 'images', RECON_DIR / 'sparse' / '0'
+    se_flags = ("--sr2x " if USE_SR_2X else "") + ("" if (USE_DEBLUR or SELECTIVE_DEBLUR) else "--no-ai-deblur")
+    !python /content/hibrit/enhancers/smart_enhance.py "{src_imgs}" /content/oda_restored/images {se_flags} --preview /content/smart_enhance_preview.jpg
+    !rm -rf /content/oda_restored/sparse && cp -r "{src_sparse}" /content/oda_restored/sparse
+    TRAIN_DATA = Path('/content/oda_restored')
+    print("✅ SmartEnhanceEngine kareleri hazır (boş tavanlar korundu, pozlama eşitlendi, halo-suz netleştirildi)!")
+elif USE_DEBLUR or SELECTIVE_DEBLUR or USE_SR_2X:
     !python /content/hibrit/hybrid/train_3dgs.py --data "{RECON_DIR}" --out "{OUT_3DGS}" --dry-run
     src_imgs = OUT_3DGS / 'undistorted' / 'images'
     src_sparse = OUT_3DGS / 'undistorted' / 'sparse'

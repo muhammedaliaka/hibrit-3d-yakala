@@ -47,6 +47,7 @@
   const alertBanner = $('alertBanner');
   const sharpChip = $('sharpChip');
   const speedChip = $('speedChip');
+  const distChip = $('distChip');
   const overlapChip = $('overlapChip');
   const horizonBar = $('horizonBar');
   const ring360El = $('ring360');
@@ -391,76 +392,92 @@
     state.cameraReady = true;
     state.sensorsEnabled = true;
 
-    setInterval(async () => {
+    // Non-overlapping adaptive poll: prevents TCP/JSON pileups so Camera2 FPS stays locked!
+    const tick = async () => {
       try {
-        const r = await fetch('/__cam/status');
-        if (!r.ok) return;
-        const st = await r.json();
-        Object.assign(cam2State, st);
-        state.rotSpeed = st.gyroDegS || 0;
-        state.tiltDeg = Math.round(st.tiltDeg || 0);
-        state.pitchDeg = Math.round(st.pitchDeg || 0);
-        state.alphaDeg = Math.round(st.azimuthDeg || 0);
-        if (state.recording && state.rotSpeed > state.maxRecSpeed) state.maxRecSpeed = state.rotSpeed;
-        if (state.recording && state.rotSpeed > 70 && Date.now() - state.lastVibeTs > 1200) {
-          state.whipPanCount++;
-          state.lastVibeTs = Date.now();
-          navigator.vibrate?.(60);
-        }
-
-        // Update 36-cell coverage dome when enabled or during recording
-        if (state.ringEnabled || state.recording) {
-          updateDome(st.azimuthDeg || 0, st.pitchDeg || 0, state.rotSpeed, st.tiltDeg || 0);
-        }
-
-        // Live video loop-closure detector (>12s and back within 18 deg of start azimuth!)
-        let loopJustClosed = false;
-        if (state.recording && state.startAzimuthDeg != null) {
-          const recElapsed = (Date.now() - state.recStartTs) / 1000;
-          if (!state.loopClosed && recElapsed >= 12 && angDiffDeg(st.azimuthDeg || 0, state.startAzimuthDeg) < 18) {
-            state.loopClosed = true;
-            loopJustClosed = true;
-            navigator.vibrate?.([40, 40, 40]);
-            showToast('✅ Döngü kapandı! Kaydı güvenle bitirebilirsin', 3600);
+        const r = await fetch('/__cam/status', { cache: 'no-store' });
+        if (r.ok) {
+          const st = await r.json();
+          Object.assign(cam2State, st);
+          state.rotSpeed = st.gyroDegS || 0;
+          state.tiltDeg = Math.round(st.tiltDeg || 0);
+          state.pitchDeg = Math.round(st.pitchDeg || 0);
+          state.alphaDeg = Math.round(st.azimuthDeg || 0);
+          if (state.recording && state.rotSpeed > state.maxRecSpeed) state.maxRecSpeed = state.rotSpeed;
+          if (state.recording && state.rotSpeed > 70 && Date.now() - state.lastVibeTs > 1200) {
+            state.whipPanCount++;
+            state.lastVibeTs = Date.now();
+            navigator.vibrate?.(60);
           }
+
+          if (state.ringEnabled || state.recording) {
+            updateDome(st.azimuthDeg || 0, st.pitchDeg || 0, state.rotSpeed, st.tiltDeg || 0);
+          }
+
+          let loopJustClosed = false;
+          if (state.recording && state.startAzimuthDeg != null) {
+            const recElapsed = (Date.now() - state.recStartTs) / 1000;
+            if (!state.loopClosed && recElapsed >= 12 && angDiffDeg(st.azimuthDeg || 0, state.startAzimuthDeg) < 18) {
+              state.loopClosed = true;
+              loopJustClosed = true;
+              navigator.vibrate?.([40, 40, 40]);
+              showToast('✅ Döngü kapandı! Kaydı güvenle bitirebilirsin', 3600);
+            }
+          }
+
+          const qBtn = $('qualityToggleBtn');
+          if (qBtn) {
+            qBtn.classList.toggle('hidden', !st.has4k);
+            const is4k = st.quality === '4k';
+            qBtn.textContent = is4k ? '4K' : 'HD';
+            qBtn.classList.toggle('active', is4k);
+          }
+
+          const mp = st.photoW && st.photoH ? `${((st.photoW * st.photoH) / 1e6).toFixed(1)}MP` : '';
+          const qLbl = st.quality === '4k' ? '4K HEVC' : '30fps MP4';
+          $('camModeChip').textContent = `PRO ${st.lens === 'ultra' ? '0.6x' : st.lens === 'front' ? 'Ön' : '1x'} • ${st.recording ? `${qLbl} (${st.imuSamples || 0} IMU)` : mp} ${st.locked ? '🔒' : ''}`;
+          $('camModeChip').className = 'hud-chip ' + (st.locked ? 'good' : 'warn');
+          $('lensToggleBtn').textContent = st.lens === 'ultra' ? '0.6x' : st.lens === 'front' ? 'Ön' : '1x';
+          $('lensToggleBtn').classList.toggle('active', st.lens === 'ultra');
+          $('fingerGuard')?.classList.toggle('hidden', st.lens !== 'ultra');
+          $('lockToggleBtn').textContent = st.locked ? '🔒' : '🔓';
+          $('lockToggleBtn').classList.toggle('active', Boolean(st.locked));
+
+          speedChip.textContent = `Hız: ${Math.round(state.rotSpeed)}°/s`;
+          speedChip.className = 'hud-chip ' + (state.rotSpeed > 70 ? 'danger' : state.rotSpeed > 35 ? 'warn' : 'good');
+          sharpChip.textContent = `Netlik: ${st.sharpness || '—'} | ${st.fps || 0}fps`;
+          sharpChip.className = 'hud-chip ' + (st.fps >= 28 ? 'good' : st.fps >= 22 ? 'warn' : 'danger');
+
+          // Free zero-FPS-cost optical wall distance meter (AF diopter -> meters!) + hardware depth flag
+          const dM = Number(st.estDistanceM || 0);
+          if (distChip) {
+            if (dM > 0.05 && dM < 19.5) {
+              const srcTag = st.hasHardwareDepth ? 'ToF' : 'AF';
+              distChip.textContent = `Mesafe(${srcTag}): ~${dM.toFixed(1)}m`;
+              distChip.className = 'hud-chip ' + (dM < 0.70 ? 'danger' : dM < 1.15 ? 'warn' : 'good');
+            } else {
+              distChip.textContent = st.hasHardwareDepth ? 'Mesafe(ToF): —' : 'Mesafe: ∞';
+              distChip.className = 'hud-chip';
+            }
+          }
+
+          const clamped = Math.max(-35, Math.min(35, st.tiltDeg || 0));
+          horizonBar.style.transform = `rotate(${-clamped}deg)`;
+          const absR = Math.abs(st.tiltDeg || 0);
+          horizonBar.className = 'horizon-bar ' + (absR > 22 ? 'danger' : absR > 10 ? 'warn' : '');
+
+          if (state.rotSpeed > 70) setAlert('⛔ ÇOK HIZLI ÇEVİRİYORSUN! Dur ve daha yavaş dön', 'danger');
+          else if (dM > 0.05 && dM < 0.65) setAlert(`🧱 Duvar/engel çok yakın (~${dM.toFixed(2)} m) — 1 adım geri git!`, 'warn');
+          else if (state.rotSpeed > 35) setAlert('⚠️ Biraz yavaşla — sabit tutarsan 3D çok keskin çıkar', 'warn');
+          else if (absR > 22) setAlert(`⚠️ Telefon eğik (${Math.round(absR)}°) — çizgiye göre düz tut`, 'warn');
+          else if (state.loopClosed && state.recording) setAlert('✅ Döngü kapandı! Kaydı güvenle bitirebilirsin', 'good');
+          else if (st.lastError) setAlert(`⚠️ ${st.lastError}`, 'warn');
+          else if (!loopJustClosed) setAlert('', 'good');
         }
-
-        const qBtn = $('qualityToggleBtn');
-        if (qBtn) {
-          qBtn.classList.toggle('hidden', !st.has4k);
-          const is4k = st.quality === '4k';
-          qBtn.textContent = is4k ? '4K' : 'HD';
-          qBtn.classList.toggle('active', is4k);
-        }
-
-        const mp = st.photoW && st.photoH ? `${((st.photoW * st.photoH) / 1e6).toFixed(1)}MP` : '';
-        const qLbl = st.quality === '4k' ? '4K HEVC' : '30fps MP4';
-        $('camModeChip').textContent = `PRO ${st.lens === 'ultra' ? '0.6x' : st.lens === 'front' ? 'Ön' : '1x'} • ${st.recording ? `${qLbl} (${st.imuSamples || 0} IMU)` : mp} ${st.locked ? '🔒' : ''}`;
-        $('camModeChip').className = 'hud-chip ' + (st.locked ? 'good' : 'warn');
-        $('lensToggleBtn').textContent = st.lens === 'ultra' ? '0.6x' : st.lens === 'front' ? 'Ön' : '1x';
-        $('lensToggleBtn').classList.toggle('active', st.lens === 'ultra');
-        $('fingerGuard')?.classList.toggle('hidden', st.lens !== 'ultra');
-        $('lockToggleBtn').textContent = st.locked ? '🔒' : '🔓';
-        $('lockToggleBtn').classList.toggle('active', Boolean(st.locked));
-
-        speedChip.textContent = `Hız: ${Math.round(state.rotSpeed)}°/s`;
-        speedChip.className = 'hud-chip ' + (state.rotSpeed > 70 ? 'danger' : state.rotSpeed > 35 ? 'warn' : 'good');
-        sharpChip.textContent = `Netlik: ${st.sharpness || '—'} | ${st.fps || 0}fps`;
-        sharpChip.className = 'hud-chip ' + (st.fps >= 24 ? 'good' : 'warn');
-
-        const clamped = Math.max(-35, Math.min(35, st.tiltDeg || 0));
-        horizonBar.style.transform = `rotate(${-clamped}deg)`;
-        const absR = Math.abs(st.tiltDeg || 0);
-        horizonBar.className = 'horizon-bar ' + (absR > 22 ? 'danger' : absR > 10 ? 'warn' : '');
-
-        if (state.rotSpeed > 70) setAlert('⛔ ÇOK HIZLI ÇEVİRİYORSUN! Dur ve daha yavaş dön', 'danger');
-        else if (state.rotSpeed > 35) setAlert('⚠️ Biraz yavaşla — sabit tutarsan 3D çok keskin çıkar', 'warn');
-        else if (absR > 22) setAlert(`⚠️ Telefon eğik (${Math.round(absR)}°) — çizgiye göre düz tut`, 'warn');
-        else if (state.loopClosed && state.recording) setAlert('✅ Döngü kapandı! Kaydı güvenle bitirebilirsin', 'good');
-        else if (st.lastError) setAlert(`⚠️ ${st.lastError}`, 'warn');
-        else if (!loopJustClosed) setAlert('', 'good');
       } catch (_) {}
-    }, 350);
+      setTimeout(tick, state.recording ? 320 : 420);
+    };
+    tick();
   }
 
   async function takePhoto() {

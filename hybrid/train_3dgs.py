@@ -139,15 +139,22 @@ def load_scene(root: Path, max_side: int, mask_dir: Path | None = None, depth_di
 # ---------------------------------------------------------------------------
 # Losses
 # ---------------------------------------------------------------------------
+_SSIM_WIN_CACHE: dict[tuple, object] = {}
+
+
 def ssim(img1, img2, window_size: int = 11):
     import torch
     import torch.nn.functional as F
 
     c = img1.shape[1]
-    sigma = 1.5
-    g = torch.exp(-((torch.arange(window_size, device=img1.device) - window_size // 2) ** 2) / (2 * sigma**2))
-    g = (g / g.sum()).float()
-    win = (g[:, None] @ g[None, :]).expand(c, 1, window_size, window_size).contiguous()
+    key = (img1.device, c, window_size)
+    win = _SSIM_WIN_CACHE.get(key)
+    if win is None:
+        sigma = 1.5
+        g = torch.exp(-((torch.arange(window_size, device=img1.device) - window_size // 2) ** 2) / (2 * sigma**2))
+        g = (g / g.sum()).float()
+        win = (g[:, None] @ g[None, :]).expand(c, 1, window_size, window_size).contiguous()
+        _SSIM_WIN_CACHE[key] = win
     pad = window_size // 2
     mu1 = F.conv2d(img1, win, padding=pad, groups=c)
     mu2 = F.conv2d(img2, win, padding=pad, groups=c)
@@ -216,6 +223,8 @@ def train(args) -> None:
     from gsplat.strategy import DefaultStrategy
 
     device = torch.device("cuda")
+    torch.backends.cuda.matmul.allow_tf32 = True
+    torch.backends.cudnn.allow_tf32 = True
     data = Path(args.data).resolve()
     out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
