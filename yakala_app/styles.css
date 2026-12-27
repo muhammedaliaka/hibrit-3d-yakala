@@ -249,13 +249,12 @@ html.native-cam2 .camera-fallback {
   width: 120px;
   height: 2.5px;
   border-radius: 2px;
-  background: rgba(16, 185, 129, 0.88);
-  box-shadow: 0 0 6px rgba(16, 185, 129, 0.55);
+  background: rgba(16, 185, 129, 0.92);
   will-change: transform;
   transition: transform 0.08s linear, background-color 0.15s ease;
 }
-.horizon-bar.warn { background: var(--amber); box-shadow: 0 0 8px rgba(245,158,11,0.7); }
-.horizon-bar.danger { background: var(--red); box-shadow: 0 0 10px rgba(239,68,68,0.85); }
+.horizon-bar.warn { background: var(--amber); }
+.horizon-bar.danger { background: var(--red); }
 
 /* 0.6x ultra-wide finger guard guide */
 .finger-guard {
@@ -311,11 +310,9 @@ html.native-cam2 .camera-fallback {
 }
 .ring-dot.weak {
   background: var(--amber);
-  box-shadow: 0 0 4px rgba(245,158,11,0.6);
 }
 .ring-dot.filled {
   background: var(--green);
-  box-shadow: 0 0 5px rgba(16,185,129,0.7);
 }
 .tour-bar {
   position: absolute;
@@ -581,8 +578,7 @@ html.native-cam2 .camera-fallback {
 .modal {
   position: fixed;
   inset: 0;
-  background: rgba(2, 4, 8, 0.8);
-  backdrop-filter: blur(8px);
+  background: rgba(2, 4, 8, 0.90);
   display: flex;
   align-items: flex-end;
   justify-content: center;

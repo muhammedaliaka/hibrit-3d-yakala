@@ -506,6 +506,7 @@ def list_sessions() -> list[dict[str, Any]]:
         has_kompakt_splat = find_session_file(d, "ODA_3DGS_KOMPAKT.splat") is not None
         has_mesh_glb = find_session_file(d, "ODA_MESH.glb") is not None
         has_masked_zip = find_session_file(d, "ODA_V2_ULTRA_MASKELI_HAZIR.zip") is not None
+        has_v3_zip = find_session_file(d, "ODA_COLMAP_GSPLAT_V3_HAZIR.zip") is not None
         has_v2_zip = any(recon_dir.glob("ODA_COLMAP_GSPLAT*.zip"))
         with RECON_LOCK:
             job = RECON_JOBS.get(d.name)
@@ -527,6 +528,7 @@ def list_sessions() -> list[dict[str, Any]]:
             "has_kompakt_splat": has_kompakt_splat,
             "has_mesh_glb": has_mesh_glb,
             "has_masked_zip": has_masked_zip,
+            "has_v3_zip": has_v3_zip,
             "has_colmap_zip": has_v2_zip,
             "comp_score": comp_score,
             "recon_job": job,
@@ -715,7 +717,7 @@ async function loadSessions() {{
           ${{s.has_kompakt_splat ? `<a class="btn" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_3DGS_KOMPAKT.splat">⚡ Mobil .splat</a>` : ''}}
           ${{s.has_mesh_glb ? `<a class="btn" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_MESH.glb">🧊 Mesh .glb</a>` : ''}}
           ${{s.has_clean_ply ? `<button onclick="runMetricScale('${{esc(s.session_id)}}', '${{esc(s.ref_scale_m || '')}}', this)">📏 Metrik Ölçekle</button>` : ''}}
-          ${{s.has_masked_zip ? `<a class="btn primary" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_V2_ULTRA_MASKELI_HAZIR.zip">⬇ Ultra+Maskeli ZIP</a>` : ''}}
+          ${{s.has_v3_zip ? `<a class="btn primary" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_COLMAP_GSPLAT_V3_HAZIR.zip">🚀 v3 Colab ZIP (FULL_OPENCV)</a>` : (s.has_masked_zip ? `<a class="btn primary" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_V2_ULTRA_MASKELI_HAZIR.zip">⬇ Ultra+Maskeli ZIP</a>` : '')}}
           ${{(s.videos > 0 || s.photos >= 4) && !(s.recon_job && s.recon_job.status === 'running') ? `<button onclick="runRecon('${{esc(s.session_id)}}', this)">🧠 Yerel 3D Çıkar</button>` : ''}}
           ${{s.recon_job && s.recon_job.status === 'running' ? `<span class="b warn">⏳ %${{s.recon_job.pct || 0}} — ${{esc(s.recon_job.message || 'Çalışıyor...')}}</span>` : ''}}
           <button onclick="runAnalyze('${{esc(s.session_id)}}', this)">🔍 Küme Analizi</button>
@@ -738,10 +740,16 @@ async function loadSessions() {{
       ${{bridges ? `<div class="bridge-list">${{bridges}}</div>` : ''}}
     </div>`;
   }}).join('');
+  schedulePoll(list);
 }}
 
+let _pollTimer = null;
+function schedulePoll(list) {{
+  if (_pollTimer) clearTimeout(_pollTimer);
+  const busy = Array.isArray(list) && list.some(s => s.recon_job && s.recon_job.status === 'running');
+  _pollTimer = setTimeout(loadSessions, busy ? 2000 : 8000);
+}}
 loadSessions();
-setInterval(loadSessions, 8000);
 </script>
 </body>
 </html>"""
@@ -820,7 +828,7 @@ class YakalaHandler(BaseHTTPRequestHandler):
                 "ODA_3D_ONIZLEME.html", "EKSIKLIK_ANALIZ_RAPORU.html", "ODA_3DGS_TEMIZ.ply", "ODA_3DGS_METRIK.ply", "ODA_3DGS_SUPERSPLAT.ply",
                 "ODA_3DGS_SH0.ply", "ODA_3DGS_KOMPAKT.splat", "ODA_MESH.glb",
                 "ODA_3DGS_MODELI.ply", "room_points.ply", "ODA_COLMAP_GSPLAT_HAZIR.zip",
-                "ODA_COLMAP_GSPLAT_V2_HAZIR.zip", "ODA_V2_ULTRA_HAZIR.zip", "ODA_V2_ULTRA_MASKELI_HAZIR.zip", "ODA_V3_FUSED_HAZIR.zip",
+                "ODA_COLMAP_GSPLAT_V2_HAZIR.zip", "ODA_COLMAP_GSPLAT_V3_HAZIR.zip", "ODA_V2_ULTRA_HAZIR.zip", "ODA_V2_ULTRA_MASKELI_HAZIR.zip", "ODA_V3_FUSED_HAZIR.zip",
                 "completeness_report.json", "report.json", "metric_scale_report.json", "occlusion_preview.jpg", "occlusion_report.json",
             }
             if fname not in allowed:

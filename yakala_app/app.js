@@ -424,6 +424,7 @@
 
     // Non-overlapping adaptive poll: dirty-checked DOM updates prevent Chromium style/layout thrash!
     const tick = async () => {
+      if (document.hidden) { setTimeout(tick, 600); return; }
       try {
         const r = await fetch('/__cam/status', { cache: 'no-store' });
         if (r.ok) {
