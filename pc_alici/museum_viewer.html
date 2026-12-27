@@ -24,8 +24,12 @@
     background: var(--bg); color: var(--text);
     font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   }
-  canvas#gl { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
-  canvas#gl:active { cursor: grabbing; }
+  canvas#gl, canvas#plan2d { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+  canvas#gl:active, canvas#plan2d:active { cursor: grabbing; }
+  canvas#plan2d { display: none; background: #0a0f18; cursor: pointer; }
+  body.mode-plan2d canvas#gl { display: none; }
+  body.mode-plan2d canvas#plan2d { display: block; }
+  body.mode-plan2d #pinsLayer, body.mode-plan2d .minimap-wrap { display: none; }
   body.curating canvas#gl { cursor: crosshair; }
 
   /* Hotspot overlay — never blocks camera drag except directly on pins */
@@ -40,6 +44,8 @@
     will-change: transform;
   }
   .pin.visited { border-color: var(--visited); }
+  .pin.portal { border-color: #7dd3fc; background: #0e1b2e; color: #e0f2fe; }
+  .pin.portal .pin-num { border-color: #7dd3fc; color: #7dd3fc; background: #10253d; }
   .pin-num {
     width: 22px; height: 22px; border-radius: 50%;
     background: #1f2937; color: var(--brass);
@@ -143,7 +149,20 @@
   .ep-cat { font-size: 11px; color: var(--brass); font-weight: 800; letter-spacing: 0.03em; text-transform: uppercase; }
   .ep-title { font-size: 18px; font-weight: 800; color: #f8f5ec; margin-top: 2px; line-height: 1.25; }
   body.tier-smartboard .ep-title { font-size: 23px; }
-  .ep-body { padding: 14px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; line-height: 1.55; }
+  .ep-head-tools { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+  .ep-body { padding: 14px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; line-height: 1.55; font-size: calc(14px * var(--doc-scale, 1)); }
+  .ep-summary { font-size: calc(14px * var(--doc-scale, 1)); color: #f0f4f8; }
+  body.tier-smartboard .ep-summary { font-size: calc(18px * var(--doc-scale, 1)); line-height: 1.5; }
+  .ep-bullets { padding-left: 20px; display: flex; flex-direction: column; gap: 7px; font-size: calc(17px * var(--doc-scale, 1)); color: #f7f4eb; }
+  .ep-section h4 { font-size: calc(13px * var(--doc-scale, 1)); color: var(--brass); margin-bottom: 4px; font-weight: 800; }
+  .ep-section p { font-size: calc(13.5px * var(--doc-scale, 1)); color: #d5dde7; white-space: pre-line; }
+  .ep-facts { padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-size: calc(12.5px * var(--doc-scale, 1)); color: #d5dde7; }
+  .quiz-q { font-size: calc(15.5px * var(--doc-scale, 1)); font-weight: 700; color: #f8f5ec; line-height: 1.45; }
+  .quiz-opts { display: flex; flex-direction: column; gap: 7px; }
+  .quiz-opt { width: 100%; text-align: left; justify-content: flex-start; padding: 9px 11px; line-height: 1.4; background: var(--panel2); font-size: calc(13px * var(--doc-scale, 1)); }
+  .quiz-opt.ok { background: #0f3b2e; border-color: #34d399; color: #ecfdf5; }
+  .quiz-opt.bad { background: #451a24; border-color: #f87171; color: #fef2f2; }
+  .quiz-exp { font-size: calc(13px * var(--doc-scale, 1)); background: #090e17; border-left: 3px solid var(--brass); padding: 8px 10px; border-radius: 6px; color: #e2e8f0; }
   .ep-meta { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
   .meta-cell { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; }
   .meta-k { font-size: 10px; color: var(--muted); text-transform: uppercase; font-weight: 700; }
@@ -157,12 +176,6 @@
   .ep-photo img { width: 78px; height: 78px; object-fit: cover; border-radius: 6px; border: 1px solid var(--line); flex-shrink: 0; }
   .ep-photo-cap { font-size: 11.5px; color: var(--muted); line-height: 1.35; }
 
-  .ep-summary { font-size: 14px; color: #f0f4f8; }
-  body.tier-smartboard .ep-summary { font-size: 18px; line-height: 1.5; }
-  .ep-bullets { padding-left: 20px; display: flex; flex-direction: column; gap: 7px; font-size: 17px; color: #f7f4eb; }
-  .ep-section h4 { font-size: 13px; color: var(--brass); margin-bottom: 4px; font-weight: 800; }
-  .ep-section p { font-size: 13.5px; color: #d5dde7; white-space: pre-line; }
-  .ep-facts { padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: #d5dde7; }
   .ep-src { font-size: 11px; color: var(--muted); border-top: 1px solid var(--line); padding-top: 8px; }
   .ep-actions { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 14px; border-top: 1px solid var(--line); background: #0e1522; }
 
@@ -221,6 +234,7 @@
 </head>
 <body class="tier-desktop">
 <canvas id="gl"></canvas>
+<canvas id="plan2d"></canvas>
 <div id="pinsLayer"></div>
 
 <div class="topbar">
@@ -230,6 +244,7 @@
     <div class="demo-note hidden" id="demoNote"></div>
   </div>
   <div class="tool-group">
+    <select id="roomSelect" class="tier-select" style="display:none;" title="Müze Salonu Seç"></select>
     <select id="tierSelect" class="tier-select" title="Cihaz Performans &amp; Tarihçe Profili">
       <option value="desktop">Bilgisayar (Tam Detay)</option>
       <option value="smartboard">Akıllı Tahta (Ultra Hafif)</option>
@@ -237,11 +252,13 @@
     </select>
     <button id="btnMesh" class="active">Katı Oda</button>
     <button id="btnSplat">3DGS</button>
+    <button id="btnPlan2d" title="WebGL gerektirmeyen sıfır-kasma 2D kat planı">2D Plan</button>
     <button id="btnList">Eserler &amp; Ara</button>
     <button id="btnMap" class="active">Harita</button>
     <button id="btnCurate">Eser Ekle</button>
     <button id="btnGrid">Izgara</button>
     <button id="btnCenter">Merkez</button>
+    <button id="btnFull" title="Tam Ekran (F)">Tam Ekran</button>
     <a class="btn" id="backPanelBtn" href="/pc">Panel</a>
   </div>
 </div>
@@ -263,18 +280,23 @@
   <button id="btnPrev">◀ Önceki</button>
   <button id="btnNext">Sonraki ▶</button>
   <button id="btnTour">▶ Rehberli Tur</button>
+  <button id="btnQuiz" style="display:none;">Kendini Sına</button>
   <span class="prog-pill" id="progPill">0/0 gezildi</span>
   <span class="stat-txt" id="statTxt">Hazırlanıyor…</span>
 </div>
 
-<!-- Exhibit History / Search List / Curator Panel -->
+<!-- Exhibit History / Search List / Quiz / Curator Panel -->
 <aside class="exhibit-panel hidden" id="exhibitPanel">
   <div class="ep-head">
     <div>
       <div class="ep-cat" id="epCat">Eser</div>
       <h2 class="ep-title" id="epTitle">—</h2>
     </div>
-    <button id="epClose" aria-label="Kapat">✕</button>
+    <div class="ep-head-tools">
+      <button type="button" id="btnFontDown" title="Yazıyı Küçült">A-</button>
+      <button type="button" id="btnFontUp" title="Yazıyı Büyüt (Akıllı Tahta)">A+</button>
+      <button type="button" id="epClose" aria-label="Kapat">✕</button>
+    </div>
   </div>
   <div class="ep-body" id="epBody"></div>
   <div class="ep-actions" id="epActions"></div>
@@ -313,14 +335,17 @@
   }
 
   let tier = detectInitialTier();
-  let museum = { museum_title: 'Sanal Müze', museum_subtitle: '', demo_template: false, demo_note: '', room_center: [0, 1.35, 0], minimap: null, exhibits: [] };
+  const campusObj = (window.__OFFLINE_CAMPUS__ && Array.isArray(window.__OFFLINE_CAMPUS__.rooms) && window.__OFFLINE_CAMPUS__.rooms.length)
+    ? window.__OFFLINE_CAMPUS__ : null;
+  let currentRoomId = campusObj ? campusObj.rooms[0].id : null;
+  let museum = { museum_title: 'Sanal Müze', museum_subtitle: '', demo_template: false, demo_note: '', room_center: [0, 1.35, 0], minimap: null, portals: [], exhibits: [], quiz: [] };
   let activeExhibitId = null;
   let activeGlossIdx = 0;
-  let panelMode = null; // 'exhibit' | 'list' | 'curator' | null
+  let panelMode = null; // 'exhibit' | 'list' | 'curator' | 'quiz' | null
   let listSort = 'tour'; // 'tour' | 'era'
   let listQuery = '';
   let curating = false;
-  let renderMode = 'mesh'; // 'mesh' | 'splat'
+  let renderMode = 'mesh'; // 'mesh' | 'splat' | 'plan2d'
   let meshQuality = ''; // 'lite' | 'full'
   let showGrid = false;
   let showMinimap = tier !== 'mobile';
@@ -330,6 +355,20 @@
   let editingExhibitId = null;
   let tourRunning = false;
   let tourTimer = null;
+  let plan2dZoom = 1.0, plan2dPanX = 0, plan2dPanY = 0, plan2dHits = [];
+  let quizState = { idx: 0, score: 0, answered: null, wrongIds: [] };
+
+  let docScale = 1.0;
+  try {
+    const sc = parseFloat(localStorage.getItem('hibrit_museum_doc_scale') || '1');
+    if (Number.isFinite(sc) && sc >= 0.85 && sc <= 1.45) docScale = sc;
+  } catch (_) {}
+  function applyDocScale(next) {
+    docScale = Math.max(0.85, Math.min(1.45, Math.round(next * 20) / 20));
+    document.documentElement.style.setProperty('--doc-scale', String(docScale));
+    try { localStorage.setItem('hibrit_museum_doc_scale', String(docScale)); } catch (_) {}
+  }
+  applyDocScale(docScale);
 
   // Smooth camera glide state (used on Desktop/Mobile; instant crisp jump on Smartboard!)
   let glide = null; // { startT, dur, from, to }
@@ -349,15 +388,27 @@
   }
 
   const canvas = document.getElementById('gl');
+  const plan2dCanvas = document.getElementById('plan2d');
+  const plan2dCtx = plan2dCanvas.getContext('2d');
   const gl = canvas.getContext('webgl2', { antialias: tier === 'desktop', alpha: true, depth: true, premultipliedAlpha: true });
   const pinsLayer = document.getElementById('pinsLayer');
   const panel = document.getElementById('exhibitPanel');
   const statTxt = document.getElementById('statTxt');
   const progPill = document.getElementById('progPill');
   const tierSelect = document.getElementById('tierSelect');
+  const roomSelect = document.getElementById('roomSelect');
   const minimapWrap = document.getElementById('minimapWrap');
   const minimapCanvas = document.getElementById('minimap');
   const minimapCtx = minimapCanvas.getContext('2d');
+
+  if (!gl) {
+    renderMode = 'plan2d';
+    document.body.classList.add('mode-plan2d');
+  }
+  canvas.addEventListener('webglcontextlost', e => {
+    e.preventDefault();
+    setRenderMode('plan2d');
+  });
 
   function updateProgressBadge() {
     const total = museum.exhibits.length;
@@ -526,12 +577,15 @@
   }
 
   function resize() {
-    if (!gl) return;
-    const cap = tier === 'smartboard' ? 1.0 : (tier === 'mobile' ? 1.25 : 1.5);
-    const dpr = Math.min(window.devicePixelRatio || 1, cap);
-    canvas.width = Math.max(1, Math.round(innerWidth * dpr));
-    canvas.height = Math.max(1, Math.round(innerHeight * dpr));
-    gl.viewport(0, 0, canvas.width, canvas.height);
+    plan2dCanvas.width = Math.max(1, Math.round(innerWidth));
+    plan2dCanvas.height = Math.max(1, Math.round(innerHeight));
+    if (gl) {
+      const cap = tier === 'smartboard' ? 1.0 : (tier === 'mobile' ? 1.25 : 1.5);
+      const dpr = Math.min(window.devicePixelRatio || 1, cap);
+      canvas.width = Math.max(1, Math.round(innerWidth * dpr));
+      canvas.height = Math.max(1, Math.round(innerHeight * dpr));
+      gl.viewport(0, 0, canvas.width, canvas.height);
+    }
     dirty = true;
   }
   addEventListener('resize', resize);
@@ -623,7 +677,7 @@
     meshVertCount = pa.count;
     meshVertsCpu = pos;
     meshQuality = (meshIdxCount / 3 <= 45000) ? 'lite' : 'full';
-    renderMode = 'mesh';
+    if (renderMode !== 'plan2d') renderMode = 'mesh';
     updateModeBtns();
     dirty = true;
   }
@@ -716,18 +770,159 @@
     }
   }
 
+  function setRenderMode(mode) {
+    if (mode !== 'plan2d' && !gl) mode = 'plan2d';
+    renderMode = mode;
+    document.body.classList.toggle('mode-plan2d', renderMode === 'plan2d');
+    updateModeBtns();
+    dirty = true;
+  }
+
   function updateModeBtns() {
     document.getElementById('btnMesh').classList.toggle('active', renderMode === 'mesh');
     document.getElementById('btnSplat').classList.toggle('active', renderMode === 'splat');
+    document.getElementById('btnPlan2d').classList.toggle('active', renderMode === 'plan2d');
     document.getElementById('btnGrid').classList.toggle('active', showGrid);
+    const hasQuiz = Array.isArray(museum.quiz) && museum.quiz.length > 0;
+    document.getElementById('btnQuiz').style.display = hasQuiz ? 'inline-flex' : 'none';
     const tierLbl = tier === 'smartboard' ? 'Akıllı Tahta (Uyku Modlu)' : (tier === 'mobile' ? 'Telefon (Özet)' : 'Bilgisayar (Tam)');
     const lodTag = meshQuality === 'lite' ? ' LOD' : '';
-    const geomLbl = renderMode === 'splat' && splatCount
-      ? `${splatCount.toLocaleString('tr-TR')} Gaussian`
-      : (meshIdxCount ? `${(meshIdxCount/3).toLocaleString('tr-TR')} üçgen${lodTag}` : 'Veri');
+    const geomLbl = renderMode === 'plan2d'
+      ? '2D Plan (Sıfır-WebGL)'
+      : (renderMode === 'splat' && splatCount
+        ? `${splatCount.toLocaleString('tr-TR')} Gaussian`
+        : (meshIdxCount ? `${(meshIdxCount/3).toLocaleString('tr-TR')} üçgen${lodTag}` : 'Veri'));
     statTxt.textContent = `${tierLbl} • ${geomLbl} • ${museum.exhibits.length} eser`;
     updateProgressBadge();
   }
+
+  // ---- Indestructible 2D Architectural Plan Mode (0% WebGL — runs at 60fps on 2012 smartboards!) ----
+  function drawPlan2d() {
+    const W = plan2dCanvas.width, H = plan2dCanvas.height;
+    const ctx = plan2dCtx;
+    ctx.fillStyle = '#0a0f18';
+    ctx.fillRect(0, 0, W, H);
+
+    const mm = museum.minimap;
+    let xmin = -2.5, xmax = 2.5, zmin = -2.5, zmax = 2.5;
+    if (mm && Array.isArray(mm.bounds) && mm.bounds.length === 4) {
+      [xmin, xmax, zmin, zmax] = mm.bounds;
+    } else if (museum.exhibits.length) {
+      const xs = museum.exhibits.map(e => e.anchor[0]), zs = museum.exhibits.map(e => e.anchor[2]);
+      xmin = Math.min(...xs) - 1; xmax = Math.max(...xs) + 1;
+      zmin = Math.min(...zs) - 1; zmax = Math.max(...zs) + 1;
+    }
+    const rightReserve = (!panel.classList.contains('hidden') && tier !== 'mobile') ? 440 : 0;
+    const availW = Math.max(240, W - rightReserve - 80), availH = Math.max(220, H - 170);
+    const spanX = Math.max(0.8, xmax - xmin), spanZ = Math.max(0.8, zmax - zmin);
+    const sc = Math.min(availW / spanX, availH / spanZ) * plan2dZoom;
+    const ox = (W - rightReserve - spanX * sc) * 0.5 + plan2dPanX;
+    const oy = (H - spanZ * sc) * 0.5 + 15 + plan2dPanY;
+    const toX = x => ox + (x - xmin) * sc;
+    const toY = z => oy + (z - zmin) * sc;
+
+    // 1-meter architectural grid
+    ctx.strokeStyle = '#182235';
+    ctx.lineWidth = 1;
+    for (let gx = Math.floor(xmin) - 1; gx <= Math.ceil(xmax) + 1; gx++) {
+      const sx = toX(gx);
+      ctx.beginPath(); ctx.moveTo(sx, 0); ctx.lineTo(sx, H); ctx.stroke();
+    }
+    for (let gz = Math.floor(zmin) - 1; gz <= Math.ceil(zmax) + 1; gz++) {
+      const sy = toY(gz);
+      ctx.beginPath(); ctx.moveTo(0, sy); ctx.lineTo(W, sy); ctx.stroke();
+    }
+
+    // Real room wall contour points
+    if (mm && Array.isArray(mm.walls)) {
+      ctx.fillStyle = '#7c8ea6';
+      for (const pt of mm.walls) {
+        ctx.fillRect(Math.round(toX(pt[0])) - 2, Math.round(toY(pt[1])) - 2, 5, 5);
+      }
+    }
+
+    // 1-meter scale bar bottom-right of canvas area
+    const barX = 24, barY = H - 72;
+    ctx.strokeStyle = '#d4b06a'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(barX, barY); ctx.lineTo(barX + sc, barY); ctx.stroke();
+    ctx.fillStyle = '#d4b06a'; ctx.font = 'bold 12px system-ui, sans-serif';
+    ctx.textAlign = 'left'; ctx.textBaseline = 'bottom';
+    ctx.fillText(`1.0 m ölçek • Oda: ${(xmax-xmin).toFixed(2)}×${(zmax-zmin).toFixed(2)} m`, barX, barY - 6);
+
+    // Matte doorway portals
+    plan2dHits = [];
+    for (const p of (museum.portals || [])) {
+      const px = toX(p.anchor[0]), py = toY(p.anchor[2]);
+      plan2dHits.push({ kind: 'portal', target: p.target_room_id, x: px, y: py, r: 22 });
+      ctx.fillStyle = '#0e1b2e'; ctx.strokeStyle = '#7dd3fc'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.roundRect ? ctx.roundRect(px - 62, py - 14, 124, 28, 14) : ctx.rect(px - 62, py - 14, 124, 28);
+      ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#e0f2fe'; ctx.font = 'bold 11.5px system-ui, sans-serif';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText('→ ' + p.label.slice(0, 16), px, py);
+    }
+
+    // Matte brass numbered exhibit pins
+    const pinR = tier === 'smartboard' ? 18 : 15;
+    museum.exhibits.forEach((ex, i) => {
+      const px = toX(ex.anchor[0]), py = toY(ex.anchor[2]);
+      const isAct = ex.id === activeExhibitId && panelMode === 'exhibit';
+      const isVis = visitedIds.has(ex.id);
+      plan2dHits.push({ kind: 'exhibit', id: ex.id, x: px, y: py, r: pinR + 10 });
+
+      ctx.fillStyle = isAct ? '#d4b06a' : '#111827';
+      ctx.strokeStyle = isAct ? '#f3dfb3' : (isVis ? '#6ee7b7' : '#d4b06a');
+      ctx.lineWidth = isAct ? 3 : 2;
+      ctx.beginPath(); ctx.arc(px, py, pinR, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+
+      ctx.fillStyle = isAct ? '#0b0f17' : (isVis ? '#6ee7b7' : '#f5f2ea');
+      ctx.font = `800 ${tier === 'smartboard' ? 14 : 12}px system-ui, sans-serif`;
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(isVis && !isAct ? '✓' : String(ex.order || i + 1), px, py + 0.5);
+
+      if (tier !== 'mobile') {
+        const lbl = ex.title.length > 26 ? ex.title.slice(0, 25) + '…' : ex.title;
+        ctx.font = `700 ${tier === 'smartboard' ? 13 : 11.5}px system-ui, sans-serif`;
+        const tw = ctx.measureText(lbl).width + 12;
+        ctx.fillStyle = '#111827'; ctx.strokeStyle = '#2c3a4f'; ctx.lineWidth = 1;
+        ctx.fillRect(px - tw * 0.5, py + pinR + 4, tw, 20);
+        ctx.strokeRect(px - tw * 0.5, py + pinR + 4, tw, 20);
+        ctx.fillStyle = '#eef2f6';
+        ctx.fillText(lbl, px, py + pinR + 14);
+      }
+    });
+  }
+
+  let p2Down = false, p2StartX = 0, p2StartY = 0, p2LastX = 0, p2LastY = 0;
+  plan2dCanvas.addEventListener('pointerdown', e => {
+    p2Down = true; p2StartX = p2LastX = e.clientX; p2StartY = p2LastY = e.clientY;
+    plan2dCanvas.setPointerCapture(e.pointerId);
+  });
+  plan2dCanvas.addEventListener('pointermove', e => {
+    if (!p2Down) return;
+    plan2dPanX += e.clientX - p2LastX; plan2dPanY += e.clientY - p2LastY;
+    p2LastX = e.clientX; p2LastY = e.clientY; dirty = true;
+  });
+  plan2dCanvas.addEventListener('pointerup', e => {
+    const moved = Math.hypot(e.clientX - p2StartX, e.clientY - p2StartY);
+    p2Down = false;
+    if (moved < 8) {
+      const r = plan2dCanvas.getBoundingClientRect();
+      const mx = e.clientX - r.left, my = e.clientY - r.top;
+      for (const h of plan2dHits) {
+        if (Math.hypot(mx - h.x, my - h.y) <= h.r) {
+          if (h.kind === 'portal') switchCampusRoom(h.target);
+          else { stopTour(); openExhibit(h.id, false); }
+          break;
+        }
+      }
+    }
+  });
+  plan2dCanvas.addEventListener('wheel', e => {
+    e.preventDefault();
+    plan2dZoom = Math.max(0.55, Math.min(3.0, plan2dZoom * (e.deltaY < 0 ? 1.12 : 0.89)));
+    dirty = true;
+  }, { passive: false });
 
   // ---- Interactive 2D Room Mini-Map (zero idle CPU: drawn only when dirty!) ----
   let minimapHits = [];
@@ -800,8 +995,9 @@
     if (best) { stopTour(); openExhibit(best.id, true); }
   });
 
-  // ---- Matte, non-glowing hotspot pins projected from 3D space ----
+  // ---- Matte, non-glowing hotspot & doorway portal pins projected from 3D space ----
   let pinEls = [];
+  let portalEls = [];
   function rebuildPinDom() {
     pinsLayer.innerHTML = '';
     pinEls = museum.exhibits.map((ex, i) => {
@@ -814,6 +1010,16 @@
       btn.onclick = ev => { ev.stopPropagation(); stopTour(); openExhibit(ex.id, true); };
       pinsLayer.appendChild(btn);
       return { ex, num, el: btn, distEl: btn.querySelector('.pin-dist'), numEl: btn.querySelector('.pin-num') };
+    });
+    portalEls = (museum.portals || []).map(p => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'pin portal';
+      btn.innerHTML = `<span class="pin-num">→</span><span class="pin-lbl">${esc(p.label)}</span>`;
+      btn.title = p.summary || p.label;
+      btn.onclick = ev => { ev.stopPropagation(); stopTour(); switchCampusRoom(p.target_room_id); };
+      pinsLayer.appendChild(btn);
+      return { p, el: btn };
     });
     updateModeBtns();
     dirty = true;
@@ -846,6 +1052,126 @@
       if (item.distEl) item.distEl.textContent = `${dist.toFixed(1)} m`;
       item.el.title = `${item.ex.title} (${dist.toFixed(1)} m) — Tarihçeyi aç`;
     }
+    for (const item of portalEls) {
+      const [x, y, z] = item.p.anchor;
+      const [cx, cy, cz, cw] = mulMat4Vec4(proj, view, x, y, z);
+      if (cw <= 0.12) { item.el.style.display = 'none'; continue; }
+      const ndcX = cx / cw, ndcY = cy / cw;
+      if (ndcX < -1.05 || ndcX > 1.05 || ndcY < -1.05 || ndcY > 1.05) { item.el.style.display = 'none'; continue; }
+      const sx = (ndcX * 0.5 + 0.5) * W, sy = (0.5 - ndcY * 0.5) * H;
+      item.el.style.display = 'inline-flex';
+      item.el.style.transform = `translate3d(${Math.round(sx - 14)}px, ${Math.round(sy - 14)}px, 0)`;
+    }
+  }
+
+  // ---- Multi-Room Campus Switcher (explicitly frees old GPU mesh buffers -> 0 VRAM leak!) ----
+  function switchCampusRoom(targetId) {
+    if (!campusObj) {
+      if (!offlineMode && targetId) location.href = `/museum/${encodeURIComponent(targetId)}`;
+      return;
+    }
+    const target = campusObj.rooms.find(r => r.id === targetId);
+    if (!target) return;
+    stopTour();
+    currentRoomId = target.id;
+    roomSelect.value = target.id;
+    museum = target.museum;
+    activeExhibitId = null;
+    panel.classList.add('hidden');
+    panelMode = null;
+    plan2dPanX = 0; plan2dPanY = 0; plan2dZoom = 1.0;
+
+    if (gl) {
+      if (meshVao) { gl.deleteVertexArray(meshVao); meshVao = null; }
+      for (const b of meshBufs) gl.deleteBuffer(b);
+      meshBufs = []; meshIdxCount = 0; meshVertsCpu = null;
+      if (target.glb_b64) parseGlbBuffer(b64ToBuffer(target.glb_b64));
+    }
+    applyMuseumHeaderAndCamera();
+  }
+
+  function applyMuseumHeaderAndCamera() {
+    document.getElementById('museumTitle').textContent = museum.museum_title || 'Sanal Müze';
+    document.getElementById('museumSubtitle').textContent = museum.museum_subtitle || 'Eserlere tıklayarak tarihçeyi açın';
+    const dn = document.getElementById('demoNote');
+    if (museum.demo_note) { dn.textContent = museum.demo_note; dn.classList.remove('hidden'); }
+    else { dn.textContent = ''; dn.classList.add('hidden'); }
+    if (Array.isArray(museum.room_center) && museum.room_center.length === 3) {
+      roomCenter = museum.room_center;
+      cam.x = roomCenter[0]; cam.y = 1.35; cam.z = roomCenter[2] + 0.4;
+    }
+    rebuildPinDom();
+    updateMinimapVisibility();
+    if (museum.exhibits.length && museum.exhibits[0].cam_pose) {
+      const p0 = museum.exhibits[0].cam_pose;
+      cam.x = p0.x; cam.y = p0.y; cam.z = p0.z; cam.yaw = p0.yaw; cam.pitch = p0.pitch;
+    }
+    dirty = true;
+  }
+
+  // ---- Offline Grounded Comprehension Quiz ("Kendini Sına") ----
+  function openQuizPanel(reset = true) {
+    const qList = Array.isArray(museum.quiz) ? museum.quiz : [];
+    if (!qList.length) return;
+    stopTour();
+    panelMode = 'quiz';
+    if (reset) quizState = { idx: 0, score: 0, answered: null, wrongIds: [] };
+    renderQuizPanel();
+    panel.classList.remove('hidden');
+  }
+
+  function renderQuizPanel() {
+    const qList = museum.quiz || [];
+    const body = document.getElementById('epBody'), acts = document.getElementById('epActions');
+    if (quizState.idx >= qList.length) {
+      document.getElementById('epCat').textContent = 'MÜZE ÖZ DEĞERLENDİRME';
+      document.getElementById('epTitle').textContent = `Sonuç: ${quizState.score} / ${qList.length} Doğru`;
+      const pct = Math.round((100 * quizState.score) / Math.max(1, qList.length));
+      const missHtml = quizState.wrongIds.length
+        ? `<div class="ep-section"><h4>Tekrar Göz Atılabilecek Eserler</h4><div class="rel-list">${quizState.wrongIds.map(id => {
+            const e = museum.exhibits.find(x => x.id === id);
+            return e ? `<button type="button" class="rel-btn" data-qjump="${esc(e.id)}"><span><b>${e.order}.</b> ${esc(e.title)}</span><span class="rel-reason">Eseri İncele →</span></button>` : '';
+          }).join('')}</div></div>`
+        : `<div class="quiz-exp">Tüm eser kavramlarını eksiksiz bildiniz!</div>`;
+      body.innerHTML = `<div class="ep-summary">Başarı oranı: <b>%${pct}</b> (${quizState.score}/${qList.length}).</div>${missHtml}`;
+      body.querySelectorAll('[data-qjump]').forEach(b => b.onclick = () => openExhibit(b.dataset.qjump, true));
+      acts.innerHTML = `<button type="button" id="qRestart" class="active">Tekrar Dene</button>`;
+      document.getElementById('qRestart').onclick = () => openQuizPanel(true);
+      return;
+    }
+
+    const q = qList[quizState.idx];
+    document.getElementById('epCat').textContent = `KENDİNİ SINA • SORU ${quizState.idx + 1}/${qList.length}`;
+    document.getElementById('epTitle').textContent = q.exhibit_title;
+    const letters = ['A', 'B', 'C', 'D'];
+    const optsHtml = q.options.map((opt, oi) => {
+      let cls = 'quiz-opt';
+      if (quizState.answered !== null) {
+        if (oi === q.answer_idx) cls += ' ok';
+        else if (oi === quizState.answered) cls += ' bad';
+      }
+      return `<button type="button" class="${cls}" data-qopt="${oi}"><b>${letters[oi] || (oi + 1)})</b>&nbsp;${esc(opt)}</button>`;
+    }).join('');
+    const expHtml = quizState.answered !== null
+      ? `<div class="quiz-exp"><b>${quizState.answered === q.answer_idx ? 'Doğru!' : 'Açıklama:'}</b> ${esc(q.explanation)}</div>`
+      : '';
+    body.innerHTML = `<div class="quiz-q">${esc(q.question)}</div><div class="quiz-opts">${optsHtml}</div>${expHtml}`;
+    body.querySelectorAll('[data-qopt]').forEach(b => {
+      b.onclick = () => {
+        if (quizState.answered !== null) return;
+        const pick = Number(b.dataset.qopt);
+        quizState.answered = pick;
+        if (pick === q.answer_idx) quizState.score++;
+        else if (!quizState.wrongIds.includes(q.exhibit_id)) quizState.wrongIds.push(q.exhibit_id);
+        renderQuizPanel();
+      };
+    });
+    acts.innerHTML = `
+      <button type="button" id="qInspect">Eseri Sahnede Gör</button>
+      ${quizState.answered !== null ? `<button type="button" id="qNext" class="active" style="margin-left:auto;">${quizState.idx + 1 < qList.length ? 'Sonraki Soru ▶' : 'Sonucu Gör'}</button>` : ''}`;
+    document.getElementById('qInspect').onclick = () => openExhibit(q.exhibit_id, true);
+    const qNext = document.getElementById('qNext');
+    if (qNext) qNext.onclick = () => { quizState.idx++; quizState.answered = null; renderQuizPanel(); };
   }
 
   // ---- Smooth camera glide (disabled on Smartboard for 1-frame zero-lag response!) ----
@@ -1235,6 +1561,7 @@
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
     if (e.code === 'Escape') { stopTour(); panel.classList.add('hidden'); panelMode = null; dirty = true; return; }
     if (e.code === 'KeyM') { showMinimap = !showMinimap; updateMinimapVisibility(); return; }
+    if (e.code === 'KeyF') { toggleFullscreen(); return; }
     if (e.key === ',') { document.getElementById('btnPrev').click(); return; }
     if (e.key === '.') { document.getElementById('btnNext').click(); return; }
     glide = null;
@@ -1299,10 +1626,23 @@
     cam.x += Math.sin(cam.yaw) * step; cam.z += -Math.cos(cam.yaw) * step; dirty = true;
   }, { passive: false });
 
+  function toggleFullscreen() {
+    try {
+      if (!document.fullscreenElement) document.documentElement.requestFullscreen?.();
+      else document.exitFullscreen?.();
+    } catch (_) {}
+  }
+
   tierSelect.onchange = () => { tier = tierSelect.value; applyTierClasses(); };
+  roomSelect.onchange = () => switchCampusRoom(roomSelect.value);
+  document.getElementById('btnFontDown').onclick = () => applyDocScale(docScale - 0.1);
+  document.getElementById('btnFontUp').onclick = () => applyDocScale(docScale + 0.1);
+  document.getElementById('btnFull').onclick = toggleFullscreen;
   document.getElementById('epClose').onclick = () => { stopTour(); panel.classList.add('hidden'); panelMode = null; dirty = true; };
-  document.getElementById('btnMesh').onclick = () => { renderMode = 'mesh'; updateModeBtns(); dirty = true; };
-  document.getElementById('btnSplat').onclick = () => ensureSplatLoaded();
+  document.getElementById('btnMesh').onclick = () => setRenderMode('mesh');
+  document.getElementById('btnSplat').onclick = () => { setRenderMode('mesh'); ensureSplatLoaded(); };
+  document.getElementById('btnPlan2d').onclick = () => setRenderMode(renderMode === 'plan2d' ? 'mesh' : 'plan2d');
+  document.getElementById('btnQuiz').onclick = () => openQuizPanel(true);
   document.getElementById('btnGrid').onclick = () => { showGrid = !showGrid; updateModeBtns(); dirty = true; };
   document.getElementById('btnMap').onclick = () => { showMinimap = !showMinimap; updateMinimapVisibility(); };
   document.getElementById('btnList').onclick = openListPanel;
@@ -1374,7 +1714,10 @@
       if (keys.has('KeyQ')) { cam.y -= spd; dirty = true; }
     }
 
-    if (dirty && gl) {
+    if (dirty && renderMode === 'plan2d') {
+      dirty = false;
+      drawPlan2d();
+    } else if (dirty && gl) {
       dirty = false;
       const view = getViewMatrix();
       const { m: proj, fx: flx, fy: fly } = getProjMatrix(canvas.width, canvas.height);
@@ -1447,25 +1790,15 @@
       statTxt.textContent = 'Yükleme uyarısı: ' + e.message;
     }
 
-    document.getElementById('museumTitle').textContent = museum.museum_title || 'Sanal Müze';
-    document.getElementById('museumSubtitle').textContent = museum.museum_subtitle || 'Eserlere tıklayarak tarihçeyi açın';
-    if (museum.demo_note) {
-      const dn = document.getElementById('demoNote');
-      dn.textContent = museum.demo_note; dn.classList.remove('hidden');
+    if (campusObj && campusObj.rooms.length > 1) {
+      roomSelect.innerHTML = campusObj.rooms.map(r => `<option value="${esc(r.id)}">${esc(r.label)}</option>`).join('');
+      roomSelect.style.display = 'inline-block';
+      roomSelect.value = currentRoomId;
     }
-    if (Array.isArray(museum.room_center) && museum.room_center.length === 3) {
-      roomCenter = museum.room_center;
-      cam.x = roomCenter[0]; cam.y = 1.35; cam.z = roomCenter[2] + 0.4;
-    }
-    rebuildPinDom();
-    updateMinimapVisibility();
-    if (museum.exhibits.length) {
-      const p0 = museum.exhibits[0].cam_pose;
-      if (p0) { cam.x = p0.x; cam.y = p0.y; cam.z = p0.z; cam.yaw = p0.yaw; cam.pitch = p0.pitch; }
-    }
+    applyMuseumHeaderAndCamera();
     loadBar.style.width = '100%';
     document.getElementById('loading').classList.add('hidden');
-    if (tier === 'desktop' && !offlineMode) ensureSplatLoaded();
+    if (tier === 'desktop' && !offlineMode && renderMode !== 'plan2d') ensureSplatLoaded();
     dirty = true;
     requestAnimationFrame(drawFrame);
   }
@@ -1473,14 +1806,22 @@
   window.__museumQA = {
     openExhibit,
     openList: openListPanel,
+    openQuiz: () => openQuizPanel(true),
     search: q => { listQuery = q; openListPanel(); },
     setTier: t => { tier = t; applyTierClasses(); },
+    setRenderMode,
+    switchRoom: switchCampusRoom,
+    setDocScale: applyDocScale,
     toggleMinimap: () => { showMinimap = !showMinimap; updateMinimapVisibility(); },
     startTour: () => { if (!tourRunning) toggleTour(); },
     stopTour,
     getState: () => ({
-      tier, renderMode, meshQuality,
+      tier, renderMode, meshQuality, docScale,
+      roomId: currentRoomId,
+      campusRoomCount: campusObj ? campusObj.rooms.length : 1,
       exhibits: museum.exhibits.length,
+      quizCount: (museum.quiz || []).length,
+      portalCount: (museum.portals || []).length,
       visited: visitedIds.size,
       activeExhibitId, panelMode, offlineMode,
       hasMinimap: Boolean(museum.minimap),

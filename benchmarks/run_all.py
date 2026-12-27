@@ -374,6 +374,34 @@ def main() -> None:
             f"QEM LOD {lod_rep['src_triangles']}->{lod_rep['triangles']} tris ({lod_rep['compression_ratio']}x, u16), auto-proposed {prop_out['audit']['count']} hotspots",
         )
 
+        # v5.2 Grounded Auto-Quiz + Multi-Room Campus Packager + 2D Plan Fallback + Notebook Sync
+        from museum_campus import export_campus_html
+        assert cur_out["audit"]["quiz_count"] == 5 and len(cur_out["quiz"]) == 5, cur_out["audit"]
+        for q in cur_out["quiz"]:
+            assert 3 <= len(q["options"]) <= 4 and len(set(q["options"])) == len(q["options"]), q
+            assert 0 <= q["answer_idx"] < len(q["options"]) and q["explanation"]
+        camp_html = tp / "campus_2rooms.html"
+        camp_rep = export_campus_html(
+            camp_html,
+            [
+                {"id": "salon_mutfak", "label": "Matbah-ı Âmire & Mutfak", "glb_path": str(lo_glb), "exhibits_data": demo_raw},
+                {"id": "salon_hazine", "label": "Hazine-i Hümâyun", "glb_path": str(lo_glb), "exhibits_data": prop_out},
+            ],
+            smartboard_lite=True,
+            include_thumbs=False,
+        )
+        camp_txt = camp_html.read_text(encoding="utf-8")
+        assert camp_rep["rooms"] == 2 and camp_rep["offline_ready"] is True
+        assert "window.__OFFLINE_CAMPUS__" in camp_txt and "Geçiş: Hazine-i Hümâyun" in camp_txt and "Dönüş: Matbah-ı Âmire & Mutfak" in camp_txt
+        assert "drawPlan2d" in mv_src and "webglcontextlost" in mv_src and "openQuizPanel" in mv_src
+        master_nb_txt = (ROOT / "colab" / "TEK_TIK_3DGS.ipynb").read_text(encoding="utf-8")
+        assert "export_museum_html.py" in master_nb_txt and "museum_curator.py" in master_nb_txt
+        record(
+            "v52_campus_quiz_and_2d_fallback",
+            True,
+            f"quiz={len(cur_out['quiz'])}/5 grounded, 2-room campus={camp_rep['html_mb']} MB (bidirectional portals), 2D Plan fallback + Colab synced",
+        )
+
     # 5) Collect real local artifacts summary if present
     artifact_rows = []
     sess_root = ROOT / "gelen_oturumlar"

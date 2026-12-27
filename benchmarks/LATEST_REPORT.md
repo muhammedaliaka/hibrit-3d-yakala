@@ -2,7 +2,7 @@
 
 | Kontrol | Durum | Detay |
 |---|---|---|
-| `py_compile` | ✅ | 39 Python files |
+| `py_compile` | ✅ | 40 Python files |
 | `colab_notebooks` | ✅ | 4 notebooks valid JSON |
 | `js_syntax` | ✅ | 4 JS files |
 | `metric_scale_ransac` | ✅ | RMSE=0.0 cm, inliers=120 |
@@ -19,8 +19,9 @@
 | `equirect_split_360` | ✅ | indoor8 cov=100.0%, 8 views, seam_diff=1.27 |
 | `feedforward_prep` | ✅ | L4 cap=181 views, reg=2/3 (NaN dropped), fx=200px, pts=64, traversal blocked |
 | `v45_full_audit_guards` | ✅ | SVG XML esc, zero-quat guard, dashboard+viewer JS OK |
-| `v5_virtual_museum` | ✅ | 5/5 snapped, 24 glossary, minimap=154 pts, offline=0.13 MB, museum JS+matte CSS OK |
+| `v5_virtual_museum` | ✅ | 5/5 snapped, 24 glossary, minimap=154 pts, offline=0.15 MB, museum JS+matte CSS OK |
 | `v51_mesh_lod_and_proposer` | ✅ | QEM LOD 5832->1080 tris (3.49x, u16), auto-proposed 4 hotspots |
+| `v52_campus_quiz_and_2d_fallback` | ✅ | quiz=5/5 grounded, 2-room campus=0.19 MB (bidirectional portals), 2D Plan fallback + Colab synced |
 
 ## Yerel Gerçek Veri Sonuçları
 

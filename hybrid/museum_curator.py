@@ -223,6 +223,107 @@ def compute_related_exhibits(exhibits: list[dict], max_related: int = 2) -> None
         ei["related_exhibits"] = [item for _, item in cands[:max_related]]
 
 
+def generate_exhibit_quiz(exhibits: list[dict]) -> list[dict]:
+    """Deterministically build 1 verified comprehension question per exhibit (zero LLM/hallucination!)."""
+    quiz: list[dict] = []
+    all_defs = [(t, d) for t, _, d in MUSEUM_GLOSSARY]
+    all_periods = []
+    for e in exhibits:
+        p = _clean_text(e.get("period"), 80)
+        if p and p != "Belirtilmedi" and p not in all_periods:
+            all_periods.append(p)
+    all_mats = []
+    for e in exhibits:
+        m = _clean_text(e.get("material"), 95)
+        if m and "eklenecek" not in _tr_lower(m) and m not in all_mats:
+            all_mats.append(m)
+
+    used_terms: set[str] = set()
+    for idx, ex in enumerate(exhibits):
+        # Preserve curator-authored explicit quiz if valid
+        custom = ex.get("quiz")
+        if isinstance(custom, dict) and _clean_text(custom.get("question"), 220) and isinstance(custom.get("options"), list) and len(custom["options"]) >= 2:
+            opts = [_clean_text(o, 180) for o in custom["options"][:4] if _clean_text(o, 180)]
+            ans_i = int(custom.get("answer_idx", 0))
+            if len(opts) >= 2 and 0 <= ans_i < len(opts):
+                quiz.append({
+                    "exhibit_id": ex["id"],
+                    "exhibit_order": ex["order"],
+                    "exhibit_title": ex["title"],
+                    "question": _clean_text(custom["question"], 220),
+                    "options": opts,
+                    "answer_idx": ans_i,
+                    "explanation": _clean_text(custom.get("explanation") or ex.get("summary"), 260),
+                })
+                continue
+
+        # Alternate between glossary-concept questions & period/material questions for variety
+        hits = [g for g in (ex.get("glossary_hits") or []) if g["term"] not in used_terms]
+        if not hits:
+            hits = list(ex.get("glossary_hits") or [])
+
+        q_item = None
+        if hits and (idx % 2 == 0 or len(all_periods) < 3):
+            g = hits[0]
+            used_terms.add(g["term"])
+            correct = g["def"]
+            distractors = [d for t, d in all_defs if t != g["term"] and d != correct]
+            # Deterministic spread across glossary
+            pick_d = [distractors[(idx * 5 + k * 7) % len(distractors)] for k in range(min(3, len(distractors)))]
+            pick_d = list(dict.fromkeys(pick_d))[:3]
+            if len(pick_d) >= 2:
+                opts = pick_d[:]
+                ans_i = (idx * 3 + len(ex["title"])) % (len(opts) + 1)
+                opts.insert(ans_i, correct)
+                q_item = {
+                    "exhibit_id": ex["id"],
+                    "exhibit_order": ex["order"],
+                    "exhibit_title": ex["title"],
+                    "question": f"'{ex['title']}' anlatımında geçen \"{g['term']}\" kavramı neyi ifade eder?",
+                    "options": opts,
+                    "answer_idx": ans_i,
+                    "explanation": f"{g['term']}: {correct}",
+                }
+
+        if q_item is None:
+            per = _clean_text(ex.get("period"), 80)
+            if per and per != "Belirtilmedi" and len(all_periods) >= 3:
+                d_per = [p for p in all_periods if p != per][:3]
+                opts = d_per[:]
+                ans_i = (idx * 2 + 1) % (len(opts) + 1)
+                opts.insert(ans_i, per)
+                q_item = {
+                    "exhibit_id": ex["id"],
+                    "exhibit_order": ex["order"],
+                    "exhibit_title": ex["title"],
+                    "question": f"'{ex['title']}' hangi dönem veya tarihe aittir?",
+                    "options": opts,
+                    "answer_idx": ans_i,
+                    "explanation": f"{ex['title']}, {per} dönemine tarihlenir.",
+                }
+
+        if q_item is None:
+            mat = _clean_text(ex.get("material"), 95)
+            if mat and "eklenecek" not in _tr_lower(mat) and len(all_mats) >= 3:
+                d_mat = [m for m in all_mats if m != mat][:3]
+                opts = d_mat[:]
+                ans_i = (idx + 2) % (len(opts) + 1)
+                opts.insert(ans_i, mat)
+                q_item = {
+                    "exhibit_id": ex["id"],
+                    "exhibit_order": ex["order"],
+                    "exhibit_title": ex["title"],
+                    "question": f"'{ex['title']}' hangi temel malzeme grubuyla öne çıkar?",
+                    "options": opts,
+                    "answer_idx": ans_i,
+                    "explanation": f"Malzeme bilgisi: {mat}.",
+                }
+
+        if q_item is not None:
+            quiz.append(q_item)
+    return quiz
+
+
 def extract_minimap_outline(mesh_verts: np.ndarray, cell_m: float = 0.075, max_pts: int = 340) -> dict | None:
     """Build a compact 2D XZ room wall outline from the 3D TSDF mesh for live radar mini-map."""
     if len(mesh_verts) < 40:
@@ -687,6 +788,8 @@ def validate_and_enrich_exhibits(
         if isinstance(raw.get("photo_thumb"), str) and raw["photo_thumb"].startswith("data:image/"):
             ex_obj["photo_thumb"] = raw["photo_thumb"][:120000]
             ex_obj["photo_caption"] = _clean_text(raw.get("photo_caption"), 160)
+        if isinstance(raw.get("quiz"), dict):
+            ex_obj["quiz"] = raw["quiz"]
         ex_obj["glossary_hits"] = extract_glossary_hits(ex_obj)
         cleaned.append(ex_obj)
 
@@ -696,6 +799,35 @@ def validate_and_enrich_exhibits(
         e["order"] = i + 1
 
     compute_related_exhibits(cleaned)
+    quiz_items = generate_exhibit_quiz(cleaned)
+
+    # Validate optional matte doorway portals linking to connected museum halls
+    portals_out: list[dict] = []
+    for p_idx, p_raw in enumerate(raw_data.get("portals") or []):
+        if not isinstance(p_raw, dict):
+            continue
+        plabel = _clean_text(p_raw.get("label"), 90)
+        target_rid = _clean_text(p_raw.get("target_room_id"), 64)
+        panc = p_raw.get("anchor")
+        if not plabel or not target_rid or not isinstance(panc, list) or len(panc) != 3:
+            continue
+        try:
+            pa = np.array([float(panc[0]), float(panc[1]), float(panc[2])], dtype=np.float64)
+        except (TypeError, ValueError):
+            continue
+        if not np.all(np.isfinite(pa)):
+            continue
+        if len(mesh_verts) > 0:
+            cand, sd = snap_anchor_to_surface(pa, mesh_verts, room_center, offset_toward_center_m=0.07)
+            if sd <= snap_max_m:
+                pa = cand
+        portals_out.append({
+            "id": _clean_text(p_raw.get("id") or f"portal_{p_idx + 1}", 48),
+            "label": plabel,
+            "target_room_id": target_rid,
+            "summary": _clean_text(p_raw.get("summary"), 160),
+            "anchor": [round(float(pa[0]), 3), round(float(pa[1]), 3), round(float(pa[2]), 3)],
+        })
 
     overlap_pairs = []
     for i in range(len(cleaned)):
@@ -715,11 +847,15 @@ def validate_and_enrich_exhibits(
         "demo_note": _clean_text(raw_data.get("demo_note"), 300),
         "room_center": [round(float(x), 3) for x in room_center],
         "minimap": minimap,
+        "portals": portals_out,
         "exhibits": cleaned,
+        "quiz": quiz_items,
         "audit": {
             "count": len(cleaned),
             "snapped_count": sum(1 for e in cleaned if e["snapped_to_mesh"]),
             "glossary_total_terms": sum(len(e["glossary_hits"]) for e in cleaned),
+            "quiz_count": len(quiz_items),
+            "portal_count": len(portals_out),
             "photo_thumbs": 0,
             "has_minimap": bool(minimap),
             "overlap_warnings": len(overlap_pairs),

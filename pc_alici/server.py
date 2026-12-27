@@ -620,7 +620,11 @@ def list_sessions() -> list[dict[str, Any]]:
         has_kompakt_splat = find_session_file(d, "ODA_3DGS_KOMPAKT.splat") is not None
         has_havasiz_splat = find_session_file(d, "ODA_3DGS_HAVASIZ_KOMPAKT.splat") is not None
         has_mesh_glb = find_session_file(d, "ODA_MESH.glb") is not None
-        has_tsdf_glb = find_session_file(d, "ODA_TSDF_MESH.glb") is not None
+        tsdf_glb_p = find_session_file(d, "ODA_TSDF_MESH.glb")
+        has_tsdf_glb = tsdf_glb_p is not None
+        tsdf_lite_p = find_session_file(d, "ODA_TSDF_MESH_LITE.glb")
+        has_tsdf_lite_glb = tsdf_lite_p is not None
+        tsdf_lite_mb = round(tsdf_lite_p.stat().st_size / 1048576, 2) if tsdf_lite_p else None
         has_floorplan_svg = find_session_file(d, "ODA_KAT_PLANI.svg") is not None
         has_masked_zip = find_session_file(d, "ODA_V2_ULTRA_MASKELI_HAZIR.zip") is not None
         has_v3_zip = find_session_file(d, "ODA_COLMAP_GSPLAT_V3_HAZIR.zip") is not None
@@ -646,6 +650,8 @@ def list_sessions() -> list[dict[str, Any]]:
             "has_havasiz_splat": has_havasiz_splat,
             "has_mesh_glb": has_mesh_glb,
             "has_tsdf_glb": has_tsdf_glb,
+            "has_tsdf_lite_glb": has_tsdf_lite_glb,
+            "tsdf_lite_mb": tsdf_lite_mb,
             "has_floorplan_svg": has_floorplan_svg,
             "has_masked_zip": has_masked_zip,
             "has_v3_zip": has_v3_zip,
@@ -725,8 +731,9 @@ def build_dashboard_html(app_url: str, https_enabled: bool) -> str:
       <h1>Hibrit 3D Yakala — PC Alıcı Paneli</h1>
       <div class="sub">Telefonla aynı Wi-Fi ağındayken gelen oturumları anında doğrular ve Colab L4 için hazırlar.</div>
     </div>
-    <div style="display:flex;gap:8px;">
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
       <a class="btn" href="/">📱 Uygulamayı Aç</a>
+      <a class="btn" href="/api/export_campus_html" title="Tüm 3D salonları tek çevrimdışı çok-salonlu kampüs HTML dosyasında birleştir">🏛 Kampüs HTML</a>
       <button onclick="loadSessions()">↻ Yenile</button>
     </div>
   </div>
@@ -805,6 +812,21 @@ async function runCarve(id, btn) {{
   }}
 }}
 
+async function runProposeExhibits(id, btn) {{
+  if (!confirm('Bu oturumun 3D oda yüzeyinden otomatik eser noktaları önerilip kaydedilsin mi?')) return;
+  btn.disabled = true; btn.textContent = 'Öneriliyor...';
+  try {{
+    const r = await fetch('/api/propose_exhibits/' + encodeURIComponent(id), {{ method: 'POST' }});
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+    alert(`Otomatik kürasyon hazır! ${{d.audit?.count || 0}} eser noktası ve ${{d.audit?.photo_thumbs || 0}} fotoğraf kırpımı oluşturuldu.`);
+    await loadSessions();
+  }} catch (e) {{
+    alert('Öneri hatası: ' + e.message);
+    btn.disabled = false; btn.textContent = '✨ Nokta Öner';
+  }}
+}}
+
 async function runAnalyze(id, btn) {{
   btn.disabled = true; btn.textContent = 'Analiz ediliyor...';
   try {{
@@ -845,7 +867,9 @@ async function loadSessions() {{
           <span class="sub" style="margin-left:8px;">${{esc(s.zip_mb || 0)}} MB • ${{esc(s.engine || 'hazır')}}</span>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          ${{s.has_tsdf_glb || s.has_havasiz_splat ? `<a class="btn primary" href="/museum/${{encodeURIComponent(s.session_id)}}" target="_blank" title="Tıklanabilir tarihçeli, 3 cihaz profilli sanal müze">🏛 Sanal Müze</a><a class="btn" href="/api/export_museum_html/${{encodeURIComponent(s.session_id)}}" title="Tek dosya çevrimdışı akıllı tahta / WhatsApp HTML paketi">📦 Müze HTML</a>` : ''}}
+          ${{s.has_tsdf_glb || s.has_havasiz_splat ? `<a class="btn primary" href="/museum/${{encodeURIComponent(s.session_id)}}" target="_blank" title="Tıklanabilir tarihçeli, 3 cihaz profilli + 2D Plan yedekli sanal müze">🏛 Sanal Müze</a><a class="btn" href="/api/export_museum_html/${{encodeURIComponent(s.session_id)}}?quality=lite" title="Tek dosya çevrimdışı akıllı tahta / WhatsApp HTML (~1 MB Smartboard LOD)">📦 Tahta HTML (~1MB)</a><a class="btn" href="/api/export_museum_html/${{encodeURIComponent(s.session_id)}}?quality=full" title="Yüksek detaylı tam mesh tek-dosya PC arşiv HTML">📦 PC Tam HTML</a>` : ''}}
+          ${{s.has_tsdf_glb ? `<button onclick="runProposeExhibits('${{esc(s.session_id)}}', this)" title="3D yüzey renk ve doku analizinden otomatik eser noktaları öner">✨ Nokta Öner</button>` : ''}}
+          ${{s.has_tsdf_lite_glb ? `<a class="btn" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_TSDF_MESH_LITE.glb" title="Akıllı tahta/mobil ultra-hafif QEM LOD .glb">⚡ LOD .glb (${{s.tsdf_lite_mb}} MB)</a>` : ''}}
           ${{s.has_havasiz_splat || s.has_kompakt_splat ? `<a class="btn primary" href="/viewer/${{encodeURIComponent(s.session_id)}}" target="_blank">🌐 3DGS İçinde Gez</a>` : ''}}
           ${{s.has_viewer ? `<a class="btn" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_3D_ONIZLEME.html" target="_blank">🧊 Nokta Bulutu</a>` : ''}}
           ${{s.has_comp_report ? `<a class="btn" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/EKSIKLIK_ANALIZ_RAPORU.html" target="_blank">📊 Eksiklik Raporu${{s.comp_score != null ? ' ('+s.comp_score+')' : ''}}</a>` : ''}}
@@ -1026,6 +1050,38 @@ class YakalaHandler(BaseHTTPRequestHandler):
                     YakalaHandler._museum_cache.clear()
                 YakalaHandler._museum_cache[cache_key] = enriched
                 self._send_json(200, enriched)
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
+            return
+
+        if path == "/api/export_campus_html":
+            try:
+                sys.path.insert(0, str(ROOT / "hybrid"))
+                from museum_campus import export_campus_html
+                demo_file = Path(__file__).resolve().parent / "museum_data" / "topkapi_demo_exhibits.json"
+                rooms_spec = []
+                if SESSIONS_DIR.is_dir():
+                    for d in sorted(SESSIONS_DIR.iterdir(), reverse=True):
+                        if not d.is_dir():
+                            continue
+                        glb_p = find_session_file(d, "ODA_TSDF_MESH.glb")
+                        if glb_p is None:
+                            continue
+                        ex_f = d / "museum_exhibits.json"
+                        src_f = ex_f if ex_f.is_file() else demo_file
+                        raw_ex = json.loads(src_f.read_text(encoding="utf-8")) if src_f.is_file() else {"museum_title": d.name, "exhibits": []}
+                        rooms_spec.append({
+                            "id": d.name,
+                            "label": str(raw_ex.get("museum_title") or d.name)[:48],
+                            "glb_path": str(glb_p),
+                            "exhibits_data": raw_ex,
+                        })
+                if not rooms_spec:
+                    self._send_json(404, {"error": "Kampüs paketi için en az 1 adet TSDF 3D oda (.glb) bulunmalı"})
+                    return
+                out_html = SESSIONS_DIR / "SANAL_MUZE_KAMPUS.html"
+                export_campus_html(out_html, rooms_spec, smartboard_lite=True)
+                self._send_file(200, out_html, "text/html; charset=utf-8", {"Content-Disposition": 'attachment; filename="SANAL_MUZE_KAMPUS.html"'})
             except Exception as exc:
                 self._send_json(400, {"error": str(exc)})
             return

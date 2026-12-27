@@ -2,7 +2,7 @@
   {
     "check": "py_compile",
     "ok": true,
-    "detail": "39 Python files"
+    "detail": "40 Python files"
   },
   {
     "check": "colab_notebooks",
@@ -87,11 +87,16 @@
   {
     "check": "v5_virtual_museum",
     "ok": true,
-    "detail": "5/5 snapped, 24 glossary, minimap=154 pts, offline=0.13 MB, museum JS+matte CSS OK"
+    "detail": "5/5 snapped, 24 glossary, minimap=154 pts, offline=0.15 MB, museum JS+matte CSS OK"
   },
   {
     "check": "v51_mesh_lod_and_proposer",
     "ok": true,
     "detail": "QEM LOD 5832->1080 tris (3.49x, u16), auto-proposed 4 hotspots"
+  },
+  {
+    "check": "v52_campus_quiz_and_2d_fallback",
+    "ok": true,
+    "detail": "quiz=5/5 grounded, 2-room campus=0.19 MB (bidirectional portals), 2D Plan fallback + Colab synced"
   }
 ]
