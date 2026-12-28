@@ -108,6 +108,8 @@ elif input_media.is_file() and input_media.suffix.lower() in {'.jpg', '.jpeg', '
 if is_360:
     !python /content/hibrit/hybrid/equirect_split.py "{input_media}" "{SPLIT_DIR}" --preset {PRESET_360} --fps {FPS_360} --size {PINHOLE_SIZE} --max-total-views {MAX_TOTAL_VIEWS}
     IMG_DIR = SPLIT_DIR / 'images'
+    # İsteğe bağlı: Depth Anything V2 sonrası `pano_depth_align.py` ile halka dikişi + tavan/zemin kutup derinliklerini eşitle!
+    print("💡 Tavan/zemin derinlik hizalama: python /content/hibrit/hybrid/pano_depth_align.py --rig", SPLIT_DIR / 'rig_priors.json', "--depths <ham_depths> --out <hizali_depths>")
 else:
     IMG_DIR = SPLIT_DIR / 'images'
     IMG_DIR.mkdir(parents=True, exist_ok=True)

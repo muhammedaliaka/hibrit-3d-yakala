@@ -2,7 +2,7 @@
   {
     "check": "py_compile",
     "ok": true,
-    "detail": "41 Python files"
+    "detail": "42 Python files"
   },
   {
     "check": "colab_notebooks",
@@ -108,5 +108,10 @@
     "check": "v54_glossary_and_booklet",
     "ok": true,
     "detail": "glossary=48 terms, A4 booklet=39.5 KB (SVG map + quiz key), timeline + print UI OK"
+  },
+  {
+    "check": "v55_pano_depth_align",
+    "ok": true,
+    "detail": "indoor8 seam/pole err 0.978->0.001 (6 ring + 12 pole edges)"
   }
 ]

@@ -2,7 +2,7 @@
 
 | Kontrol | Durum | Detay |
 |---|---|---|
-| `py_compile` | ✅ | 41 Python files |
+| `py_compile` | ✅ | 42 Python files |
 | `colab_notebooks` | ✅ | 4 notebooks valid JSON |
 | `js_syntax` | ✅ | 4 JS files |
 | `metric_scale_ransac` | ✅ | RMSE=0.0 cm, inliers=120 |
@@ -24,6 +24,7 @@
 | `v52_campus_quiz_and_2d_fallback` | ✅ | quiz=5/5 grounded, 2-room campus=0.2 MB (bidirectional portals), 2D Plan fallback + Colab synced |
 | `v53_audit_regression_guards` | ✅ | VEC4 RGBA, NaN-safe LOD, 4-wall minimap, bad quiz, BCE era, unique campus IDs |
 | `v54_glossary_and_booklet` | ✅ | glossary=48 terms, A4 booklet=39.5 KB (SVG map + quiz key), timeline + print UI OK |
+| `v55_pano_depth_align` | ✅ | indoor8 seam/pole err 0.978->0.001 (6 ring + 12 pole edges) |
 
 ## Yerel Gerçek Veri Sonuçları
 

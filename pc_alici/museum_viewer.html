@@ -92,11 +92,14 @@
   button.active { background: var(--brass); color: var(--brass-ink); border-color: var(--brass); }
   body.tier-smartboard button, body.tier-smartboard a.btn { padding: 7px 10px; font-size: 13px; }
   .tier-select {
-    background: #0e1522; color: var(--brass); border: 1px solid var(--brass);
-    border-radius: 8px; padding: 5px 8px; font-size: 11.5px; font-weight: 700; cursor: pointer;
-    max-width: 240px; white-space: nowrap; flex-shrink: 0;
+    appearance: none; -webkit-appearance: none;
+    background: #0e1522 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%23d4b06a' stroke-width='1.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 8px center;
+    color: var(--brass); border: 1px solid var(--brass);
+    border-radius: 8px; height: 27px; padding: 0 24px 0 9px; font-size: 11.5px; font-weight: 700; cursor: pointer;
+    max-width: 240px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 0;
   }
-  #roomSelect { min-width: 188px; }
+  body.tier-smartboard .tier-select { height: 32px; font-size: 13px; }
+  #roomSelect { max-width: 215px; }
 
   /* Interactive 2D Room Mini-Map (bottom-left above tour strip) */
   .minimap-wrap {
@@ -1522,22 +1525,47 @@
 
   function buildOfflinePrintableHtml() {
     const dated = museum.exhibits.slice().sort((a, b) => (a.order ?? 999) - (b.order ?? 999));
+    // Inline SVG 2D floorplan map matching export_museum_booklet.py
+    let mapSvg = '';
+    const mm = museum.minimap;
+    if (mm && Array.isArray(mm.walls) && mm.walls.length && Array.isArray(mm.bounds)) {
+      const [xmin, xmax, zmin, zmax] = mm.bounds;
+      const W = 640, H = 300, pad = 30;
+      const sc = Math.min((W - 2 * pad) / Math.max(0.5, xmax - xmin), (H - 2 * pad) / Math.max(0.5, zmax - zmin));
+      const ox = (W - (xmax - xmin) * sc) * 0.5, oy = (H - (zmax - zmin) * sc) * 0.5;
+      const wallRects = mm.walls.map(([wx, wz]) => `<rect x="${(ox + (wx - xmin) * sc - 2).toFixed(1)}" y="${(oy + (wz - zmin) * sc - 2).toFixed(1)}" width="4" height="4" fill="#475569"/>`).join('');
+      const pinCircles = dated.map(ex => {
+        const px = (ox + (ex.anchor[0] - xmin) * sc).toFixed(1), py = (oy + (ex.anchor[2] - zmin) * sc).toFixed(1);
+        return `<circle cx="${px}" cy="${py}" r="11" fill="#1e293b" stroke="#926f34" stroke-width="2"/><text x="${px}" y="${(Number(py)+4).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="700" fill="#fef3c7" font-family="system-ui,sans-serif">${ex.order}</text>`;
+      }).join('');
+      mapSvg = `<svg viewBox="0 0 ${W} ${H}" width="100%" style="max-height:240px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;margin-bottom:12px;" xmlns="http://www.w3.org/2000/svg">${wallRects}${pinCircles}<line x1="22" y1="${H-16}" x2="${(22+sc).toFixed(1)}" y2="${H-16}" stroke="#1e293b" stroke-width="2"/><text x="22" y="${H-22}" font-size="11" fill="#334155" font-family="system-ui,sans-serif">1.0 m • Oda: ${esc(mm.width_m)} × ${esc(mm.depth_m)} m</text></svg>`;
+    }
     const cards = dated.map(ex => {
       const bul = (ex.smartboard_bullets || []).map(b => `<li>${esc(b)}</li>`).join('');
-      const img = ex.photo_thumb ? `<img src="${esc(ex.photo_thumb)}" style="width:88px;height:88px;object-fit:cover;border-radius:6px;border:1px solid #cbd5e1;flex-shrink:0;"/>` : '';
+      const secs = (ex.sections || []).map(s => `<div style="margin-top:6px;"><b style="font-size:12.5px;">${esc(s.heading)}:</b> <span style="font-size:12.5px;color:#334155;">${esc(s.text)}</span></div>`).join('');
+      const srcs = (ex.sources || []).length ? `<div style="font-size:11px;color:#64748b;border-top:1px solid #e2e8f0;margin-top:8px;padding-top:5px;"><b>Kaynakça:</b> ${ex.sources.map(esc).join(' • ')}</div>` : '';
+      const img = ex.photo_thumb ? `<img src="${esc(ex.photo_thumb)}" style="width:92px;height:92px;object-fit:cover;border-radius:6px;border:1px solid #cbd5e1;flex-shrink:0;"/>` : '';
       return `<article style="border:1px solid #cbd5e1;border-radius:8px;padding:12px 14px;margin-bottom:14px;break-inside:avoid;">
         <div style="font-size:11px;color:#926f34;font-weight:800;text-transform:uppercase;">${ex.order}. ${esc(ex.category || 'Eser')}${ex.era_short ? ' • ' + esc(ex.era_short) : ''}</div>
         <h2 style="margin:2px 0 8px 0;font-size:18px;">${esc(ex.title)}</h2>
         <div style="display:flex;gap:10px;align-items:flex-start;margin-bottom:8px;">${img}<div style="font-size:12.5px;"><b>Dönem:</b> ${esc(ex.period || '—')}<br/><b>Malzeme:</b> ${esc(ex.material || '—')}<br/><b>Ölçü:</b> ${esc(ex.dimensions || '—')}<br/><b>Köken:</b> ${esc(ex.origin || '—')}</div></div>
         ${bul ? `<ul style="font-size:12.5px;margin:6px 0 8px 18px;">${bul}</ul>` : ''}
-        <p style="font-size:12.5px;white-space:pre-line;margin:6px 0;">${esc(ex.full_history || ex.summary || '')}</p>
+        <p style="font-size:12.5px;white-space:pre-line;margin:6px 0;">${esc(ex.full_history || ex.summary || '')}</p>${secs}${srcs}
       </article>`;
     }).join('');
+    // Deduplicated glossary
+    const gMap = new Map();
+    for (const ex of dated) for (const g of (ex.glossary_hits || [])) if (!gMap.has(g.term)) gMap.set(g.term, g.def);
+    const gHtml = gMap.size ? `<section style="page-break-before:always;"><h2 style="border-bottom:2px solid #926f34;padding-bottom:4px;">Kavram Sözlüğü (${gMap.size} Terim)</h2><div style="display:grid;grid-template-columns:1fr 1fr;gap:8px 16px;font-size:12.5px;">${[...gMap.entries()].sort((a,b)=>a[0].localeCompare(b[0],'tr')).map(([t,d])=>`<div><b>${esc(t)}:</b> ${esc(d)}</div>`).join('')}</div></section>` : '';
+    // Quiz + answer key
+    const qList = Array.isArray(museum.quiz) ? museum.quiz : [];
+    const L = ['A','B','C','D'];
+    const qHtml = qList.length ? `<section style="page-break-before:always;"><h2 style="border-bottom:2px solid #926f34;padding-bottom:4px;">Kendini Sına — Müze Değerlendirme Soruları</h2>${qList.map((q,i)=>`<div style="margin-bottom:10px;font-size:12.5px;break-inside:avoid;"><b>${i+1}. ${esc(q.question)}</b><ul style="list-style:none;margin:3px 0 0 14px;padding:0;">${q.options.map((o,oi)=>`<li>${L[oi]||oi+1}) ${esc(o)}</li>`).join('')}</ul></div>`).join('')}<div style="margin-top:10px;background:#f1f5f9;padding:8px 12px;border-radius:6px;font-size:12.5px;"><b>Cevap Anahtarı:</b> ${qList.map((q,i)=>`<b>${i+1}:</b> ${L[q.answer_idx]||q.answer_idx+1}`).join(' • ')}</div></section>` : '';
     return `<!doctype html><html lang="tr"><head><meta charset="utf-8"/><title>${esc(museum.museum_title || 'Sanal Müze')}</title>
       <style>@page{size:A4;margin:14mm;}body{font-family:system-ui,sans-serif;color:#0f172a;margin:0;padding:16px;line-height:1.5;}@media print{.np{display:none;}}</style></head>
-      <body><div class="np" style="margin-bottom:12px;background:#f1f5f9;padding:8px 12px;border-radius:6px;display:flex;justify-content:space-between;align-items:center;"><span>Yazdırılabilir Müze Rehberi (${dated.length} eser)</span><button onclick="window.print()">Yazdır / PDF</button></div>
+      <body><div class="np" style="margin-bottom:12px;background:#f1f5f9;padding:8px 12px;border-radius:6px;display:flex;justify-content:space-between;align-items:center;"><span>Yazdırılabilir Müze Kitapçığı (${dated.length} eser, ${gMap.size} terim)</span><button onclick="window.print()">Yazdır / PDF</button></div>
       <h1 style="border-bottom:2px solid #926f34;padding-bottom:6px;margin-top:0;">${esc(museum.museum_title || 'Sanal Müze')}</h1>
-      <p style="color:#475569;font-size:13px;">${esc(museum.museum_subtitle || '')}</p>${cards}</body></html>`;
+      <p style="color:#475569;font-size:13px;">${esc(museum.museum_subtitle || '')}</p>${mapSvg}${cards}${gHtml}${qHtml}</body></html>`;
   }
 
   function openListPanel() {

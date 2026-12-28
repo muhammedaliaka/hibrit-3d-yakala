@@ -494,6 +494,42 @@ def main() -> None:
             f"glossary={len(MUSEUM_GLOSSARY)} terms, A4 booklet={bk_rep['html_kb']} KB (SVG map + quiz key), timeline + print UI OK",
         )
 
+        # v5.5 360° Panorama Ring Seam + Zenith/Nadir Pole Depth Log-Scale Alignment test
+        from equirect_split import PRESETS as _EQP, _rot_matrix_yaw_pitch
+        from pano_depth_align import align_panorama_depth_group
+        # Exact indoor box room: walls at |x|=2, |z|=2, floor at y=+1.4, ceiling at y=-1.3 (OpenCV Y-down!)
+        sz_d = 96
+        f_d = (sz_d * 0.5) / math.tan(math.radians(105.0) * 0.5)
+        c_d = (sz_d - 1) * 0.5
+        rng_d = np.random.default_rng(7)
+        true_scales = {"y000": 1.0, "y060": 1.65, "y120": 0.62, "y180": 1.40, "y240": 0.78, "y300": 1.25, "ceil": 2.15, "floor": 0.48}
+        g_meta, g_depths = [], {}
+        for lbl, ydeg, pdeg, fovdeg in _EQP["indoor8"]:
+            fd = (sz_d * 0.5) / math.tan(math.radians(fovdeg) * 0.5)
+            R = _rot_matrix_yaw_pitch(ydeg, pdeg)
+            ys, xs = np.mgrid[0:sz_d, 0:sz_d].astype(np.float64)
+            dc = np.stack([(xs - c_d) / fd, (ys - c_d) / fd, np.ones_like(xs)], axis=-1)
+            dw = dc @ R.T
+            # Ray-box intersection from origin inside [-2,2] x [-1.3,1.4] x [-2,2]
+            t_x = np.where(dw[..., 0] > 1e-6, 2.0 / np.maximum(dw[..., 0], 1e-6), np.where(dw[..., 0] < -1e-6, -2.0 / np.minimum(dw[..., 0], -1e-6), 1e9))
+            t_z = np.where(dw[..., 2] > 1e-6, 2.0 / np.maximum(dw[..., 2], 1e-6), np.where(dw[..., 2] < -1e-6, -2.0 / np.minimum(dw[..., 2], -1e-6), 1e9))
+            t_y = np.where(dw[..., 1] > 1e-6, 1.4 / np.maximum(dw[..., 1], 1e-6), np.where(dw[..., 1] < -1e-6, -1.3 / np.minimum(dw[..., 1], -1e-6), 1e9))
+            t_hit = np.minimum(np.minimum(t_x, t_y), t_z)  # z_cam = t_hit since dc[...,2] == 1
+            nm = f"p0_{lbl}.jpg"
+            g_meta.append({"image": nm, "yaw_deg": ydeg, "pitch_deg": pdeg, "fov_deg": fovdeg, "width": sz_d, "height": sz_d, "fx": fd, "fy": fd, "cx": c_d, "cy": c_d})
+            # Corrupt each face by a wildly wrong monocular scale factor (up to 4.5x ratio!)
+            g_depths[nm] = (t_hit / true_scales[lbl]).astype(np.float32)
+        aligned_d, al_rep = align_panorama_depth_group(g_meta, g_depths, input_kind="depth", grid_n=32)
+        assert al_rep["horizon_edges"] >= 6 and al_rep["pole_edges"] >= 6, al_rep
+        assert al_rep["before_rel_err"] > 0.4 and al_rep["after_rel_err"] < 0.03, al_rep
+        # Also verify offline buildOfflinePrintableHtml parity markers exist
+        assert "Kavram Sözlüğü (" in mv_src and "Cevap Anahtarı:" in mv_src
+        record(
+            "v55_pano_depth_align",
+            True,
+            f"indoor8 seam/pole err {al_rep['before_rel_err']:.3f}->{al_rep['after_rel_err']:.3f} ({al_rep['horizon_edges']} ring + {al_rep['pole_edges']} pole edges)",
+        )
+
     # 5) Collect real local artifacts summary if present
     artifact_rows = []
     sess_root = ROOT / "gelen_oturumlar"
