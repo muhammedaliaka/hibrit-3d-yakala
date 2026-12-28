@@ -53,11 +53,12 @@ def read_glb_mesh(glb_path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     pos = _slice(prim["attributes"]["POSITION"], np.dtype("<f4"), 3)
     if "COLOR_0" in prim["attributes"]:
         ca = accs[prim["attributes"]["COLOR_0"]]
+        c_width = 4 if str(ca.get("type", "VEC3")).upper() == "VEC4" else 3
         if int(ca["componentType"]) == 5126:
-            cf = _slice(prim["attributes"]["COLOR_0"], np.dtype("<f4"), 3)
+            cf = _slice(prim["attributes"]["COLOR_0"], np.dtype("<f4"), c_width)[:, :3]
             cols = np.clip(cf * 255.0, 0, 255).astype(np.uint8)
         else:
-            cols = _slice(prim["attributes"]["COLOR_0"], np.dtype("u1"), 3)
+            cols = _slice(prim["attributes"]["COLOR_0"], np.dtype("u1"), c_width)[:, :3].copy()
     else:
         cols = np.full((len(pos), 3), 192, dtype=np.uint8)
 
@@ -105,6 +106,22 @@ def decimate_mesh_arrays(
     """Decimate (verts, cols_u8, faces) using Lindstrom QEM voxel clustering."""
     if len(faces) == 0 or len(verts) == 0:
         return verts.astype(np.float32), cols_u8.astype(np.uint8), faces.astype(np.uint32), np.zeros_like(verts, dtype=np.float32)
+
+    # Filter out NaN/Inf vertices & remap surviving faces so one bad vertex never poisons the whole mesh
+    fin = np.all(np.isfinite(verts), axis=1)
+    if not np.all(fin):
+        v_ok = np.flatnonzero(fin)
+        if len(v_ok) < 3:
+            return np.zeros((0, 3), np.float32), np.zeros((0, 3), np.uint8), np.zeros((0, 3), np.uint32), np.zeros((0, 3), np.float32)
+        f_keep = fin[faces[:, 0]] & fin[faces[:, 1]] & fin[faces[:, 2]]
+        remap_f = np.full(len(verts), -1, dtype=np.int32)
+        remap_f[v_ok] = np.arange(len(v_ok), dtype=np.int32)
+        verts = verts[v_ok]
+        cols_u8 = cols_u8[v_ok]
+        faces = remap_f[faces[f_keep]].astype(np.uint32)
+        if len(faces) == 0:
+            return np.zeros((0, 3), np.float32), np.zeros((0, 3), np.uint8), np.zeros((0, 3), np.uint32), np.zeros((0, 3), np.float32)
+
     if len(faces) <= target_tris and len(verts) <= max_verts:
         nrm = _compute_normals(verts.astype(np.float64), faces)
         return verts.astype(np.float32), cols_u8.astype(np.uint8), faces.astype(np.uint32), nrm
@@ -236,7 +253,10 @@ def build_smartboard_lod_glb(
     out_pos, out_col, out_faces, out_nrm = decimate_mesh_arrays(
         verts, cols, faces, target_tris=target_tris, max_verts=max_verts
     )
-    info = write_glb_mesh(out_glb, out_pos, out_col, out_faces, normals=out_nrm)
+    out_glb.parent.mkdir(parents=True, exist_ok=True)
+    tmp_glb = out_glb.with_name(out_glb.name + ".tmp")
+    info = write_glb_mesh(tmp_glb, out_pos, out_col, out_faces, normals=out_nrm)
+    tmp_glb.replace(out_glb)
     return {
         "engine": "lindstrom-qem-lod-v1",
         "src_glb": str(src_glb),

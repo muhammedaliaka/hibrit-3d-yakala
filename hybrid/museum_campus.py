@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import copy
 import json
 import sys
 from pathlib import Path
@@ -58,10 +59,17 @@ def export_campus_html(
     if not tpl_path.is_file():
         raise FileNotFoundError(f"Şablon bulunamadı: {tpl_path}")
 
-    # Normalize room IDs and labels first so automatic bidirectional portals resolve cleanly
+    # Normalize & deduplicate room IDs so automatic bidirectional portals never collide!
+    seen_rids: set[str] = set()
     norm_specs: list[dict] = []
     for idx, spec in enumerate(rooms_spec):
-        rid = str(spec.get("id") or f"salon_{idx + 1}").strip()
+        base_rid = str(spec.get("id") or f"salon_{idx + 1}").strip() or f"salon_{idx + 1}"
+        rid = base_rid
+        k = 2
+        while rid in seen_rids:
+            rid = f"{base_rid}_{k}"
+            k += 1
+        seen_rids.add(rid)
         label = str(spec.get("label") or spec.get("title") or f"Salon {idx + 1}").strip()
         norm_specs.append({**spec, "id": rid, "label": label})
 
@@ -71,7 +79,7 @@ def export_campus_html(
 
     for idx, spec in enumerate(norm_specs):
         glb_path = Path(spec["glb_path"]) if spec.get("glb_path") else None
-        raw_ex = dict(spec.get("exhibits_data") or {"museum_title": spec["label"], "exhibits": []})
+        raw_ex = copy.deepcopy(spec.get("exhibits_data") or {"museum_title": spec["label"], "exhibits": []})
         raw_ex.setdefault("museum_title", spec["label"])
 
         # Auto-link sequential rooms with matte doorway portals when not explicitly specified
@@ -99,12 +107,23 @@ def export_campus_html(
 
         sparse_dir = Path(spec["sparse_dir"]) if spec.get("sparse_dir") else None
         images_dir = Path(spec["images_dir"]) if spec.get("images_dir") else None
-        if include_thumbs and glb_path is not None and glb_path.is_file():
+        real_h = float(spec.get("floor_to_ceiling_m") or 0.0)
+        if glb_path is not None and glb_path.is_file():
             pdir = glb_path.parent
-            if sparse_dir is None:
-                sparse_dir = next((c for c in (pdir / "sparse" / "0", pdir / "sparse_metric") if c.is_dir()), None)
-            if images_dir is None and (pdir / "images").is_dir():
-                images_dir = pdir / "images"
+            if real_h <= 0 and (pdir / "metric_scale_report.json").is_file():
+                try:
+                    v = float(json.loads((pdir / "metric_scale_report.json").read_text(encoding="utf-8")).get("floor_to_ceiling_m") or 0.0)
+                    if 0.5 <= v <= 50.0:
+                        real_h = v
+                except Exception:
+                    pass
+            if include_thumbs:
+                if sparse_dir is None:
+                    sparse_dir = next((c for c in (pdir / "sparse" / "0", pdir / "sparse_metric") if c.is_dir()), None)
+                if images_dir is None and (pdir / "images").is_dir():
+                    images_dir = pdir / "images"
+        if real_h <= 0:
+            real_h = 2.70
 
         enriched = validate_and_enrich_exhibits(
             raw_ex,
@@ -112,6 +131,7 @@ def export_campus_html(
             reorder_tour=True,
             sparse_dir=sparse_dir if include_thumbs else None,
             images_dir=images_dir if include_thumbs else None,
+            floor_to_ceiling_m=real_h,
         )
 
         glb_b64 = ""
@@ -155,7 +175,9 @@ def export_campus_html(
     final_html = html_src.replace(marker, inject, 1) if marker in html_src else html_src.replace("</head>", inject + "</head>", 1)
 
     out_html.parent.mkdir(parents=True, exist_ok=True)
-    out_html.write_text(final_html, encoding="utf-8")
+    tmp_html = out_html.with_name(out_html.name + ".tmp")
+    tmp_html.write_text(final_html, encoding="utf-8")
+    tmp_html.replace(out_html)
     return {
         "out_html": str(out_html),
         "rooms": len(packed_rooms),

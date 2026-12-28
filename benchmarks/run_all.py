@@ -402,6 +402,82 @@ def main() -> None:
             f"quiz={len(cur_out['quiz'])}/5 grounded, 2-room campus={camp_rep['html_mb']} MB (bidirectional portals), 2D Plan fallback + Colab synced",
         )
 
+        # v5.3 Regression Guards: VEC4 COLOR_0, NaN mesh vertices, symmetric 4-wall minimap, bad quiz idx, BCE era, dup campus IDs
+        from floorplan_svg import read_glb_verts_and_colors
+        from museum_curator import extract_era_info, extract_minimap_outline
+        vec4_glb = tp / "vec4_col.glb"
+        v4_pos = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], dtype="<f4").tobytes()
+        v4_col = np.array([[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]], dtype="u1").tobytes()
+        v4_idx = np.array([0, 1, 2], dtype="<u2").tobytes() + b"\x00\x00"
+        v4_blob = v4_pos + v4_col + v4_idx
+        v4_gltf = {
+            "asset": {"version": "2.0"},
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "COLOR_0": 1}, "indices": 2}]}],
+            "bufferViews": [
+                {"buffer": 0, "byteOffset": 0, "byteLength": len(v4_pos)},
+                {"buffer": 0, "byteOffset": len(v4_pos), "byteLength": len(v4_col)},
+                {"buffer": 0, "byteOffset": len(v4_pos) + len(v4_col), "byteLength": 6},
+            ],
+            "accessors": [
+                {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"},
+                {"bufferView": 1, "componentType": 5121, "count": 3, "type": "VEC4", "normalized": True},
+                {"bufferView": 2, "componentType": 5123, "count": 3, "type": "SCALAR"},
+            ],
+            "buffers": [{"byteLength": len(v4_blob)}],
+        }
+        v4_jb = json.dumps(v4_gltf).encode("utf-8")
+        v4_jb += b" " * ((-len(v4_jb)) % 4)
+        v4_tot = 12 + 8 + len(v4_jb) + 8 + len(v4_blob)
+        import struct as _st
+        vec4_glb.write_bytes(
+            _st.pack("<III", 0x46546C67, 2, v4_tot)
+            + _st.pack("<II", len(v4_jb), 0x4E4F534A) + v4_jb
+            + _st.pack("<II", len(v4_blob), 0x004E4942) + v4_blob
+        )
+        _, v4_c1, _ = read_glb_mesh(vec4_glb)
+        _, v4_c2 = read_glb_verts_and_colors(vec4_glb)
+        exp_rgb = np.array([[255, 0, 0], [0, 255, 0], [0, 0, 255]], dtype=np.uint8)
+        assert np.array_equal(v4_c1, exp_rgb) and np.array_equal(v4_c2, exp_rgb), (v4_c1.tolist(), v4_c2.tolist())
+
+        # NaN vertex tolerance in mesh_lod
+        from mesh_lod import decimate_mesh_arrays
+        vn = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [float("nan"), 0, 0], [1, 1, 0], [2, 0, 0]], dtype=np.float32)
+        cn = np.full((6, 3), 128, dtype=np.uint8)
+        fn = np.array([[0, 1, 2], [1, 4, 2], [1, 5, 4], [0, 3, 1]], dtype=np.uint32)
+        vo, _, fo, _ = decimate_mesh_arrays(vn, cn, fn, target_tris=2)
+        assert len(vo) >= 3 and len(fo) >= 2 and bool(np.all(np.isfinite(vo)))
+
+        # Symmetric 4-wall minimap downsampling (east wall must NOT be truncated!)
+        sq = np.array(
+            [[x, 1.2, -2.0] for x in np.linspace(-2, 2, 30)]
+            + [[x, 1.2, 2.0] for x in np.linspace(-2, 2, 30)]
+            + [[-2.0, 1.2, z] for z in np.linspace(-2, 2, 30)]
+            + [[2.0, 1.2, z] for z in np.linspace(-2, 2, 30)],
+            dtype=np.float64,
+        )
+        mm_sq = extract_minimap_outline(sq, cell_m=0.05, max_pts=60)
+        mm_w = np.array(mm_sq["walls"])
+        assert mm_w[:, 0].min() < -1.8 and mm_w[:, 0].max() > 1.8, (mm_w[:, 0].min(), mm_w[:, 0].max())
+
+        # Malformed quiz answer_idx + BCE era + duplicate campus room IDs
+        badq = validate_and_enrich_exhibits(
+            {"exhibits": [{"id": "a", "title": "Q", "anchor": [0, 1, 0], "quiz": {"question": "?", "options": ["A", "B"], "answer_idx": "bad"}}]}
+        )
+        assert badq["audit"]["count"] == 1
+        assert extract_era_info("MÖ 300") == (-300, "MÖ 300")
+        dup_camp = tp / "dup_camp.html"
+        export_campus_html(
+            dup_camp,
+            [
+                {"id": "same", "label": "Oda A", "exhibits_data": badq},
+                {"id": "same", "label": "Oda B", "exhibits_data": badq},
+            ],
+            include_thumbs=False,
+        )
+        dup_txt = dup_camp.read_text(encoding="utf-8")
+        assert '"id": "same_2"' in dup_txt, "Duplicate campus room ID not deduplicated!"
+        record("v53_audit_regression_guards", True, "VEC4 RGBA, NaN-safe LOD, 4-wall minimap, bad quiz, BCE era, unique campus IDs")
+
     # 5) Collect real local artifacts summary if present
     artifact_rows = []
     sess_root = ROOT / "gelen_oturumlar"

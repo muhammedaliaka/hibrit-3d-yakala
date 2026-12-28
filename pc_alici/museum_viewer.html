@@ -93,8 +93,8 @@
   body.tier-smartboard button, body.tier-smartboard a.btn { padding: 7px 10px; font-size: 13px; }
   .tier-select {
     background: #0e1522; color: var(--brass); border: 1px solid var(--brass);
-    border-radius: 8px; padding: 5px 7px; font-size: 11.5px; font-weight: 700; cursor: pointer;
-    max-width: 175px; white-space: nowrap;
+    border-radius: 8px; padding: 5px 8px; font-size: 11.5px; font-weight: 700; cursor: pointer;
+    max-width: 240px; white-space: nowrap; flex-shrink: 0;
   }
 
   /* Interactive 2D Room Mini-Map (bottom-left above tour strip) */
@@ -376,17 +376,24 @@
   // Smooth camera glide state (used on Desktop/Mobile; instant crisp jump on Smartboard!)
   let glide = null; // { startT, dur, from, to }
 
-  // Visited exhibit tracker persisted per museum title/sid
-  const visitedKey = 'hibrit_museum_visited_' + (sid || 'offline');
+  // Per-room isolated visited tracker (prevents Room 1 & Room 2 ID collisions!)
+  function currentVisitedKey() {
+    if (campusObj) return 'hibrit_museum_visited_campus_' + (currentRoomId || 'r0');
+    return 'hibrit_museum_visited_' + (sid || ('offline_' + trLower(museum.museum_title || 'demo').slice(0, 24)));
+  }
   let visitedIds = new Set();
-  try {
-    const saved = JSON.parse(localStorage.getItem(visitedKey) || '[]');
-    if (Array.isArray(saved)) visitedIds = new Set(saved);
-  } catch (_) {}
+  function loadVisitedForCurrentRoom() {
+    visitedIds = new Set();
+    try {
+      const saved = JSON.parse(localStorage.getItem(currentVisitedKey()) || '[]');
+      if (Array.isArray(saved)) visitedIds = new Set(saved);
+    } catch (_) {}
+    updateProgressBadge();
+  }
   function markVisited(id) {
     if (!id) return;
     visitedIds.add(id);
-    try { localStorage.setItem(visitedKey, JSON.stringify([...visitedIds])); } catch (_) {}
+    try { localStorage.setItem(currentVisitedKey(), JSON.stringify([...visitedIds])); } catch (_) {}
     updateProgressBadge();
   }
 
@@ -403,6 +410,7 @@
   const minimapWrap = document.getElementById('minimapWrap');
   const minimapCanvas = document.getElementById('minimap');
   const minimapCtx = minimapCanvas.getContext('2d');
+  loadVisitedForCurrentRoom();
 
   if (!gl) {
     renderMode = 'plan2d';
@@ -422,9 +430,10 @@
 
   function updateMinimapVisibility() {
     const hasMap = Boolean(museum.minimap && Array.isArray(museum.minimap.walls) && museum.minimap.walls.length > 0);
-    const vis = showMinimap && hasMap;
+    const mobilePanelOpen = tier === 'mobile' && !panel.classList.contains('hidden');
+    const vis = showMinimap && hasMap && !mobilePanelOpen;
     minimapWrap.classList.toggle('hidden', !vis);
-    document.getElementById('btnMap').classList.toggle('active', vis);
+    document.getElementById('btnMap').classList.toggle('active', showMinimap && hasMap);
     document.getElementById('btnMap').style.display = hasMap ? 'inline-flex' : 'none';
     if (hasMap) {
       document.getElementById('minimapDims').textContent = `${museum.minimap.width_m}×${museum.minimap.depth_m} m`;
@@ -644,8 +653,11 @@
 
   // ---- GLB parser ----
   function parseGlbBuffer(buf) {
+    if (!buf || buf.byteLength < 28) throw new Error('Geçersiz GLB (çok kısa)');
     const dv = new DataView(buf);
     if (dv.getUint32(0, true) !== 0x46546C67 || dv.getUint32(4, true) !== 2) throw new Error('Geçersiz GLB');
+    const declaredLen = dv.getUint32(8, true);
+    if (declaredLen > buf.byteLength) throw new Error('Eksik/kesik GLB dosyası');
     const jsonLen = dv.getUint32(12, true);
     const gltf = JSON.parse(new TextDecoder('utf-8').decode(new Uint8Array(buf, 20, jsonLen)));
     const binOff = 20 + jsonLen + 8;
@@ -658,8 +670,18 @@
     const colF = new Float32Array(pa.count * 3);
     if (ca) {
       const cs = binOff + (bv(ca.bufferView).byteOffset || 0) + (ca.byteOffset || 0);
-      if (ca.componentType === 5126) colF.set(new Float32Array(buf.slice(cs, cs + ca.count * 12)));
-      else { const u8 = new Uint8Array(buf, cs, ca.count * 3); for (let i = 0; i < u8.length; i++) colF[i] = u8[i] / 255; }
+      const cw = String(ca.type || 'VEC3').toUpperCase() === 'VEC4' ? 4 : 3;
+      if (ca.componentType === 5126) {
+        const cf = new Float32Array(buf.slice(cs, cs + ca.count * cw * 4));
+        for (let i = 0; i < pa.count; i++) {
+          colF[3*i] = cf[cw*i]; colF[3*i+1] = cf[cw*i+1]; colF[3*i+2] = cf[cw*i+2];
+        }
+      } else {
+        const u8 = new Uint8Array(buf, cs, ca.count * cw);
+        for (let i = 0; i < pa.count; i++) {
+          colF[3*i] = u8[cw*i] / 255; colF[3*i+1] = u8[cw*i+1] / 255; colF[3*i+2] = u8[cw*i+2] / 255;
+        }
+      }
     } else colF.fill(0.76);
     const nrm = na ? new Float32Array(buf.slice(binOff + (bv(na.bufferView).byteOffset || 0) + (na.byteOffset || 0), binOff + (bv(na.bufferView).byteOffset || 0) + (na.byteOffset || 0) + na.count * 12)) : new Float32Array(pos.length);
     if (!na) for (let i = 1; i < nrm.length; i += 3) nrm[i] = 1;
@@ -728,11 +750,13 @@
     sortWorker.postMessage({ t: 's', v2: v[2], v6: v[6], v10: v[10], v14: v[14] });
   }
 
-  async function ensureSplatLoaded() {
+  let splatReqMode = 'auto';
+  async function ensureSplatLoaded(explicit = false) {
     if (offlineMode || !gl) return false;
-    if (splatLoaded) { renderMode = 'splat'; updateModeBtns(); dirty = true; return true; }
+    splatReqMode = explicit ? 'splat' : renderMode;
+    if (splatLoaded) { setRenderMode('splat'); return true; }
     const load = document.getElementById('loading'), msg = document.getElementById('loadMsg'), bar = document.getElementById('loadBar');
-    load.classList.remove('hidden'); bar.style.width = '10%'; msg.textContent = '3DGS modeli indiriliyor…';
+    if (explicit) { load.classList.remove('hidden'); bar.style.width = '10%'; msg.textContent = '3DGS modeli indiriliyor…'; }
     try {
       const r = await fetch(`/api/recon_file/${encodeURIComponent(sid)}/ODA_3DGS_HAVASIZ_KOMPAKT.splat`);
       if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -763,12 +787,20 @@
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32UI, texW, texH, 0, gl.RGBA_INTEGER, gl.UNSIGNED_INT, td);
       splatCount = n; splatLoaded = true;
       initSortWorker();
-      renderMode = 'splat'; updateModeBtns(); bar.style.width = '100%';
-      load.classList.add('hidden'); dirty = true;
+      // Never hijack user's screen if they switched to 2D Plan during background download!
+      if (explicit || (renderMode !== 'plan2d' && splatReqMode !== 'mesh')) {
+        setRenderMode('splat');
+      } else {
+        updateModeBtns();
+      }
+      if (explicit) { bar.style.width = '100%'; load.classList.add('hidden'); }
+      dirty = true;
       return true;
     } catch (e) {
-      msg.textContent = '3DGS yüklenemedi: ' + e.message;
-      document.getElementById('loadClose').classList.remove('hidden');
+      if (explicit) {
+        msg.textContent = '3DGS yüklenemedi: ' + e.message;
+        document.getElementById('loadClose').classList.remove('hidden');
+      }
       return false;
     }
   }
@@ -868,8 +900,9 @@
       ctx.fillText(pTxt, px, py);
     }
 
-    // Matte brass numbered exhibit pins
+    // Matte brass numbered exhibit pins (with vertical anti-overlap nudge for labels)
     const pinR = tier === 'smartboard' ? 18 : 15;
+    const placedLbl = [];
     museum.exhibits.forEach((ex, i) => {
       const px = toX(ex.anchor[0]), py = toY(ex.anchor[2]);
       const isAct = ex.id === activeExhibitId && panelMode === 'exhibit';
@@ -890,29 +923,57 @@
         const lbl = ex.title.length > 26 ? ex.title.slice(0, 25) + '…' : ex.title;
         ctx.font = `700 ${tier === 'smartboard' ? 13 : 11.5}px system-ui, sans-serif`;
         const tw = ctx.measureText(lbl).width + 12;
+        let ly = py + pinR + 4;
+        for (const q of placedLbl) {
+          if (Math.abs(px - q.x) < (tw + q.w) * 0.52 && Math.abs(ly - q.y) < 22) ly = q.y + 22;
+        }
+        placedLbl.push({ x: px, y: ly, w: tw });
         ctx.fillStyle = '#111827'; ctx.strokeStyle = '#2c3a4f'; ctx.lineWidth = 1;
-        ctx.fillRect(px - tw * 0.5, py + pinR + 4, tw, 20);
-        ctx.strokeRect(px - tw * 0.5, py + pinR + 4, tw, 20);
+        ctx.fillRect(px - tw * 0.5, ly, tw, 20);
+        ctx.strokeRect(px - tw * 0.5, ly, tw, 20);
         ctx.fillStyle = '#eef2f6';
-        ctx.fillText(lbl, px, py + pinR + 14);
+        ctx.fillText(lbl, px, ly + 10);
       }
     });
   }
 
-  let p2Down = false, p2StartX = 0, p2StartY = 0, p2LastX = 0, p2LastY = 0;
+  const p2Ptrs = new Map();
+  let p2StartX = 0, p2StartY = 0, p2PrevPinch = 0, p2PrevMidX = 0, p2PrevMidY = 0;
   plan2dCanvas.addEventListener('pointerdown', e => {
-    p2Down = true; p2StartX = p2LastX = e.clientX; p2StartY = p2LastY = e.clientY;
+    p2Ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
     plan2dCanvas.setPointerCapture(e.pointerId);
+    if (p2Ptrs.size === 1) { p2StartX = e.clientX; p2StartY = e.clientY; }
+    else if (p2Ptrs.size === 2) {
+      const [a, b] = [...p2Ptrs.values()];
+      p2PrevPinch = Math.hypot(a.x - b.x, a.y - b.y);
+      p2PrevMidX = (a.x + b.x) * 0.5; p2PrevMidY = (a.y + b.y) * 0.5;
+    }
   });
   plan2dCanvas.addEventListener('pointermove', e => {
-    if (!p2Down) return;
-    plan2dPanX += e.clientX - p2LastX; plan2dPanY += e.clientY - p2LastY;
-    p2LastX = e.clientX; p2LastY = e.clientY; dirty = true;
+    const prev = p2Ptrs.get(e.pointerId);
+    if (!prev) return;
+    const dx = e.clientX - prev.x, dy = e.clientY - prev.y;
+    p2Ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (p2Ptrs.size === 1) {
+      plan2dPanX += dx; plan2dPanY += dy; dirty = true;
+    } else if (p2Ptrs.size === 2) {
+      const [a, b] = [...p2Ptrs.values()];
+      const dist = Math.hypot(a.x - b.x, a.y - b.y);
+      const midX = (a.x + b.x) * 0.5, midY = (a.y + b.y) * 0.5;
+      if (p2PrevPinch > 8) {
+        plan2dZoom = Math.max(0.55, Math.min(3.5, plan2dZoom * (dist / p2PrevPinch)));
+        plan2dPanX += midX - p2PrevMidX;
+        plan2dPanY += midY - p2PrevMidY;
+      }
+      p2PrevPinch = dist; p2PrevMidX = midX; p2PrevMidY = midY; dirty = true;
+    }
   });
   plan2dCanvas.addEventListener('pointerup', e => {
+    const wasSingle = p2Ptrs.size === 1;
     const moved = Math.hypot(e.clientX - p2StartX, e.clientY - p2StartY);
-    p2Down = false;
-    if (moved < 8) {
+    p2Ptrs.delete(e.pointerId);
+    if (p2Ptrs.size < 2) p2PrevPinch = 0;
+    if (wasSingle && moved < 8) {
       const r = plan2dCanvas.getBoundingClientRect();
       const mx = e.clientX - r.left, my = e.clientY - r.top;
       for (const h of plan2dHits) {
@@ -924,6 +985,7 @@
       }
     }
   });
+  plan2dCanvas.addEventListener('pointercancel', e => { p2Ptrs.delete(e.pointerId); if (p2Ptrs.size < 2) p2PrevPinch = 0; });
   plan2dCanvas.addEventListener('wheel', e => {
     e.preventDefault();
     plan2dZoom = Math.max(0.55, Math.min(3.0, plan2dZoom * (e.deltaY < 0 ? 1.12 : 0.89)));
@@ -1091,8 +1153,15 @@
       if (meshVao) { gl.deleteVertexArray(meshVao); meshVao = null; }
       for (const b of meshBufs) gl.deleteBuffer(b);
       meshBufs = []; meshIdxCount = 0; meshVertsCpu = null;
-      if (target.glb_b64) parseGlbBuffer(b64ToBuffer(target.glb_b64));
+      if (target.glb_b64) {
+        parseGlbBuffer(b64ToBuffer(target.glb_b64));
+      } else {
+        setRenderMode('plan2d');
+      }
+    } else {
+      setRenderMode('plan2d');
     }
+    loadVisitedForCurrentRoom();
     applyMuseumHeaderAndCamera();
   }
 
@@ -1124,6 +1193,7 @@
     if (reset) quizState = { idx: 0, score: 0, answered: null, wrongIds: [] };
     renderQuizPanel();
     panel.classList.remove('hidden');
+    updateMinimapVisibility();
   }
 
   function renderQuizPanel() {
@@ -1267,6 +1337,7 @@
     if (moveCam && ex.cam_pose) moveToPose(ex.cam_pose);
     renderExhibitPanel(ex);
     panel.classList.remove('hidden');
+    updateMinimapVisibility();
     dirty = true;
   }
 
@@ -1464,6 +1535,7 @@
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     };
     panel.classList.remove('hidden');
+    updateMinimapVisibility();
   }
 
   function openCuratorForm(anchor, existing = null) {
@@ -1474,6 +1546,7 @@
     document.getElementById('epTitle').textContent = existing ? 'Eseri Düzenle' : 'Yeni Eser Pini Ekle';
     document.getElementById('epBody').innerHTML = `
       <div class="stat-txt">3D nokta: [${anchor.map(v => Number(v).toFixed(2)).join(', ')}] m</div>
+      ${offlineMode ? `<div class="demo-note">Çevrimdışı mod: Bu ekleme mevcut oturumda görünür. Kalıcı saklamak için "Eserler &amp; Ara → JSON İndir" kullanın.</div>` : ''}
       <div class="form-field"><label>Eser Başlığı *</label><input id="cfTitle" placeholder="ör. Gümüş Şamdan" value="${esc(existing?.title || '')}"/></div>
       <div class="form-field"><label>Kategori</label><input id="cfCat" placeholder="ör. Hazine / Mutfak" value="${esc(existing?.category || '')}"/></div>
       <div class="form-field"><label>Dönem / Tarih</label><input id="cfPeriod" placeholder="ör. 18. yüzyıl, Osmanlı" value="${esc(existing?.period || '')}"/></div>
@@ -1486,17 +1559,29 @@
     document.getElementById('cfSave').onclick = async () => {
       const title = document.getElementById('cfTitle').value.trim();
       if (!title) { alert('Eser başlığı zorunludur.'); return; }
+      const sumTxt = document.getElementById('cfSum').value.trim();
+      const histTxt = document.getElementById('cfHist').value.trim() || sumTxt;
+      const periodTxt = document.getElementById('cfPeriod').value.trim();
+      const matTxt = document.getElementById('cfMat').value.trim();
       const item = {
         ...(existing || {}),
         id: existing ? existing.id : (title.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 32) || ('eser_' + Date.now())),
+        order: existing ? existing.order : (museum.exhibits.length + 1),
         title,
         category: document.getElementById('cfCat').value.trim() || 'Eser',
-        period: document.getElementById('cfPeriod').value.trim(),
-        material: document.getElementById('cfMat').value.trim(),
+        period: periodTxt,
+        material: matTxt,
         dimensions: document.getElementById('cfDim').value.trim(),
         origin: document.getElementById('cfOrig').value.trim(),
-        summary: document.getElementById('cfSum').value.trim(),
-        full_history: document.getElementById('cfHist').value.trim() || document.getElementById('cfSum').value.trim(),
+        summary: sumTxt,
+        mobile_summary: (sumTxt || histTxt).slice(0, 185),
+        smartboard_bullets: [
+          periodTxt ? ('Dönem: ' + periodTxt) : '',
+          matTxt ? ('Malzeme: ' + matTxt) : '',
+          (sumTxt || histTxt).slice(0, 120),
+        ].filter(Boolean),
+        cam_pose: existing?.cam_pose || { x: cam.x, y: cam.y, z: cam.z, yaw: cam.yaw, pitch: cam.pitch },
+        full_history: histTxt,
         anchor: pendingAnchor,
         auto_proposed: false,
       };
@@ -1644,9 +1729,9 @@
   document.getElementById('btnFontDown').onclick = () => applyDocScale(docScale - 0.1);
   document.getElementById('btnFontUp').onclick = () => applyDocScale(docScale + 0.1);
   document.getElementById('btnFull').onclick = toggleFullscreen;
-  document.getElementById('epClose').onclick = () => { stopTour(); panel.classList.add('hidden'); panelMode = null; dirty = true; };
-  document.getElementById('btnMesh').onclick = () => setRenderMode('mesh');
-  document.getElementById('btnSplat').onclick = () => { setRenderMode('mesh'); ensureSplatLoaded(); };
+  document.getElementById('epClose').onclick = () => { stopTour(); panel.classList.add('hidden'); panelMode = null; updateMinimapVisibility(); dirty = true; };
+  document.getElementById('btnMesh').onclick = () => { splatReqMode = 'mesh'; setRenderMode('mesh'); };
+  document.getElementById('btnSplat').onclick = () => { ensureSplatLoaded(true); };
   document.getElementById('btnPlan2d').onclick = () => setRenderMode(renderMode === 'plan2d' ? 'mesh' : 'plan2d');
   document.getElementById('btnQuiz').onclick = () => openQuizPanel(true);
   document.getElementById('btnGrid').onclick = () => { showGrid = !showGrid; updateModeBtns(); dirty = true; };
@@ -1662,6 +1747,7 @@
   };
   document.getElementById('btnAutoPropose').onclick = async () => {
     if (offlineMode || !sid) return;
+    if (!confirm('Mevcut eser pinleri 3D yüzeyden otomatik önerilen taslaklarla değiştirilsin mi?')) return;
     try {
       const r = await fetch(`/api/propose_exhibits/${encodeURIComponent(sid)}`, { method: 'POST' });
       if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -1797,14 +1883,18 @@
     }
 
     if (campusObj && campusObj.rooms.length > 1) {
-      roomSelect.innerHTML = campusObj.rooms.map(r => `<option value="${esc(r.id)}">${esc(r.label)}</option>`).join('');
+      roomSelect.innerHTML = campusObj.rooms.map(r => {
+        const lbl = r.label.length > 26 ? r.label.slice(0, 25) + '…' : r.label;
+        return `<option value="${esc(r.id)}" title="${esc(r.label)}">${esc(lbl)}</option>`;
+      }).join('');
       roomSelect.style.display = 'inline-block';
       roomSelect.value = currentRoomId;
     }
+    loadVisitedForCurrentRoom();
     applyMuseumHeaderAndCamera();
     loadBar.style.width = '100%';
     document.getElementById('loading').classList.add('hidden');
-    if (tier === 'desktop' && !offlineMode && renderMode !== 'plan2d') ensureSplatLoaded();
+    if (tier === 'desktop' && !offlineMode && renderMode !== 'plan2d') ensureSplatLoaded(false);
     dirty = true;
     requestAnimationFrame(drawFrame);
   }

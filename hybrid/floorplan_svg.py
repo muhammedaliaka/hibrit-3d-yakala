@@ -36,7 +36,12 @@ def read_glb_verts_and_colors(glb_path: Path) -> tuple[np.ndarray, np.ndarray]:
         c_acc = gltf["accessors"][prim["attributes"]["COLOR_0"]]
         c_bv = gltf["bufferViews"][c_acc["bufferView"]]
         c_start = bin_off + c_bv.get("byteOffset", 0) + c_acc.get("byteOffset", 0)
-        cols = np.frombuffer(data, dtype=np.uint8, count=c_acc["count"] * 3, offset=c_start).reshape(-1, 3)
+        c_width = 4 if str(c_acc.get("type", "VEC3")).upper() == "VEC4" else 3
+        if int(c_acc.get("componentType", 5121)) == 5126:
+            cf = np.frombuffer(data, dtype="<f4", count=c_acc["count"] * c_width, offset=c_start).reshape(-1, c_width)[:, :3]
+            cols = np.clip(cf * 255.0, 0, 255).astype(np.uint8)
+        else:
+            cols = np.frombuffer(data, dtype=np.uint8, count=c_acc["count"] * c_width, offset=c_start).reshape(-1, c_width)[:, :3].copy()
     else:
         cols = np.full((len(verts), 3), 200, dtype=np.uint8)
     return verts, cols

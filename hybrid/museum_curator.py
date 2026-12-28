@@ -161,6 +161,11 @@ def extract_era_info(period: str) -> tuple[int | None, str]:
     p = _clean_text(period, 120)
     if not p:
         return None, ""
+    lo_p = _tr_lower(p)
+    m_bce = re.search(r"\b(?:mö|m\.ö\.|bce|bc)\s*(\d{1,4})\b", lo_p)
+    if m_bce:
+        yr = -int(m_bce.group(1))
+        return yr, f"MÖ {m_bce.group(1)}"
     yrs = [int(m) for m in re.findall(r"\b(1[0-9]{3}|20[0-2][0-9])\b", p)]
     if yrs:
         yr = yrs[0]
@@ -244,7 +249,10 @@ def generate_exhibit_quiz(exhibits: list[dict]) -> list[dict]:
         custom = ex.get("quiz")
         if isinstance(custom, dict) and _clean_text(custom.get("question"), 220) and isinstance(custom.get("options"), list) and len(custom["options"]) >= 2:
             opts = [_clean_text(o, 180) for o in custom["options"][:4] if _clean_text(o, 180)]
-            ans_i = int(custom.get("answer_idx", 0))
+            try:
+                ans_i = int(custom.get("answer_idx", 0))
+            except (TypeError, ValueError):
+                ans_i = -1
             if len(opts) >= 2 and 0 <= ans_i < len(opts):
                 quiz.append({
                     "exhibit_id": ex["id"],
@@ -348,8 +356,9 @@ def extract_minimap_outline(mesh_verts: np.ndarray, cell_m: float = 0.075, max_p
     if len(keep) < 20:
         keep = uniq
     if len(keep) > max_pts:
-        step = max(1, len(keep) // max_pts)
-        keep = keep[::step][:max_pts]
+        # Uniform index sampling keeps ALL 4 walls intact (prevents truncating the east wall!)
+        pick = np.linspace(0, len(keep) - 1, max_pts, dtype=np.int64)
+        keep = keep[pick]
     ux = (keep // 100000).astype(np.float64)
     uz = (keep % 100000).astype(np.float64)
     pts = [
@@ -666,6 +675,7 @@ def validate_and_enrich_exhibits(
     reorder_tour: bool = False,
     sparse_dir: Path | None = None,
     images_dir: Path | None = None,
+    floor_to_ceiling_m: float = 2.70,
 ) -> dict:
     """Validate exhibit JSON, enrich device-tiered summaries, glossary, era, minimap, mesh-snap & tour."""
     if not isinstance(raw_data, dict):
@@ -864,7 +874,7 @@ def validate_and_enrich_exhibits(
     }
 
     if sparse_dir is not None and images_dir is not None:
-        n_thumbs = attach_real_photo_thumbs(out, glb_path, sparse_dir, images_dir)
+        n_thumbs = attach_real_photo_thumbs(out, glb_path, sparse_dir, images_dir, floor_to_ceiling_m=floor_to_ceiling_m)
         out["audit"]["photo_thumbs"] = n_thumbs
     else:
         out["audit"]["photo_thumbs"] = sum(1 for e in cleaned if e.get("photo_thumb"))
@@ -879,6 +889,7 @@ def main() -> None:
     ap.add_argument("--glb", type=Path, default=None, help="ODA_TSDF_MESH.glb for surface snapping & minimap")
     ap.add_argument("--sparse", type=Path, default=None, help="COLMAP sparse/0 dir for real 3D->2D photo crops")
     ap.add_argument("--images", type=Path, default=None, help="COLMAP images dir for real 3D->2D photo crops")
+    ap.add_argument("--floor-to-ceiling-m", type=float, default=2.70, help="Room height (m) used by TSDF for accurate 3D->2D photo crops")
     ap.add_argument("--optimize-tour", action="store_true")
     ap.add_argument("--propose-only", action="store_true", help="Auto-propose hotspots from GLB surface saliency")
     args = ap.parse_args()
@@ -888,13 +899,13 @@ def main() -> None:
             raise SystemExit("--propose-only icin --glb gerekli")
         out = propose_museum_hotspots(args.glb)
         if args.sparse and args.images:
-            out["audit"]["photo_thumbs"] = attach_real_photo_thumbs(out, args.glb, args.sparse, args.images)
+            out["audit"]["photo_thumbs"] = attach_real_photo_thumbs(out, args.glb, args.sparse, args.images, floor_to_ceiling_m=args.floor_to_ceiling_m)
     else:
         if not args.exhibits_json:
             raise SystemExit("exhibits_json veya --propose-only gerekli")
         raw = json.loads(args.exhibits_json.read_text(encoding="utf-8"))
         out = validate_and_enrich_exhibits(
-            raw, glb_path=args.glb, reorder_tour=args.optimize_tour, sparse_dir=args.sparse, images_dir=args.images
+            raw, glb_path=args.glb, reorder_tour=args.optimize_tour, sparse_dir=args.sparse, images_dir=args.images, floor_to_ceiling_m=args.floor_to_ceiling_m
         )
 
     args.out.parent.mkdir(parents=True, exist_ok=True)

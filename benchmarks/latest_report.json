@@ -87,7 +87,7 @@
   {
     "check": "v5_virtual_museum",
     "ok": true,
-    "detail": "5/5 snapped, 24 glossary, minimap=154 pts, offline=0.15 MB, museum JS+matte CSS OK"
+    "detail": "5/5 snapped, 24 glossary, minimap=154 pts, offline=0.16 MB, museum JS+matte CSS OK"
   },
   {
     "check": "v51_mesh_lod_and_proposer",
@@ -98,5 +98,10 @@
     "check": "v52_campus_quiz_and_2d_fallback",
     "ok": true,
     "detail": "quiz=5/5 grounded, 2-room campus=0.19 MB (bidirectional portals), 2D Plan fallback + Colab synced"
+  },
+  {
+    "check": "v53_audit_regression_guards",
+    "ok": true,
+    "detail": "VEC4 RGBA, NaN-safe LOD, 4-wall minimap, bad quiz, BCE era, unique campus IDs"
   }
 ]

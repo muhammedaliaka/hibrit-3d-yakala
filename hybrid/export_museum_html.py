@@ -44,21 +44,33 @@ def export_offline_museum_html(
     sparse_dir: Path | None = None,
     images_dir: Path | None = None,
     include_thumbs: bool = True,
+    floor_to_ceiling_m: float = 0.0,
 ) -> dict:
     tpl_path = viewer_template or (ROOT / "pc_alici" / "museum_viewer.html")
     if not tpl_path.is_file():
         raise FileNotFoundError(f"Şablon bulunamadı: {tpl_path}")
 
-    # Auto-detect sibling COLMAP sparse/0 and images/ next to GLB for crisp real photo crops
-    if include_thumbs and glb_path is not None and glb_path.is_file():
+    # Auto-detect sibling COLMAP sparse/0, images/, and metric ceiling height next to GLB
+    real_h = float(floor_to_ceiling_m or 0.0)
+    if glb_path is not None and glb_path.is_file():
         pdir = glb_path.parent
-        if sparse_dir is None:
-            for cand in (pdir / "sparse" / "0", pdir / "sparse_metric"):
-                if cand.is_dir():
-                    sparse_dir = cand
-                    break
-        if images_dir is None and (pdir / "images").is_dir():
-            images_dir = pdir / "images"
+        if real_h <= 0 and (pdir / "metric_scale_report.json").is_file():
+            try:
+                v = float(json.loads((pdir / "metric_scale_report.json").read_text(encoding="utf-8")).get("floor_to_ceiling_m") or 0.0)
+                if 0.5 <= v <= 50.0:
+                    real_h = v
+            except Exception:
+                pass
+        if include_thumbs:
+            if sparse_dir is None:
+                for cand in (pdir / "sparse" / "0", pdir / "sparse_metric"):
+                    if cand.is_dir():
+                        sparse_dir = cand
+                        break
+            if images_dir is None and (pdir / "images").is_dir():
+                images_dir = pdir / "images"
+    if real_h <= 0:
+        real_h = 2.70
 
     enriched = validate_and_enrich_exhibits(
         exhibits_data,
@@ -66,6 +78,7 @@ def export_offline_museum_html(
         reorder_tour=True,
         sparse_dir=sparse_dir if include_thumbs else None,
         images_dir=images_dir if include_thumbs else None,
+        floor_to_ceiling_m=real_h,
     )
     html_src = tpl_path.read_text(encoding="utf-8")
 
@@ -103,7 +116,9 @@ def export_offline_museum_html(
         final_html = html_src.replace("</head>", inject + "</head>", 1)
 
     out_html.parent.mkdir(parents=True, exist_ok=True)
-    out_html.write_text(final_html, encoding="utf-8")
+    tmp_html = out_html.with_name(out_html.name + ".tmp")
+    tmp_html.write_text(final_html, encoding="utf-8")
+    tmp_html.replace(out_html)
     return {
         "out_html": str(out_html),
         "exhibits": len(enriched["exhibits"]),
@@ -126,6 +141,7 @@ def main() -> None:
     ap.add_argument("--full-mesh", action="store_true", help="Embed full-res GLB instead of Smartboard LOD")
     ap.add_argument("--target-tris", type=int, default=32000)
     ap.add_argument("--no-thumbs", action="store_true")
+    ap.add_argument("--floor-to-ceiling-m", type=float, default=0.0)
     args = ap.parse_args()
     data = json.loads(args.exhibits.read_text(encoding="utf-8"))
     rep = export_offline_museum_html(
@@ -136,6 +152,7 @@ def main() -> None:
         smartboard_lite=not args.full_mesh,
         target_tris=args.target_tris,
         include_thumbs=not args.no_thumbs,
+        floor_to_ceiling_m=args.floor_to_ceiling_m,
     )
     print(json.dumps(rep, indent=2, ensure_ascii=False))
 
