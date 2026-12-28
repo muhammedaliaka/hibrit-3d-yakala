@@ -400,9 +400,12 @@ if Path('/content/oda_depths').is_dir():
         !python /content/hibrit/hybrid/museum_curator.py --propose-only --glb "{OUT_3DGS}/ODA_TSDF_MESH.glb" --sparse "{d_sp_m}" --images "{d_img_m}" --floor-to-ceiling-m {scale_m if scale_m > 0 else 2.70} --out "{OUT_3DGS}/museum_exhibits_auto.json"
         if (OUT_3DGS / 'museum_exhibits_auto.json').is_file():
             !python /content/hibrit/hybrid/export_museum_html.py --exhibits "{OUT_3DGS}/museum_exhibits_auto.json" --glb "{OUT_3DGS}/ODA_TSDF_MESH.glb" --floor-to-ceiling-m {scale_m if scale_m > 0 else 2.70} --out "{OUT_3DGS}/SANAL_MUZE_CEVRIMDISI.html"
+            !python /content/hibrit/hybrid/export_museum_booklet.py --exhibits "{OUT_3DGS}/museum_exhibits_auto.json" --glb "{OUT_3DGS}/ODA_TSDF_MESH.glb" --floor-to-ceiling-m {scale_m if scale_m > 0 else 2.70} --out "{OUT_3DGS}/SANAL_MUZE_KITAPCIK.html"
             if DRIVE_OUT is not None and (OUT_3DGS / 'SANAL_MUZE_CEVRIMDISI.html').is_file():
                 shutil.copy2(OUT_3DGS / 'SANAL_MUZE_CEVRIMDISI.html', DRIVE_OUT / f"{SESSION_NAME}_SANAL_MUZE.html")
                 print(f"🏛️ Çevrimdışı Sanal Müze HTML (Akıllı Tahta ~1 MB): {DRIVE_OUT / (SESSION_NAME + '_SANAL_MUZE.html')}")
+            if DRIVE_OUT is not None and (OUT_3DGS / 'SANAL_MUZE_KITAPCIK.html').is_file():
+                shutil.copy2(OUT_3DGS / 'SANAL_MUZE_KITAPCIK.html', DRIVE_OUT / f"{SESSION_NAME}_MUZE_KITAPCIK.html")
 
 # Otomatik 360° kapsama & Gaussian eksiklik raporu
 try:

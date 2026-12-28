@@ -96,6 +96,7 @@
     border-radius: 8px; padding: 5px 8px; font-size: 11.5px; font-weight: 700; cursor: pointer;
     max-width: 240px; white-space: nowrap; flex-shrink: 0;
   }
+  #roomSelect { min-width: 188px; }
 
   /* Interactive 2D Room Mini-Map (bottom-left above tour strip) */
   .minimap-wrap {
@@ -233,6 +234,17 @@
   .list-row-top { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
   .list-snip { font-size: 11.5px; color: var(--muted); font-weight: 400; line-height: 1.35; }
   .sort-tabs { display: flex; gap: 5px; }
+  .timeline-strip {
+    display: flex; align-items: stretch; gap: 5px; overflow-x: auto; padding: 6px 0 4px 0;
+    border-top: 1px solid var(--line); border-bottom: 1px solid var(--line);
+  }
+  .tl-node {
+    flex: 0 0 auto; max-width: 122px; flex-direction: column; align-items: flex-start; gap: 2px;
+    background: var(--panel2); border: 1px solid var(--line); border-top: 2px solid var(--brass);
+    border-radius: 6px; padding: 5px 8px; text-align: left;
+  }
+  .tl-yr { font-size: 10.5px; color: var(--brass); font-weight: 800; white-space: nowrap; }
+  .tl-t { font-size: 11px; color: var(--text); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 106px; }
 </style>
 </head>
 <body class="tier-desktop">
@@ -1508,13 +1520,42 @@
     listWrap.querySelectorAll('[data-eid]').forEach(b => b.onclick = () => { stopTour(); openExhibit(b.dataset.eid, true); });
   }
 
+  function buildOfflinePrintableHtml() {
+    const dated = museum.exhibits.slice().sort((a, b) => (a.order ?? 999) - (b.order ?? 999));
+    const cards = dated.map(ex => {
+      const bul = (ex.smartboard_bullets || []).map(b => `<li>${esc(b)}</li>`).join('');
+      const img = ex.photo_thumb ? `<img src="${esc(ex.photo_thumb)}" style="width:88px;height:88px;object-fit:cover;border-radius:6px;border:1px solid #cbd5e1;flex-shrink:0;"/>` : '';
+      return `<article style="border:1px solid #cbd5e1;border-radius:8px;padding:12px 14px;margin-bottom:14px;break-inside:avoid;">
+        <div style="font-size:11px;color:#926f34;font-weight:800;text-transform:uppercase;">${ex.order}. ${esc(ex.category || 'Eser')}${ex.era_short ? ' • ' + esc(ex.era_short) : ''}</div>
+        <h2 style="margin:2px 0 8px 0;font-size:18px;">${esc(ex.title)}</h2>
+        <div style="display:flex;gap:10px;align-items:flex-start;margin-bottom:8px;">${img}<div style="font-size:12.5px;"><b>Dönem:</b> ${esc(ex.period || '—')}<br/><b>Malzeme:</b> ${esc(ex.material || '—')}<br/><b>Ölçü:</b> ${esc(ex.dimensions || '—')}<br/><b>Köken:</b> ${esc(ex.origin || '—')}</div></div>
+        ${bul ? `<ul style="font-size:12.5px;margin:6px 0 8px 18px;">${bul}</ul>` : ''}
+        <p style="font-size:12.5px;white-space:pre-line;margin:6px 0;">${esc(ex.full_history || ex.summary || '')}</p>
+      </article>`;
+    }).join('');
+    return `<!doctype html><html lang="tr"><head><meta charset="utf-8"/><title>${esc(museum.museum_title || 'Sanal Müze')}</title>
+      <style>@page{size:A4;margin:14mm;}body{font-family:system-ui,sans-serif;color:#0f172a;margin:0;padding:16px;line-height:1.5;}@media print{.np{display:none;}}</style></head>
+      <body><div class="np" style="margin-bottom:12px;background:#f1f5f9;padding:8px 12px;border-radius:6px;display:flex;justify-content:space-between;align-items:center;"><span>Yazdırılabilir Müze Rehberi (${dated.length} eser)</span><button onclick="window.print()">Yazdır / PDF</button></div>
+      <h1 style="border-bottom:2px solid #926f34;padding-bottom:6px;margin-top:0;">${esc(museum.museum_title || 'Sanal Müze')}</h1>
+      <p style="color:#475569;font-size:13px;">${esc(museum.museum_subtitle || '')}</p>${cards}</body></html>`;
+  }
+
   function openListPanel() {
     stopSpeech(); panelMode = 'list';
     document.getElementById('epCat').textContent = 'REHBER & ÇEVRİMDIŞI ARAMA';
     document.getElementById('epTitle').textContent = `Müze Eserleri (${museum.exhibits.length})`;
+    const dated = museum.exhibits.filter(e => typeof e.era_year === 'number').sort((a, b) => a.era_year - b.era_year);
+    const tlHtml = dated.length >= 2 ? `
+      <div class="timeline-strip" aria-label="Kronolojik Zaman Çizelgesi">${dated.map(ex => `
+        <button type="button" class="tl-node" data-tleid="${esc(ex.id)}" title="${esc(ex.title)} (${esc(ex.period || '')})">
+          <span class="tl-yr">${esc(ex.era_short || ex.era_year)}</span>
+          <span class="tl-t">${esc(ex.title)}</span>
+        </button>`).join('')}
+      </div>` : '';
     const body = document.getElementById('epBody');
     body.innerHTML = `
       <input id="searchExInput" class="search-in" placeholder="Eserlerde ara (kaşık, şimşir, zümrüt, İznik, kemha…)" value="${esc(listQuery)}" />
+      ${tlHtml}
       <div class="sort-tabs">
         <button type="button" id="sortTour" class="${listSort === 'tour' ? 'active' : ''}">Mekânsal Tur</button>
         <button type="button" id="sortEra" class="${listSort === 'era' ? 'active' : ''}">Kronolojik (15.→19. yy)</button>
@@ -1522,11 +1563,21 @@
       <div class="list-chip" id="exListRows"></div>`;
     const inp = document.getElementById('searchExInput');
     inp.oninput = () => { listQuery = inp.value; renderListResults(); };
+    body.querySelectorAll('[data-tleid]').forEach(b => b.onclick = () => { stopTour(); openExhibit(b.dataset.tleid, true); });
     document.getElementById('sortTour').onclick = () => { listSort = 'tour'; openListPanel(); };
     document.getElementById('sortEra').onclick = () => { listSort = 'era'; openListPanel(); };
     renderListResults();
 
-    document.getElementById('epActions').innerHTML = `<button type="button" id="dlJsonBtn">⬇ JSON İndir</button>`;
+    document.getElementById('epActions').innerHTML = `<button type="button" id="printBtn">🖨 Yazdır / PDF</button><button type="button" id="dlJsonBtn">⬇ JSON İndir</button>`;
+    document.getElementById('printBtn').onclick = () => {
+      if (!offlineMode && sid) {
+        window.open(`/api/export_museum_booklet/${encodeURIComponent(sid)}`, '_blank', 'noopener');
+        return;
+      }
+      const url = URL.createObjectURL(new Blob([buildOfflinePrintableHtml()], { type: 'text/html; charset=utf-8' }));
+      window.open(url, '_blank', 'noopener');
+      setTimeout(() => URL.revokeObjectURL(url), 15000);
+    };
     document.getElementById('dlJsonBtn').onclick = () => {
       const a = document.createElement('a');
       const url = URL.createObjectURL(new Blob([JSON.stringify(museum, null, 2)], { type: 'application/json' }));
@@ -1887,7 +1938,7 @@
         const lbl = r.label.length > 26 ? r.label.slice(0, 25) + '…' : r.label;
         return `<option value="${esc(r.id)}" title="${esc(r.label)}">${esc(lbl)}</option>`;
       }).join('');
-      roomSelect.style.display = 'inline-block';
+      roomSelect.style.display = 'block';
       roomSelect.value = currentRoomId;
     }
     loadVisitedForCurrentRoom();

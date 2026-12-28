@@ -478,6 +478,22 @@ def main() -> None:
         assert '"id": "same_2"' in dup_txt, "Duplicate campus room ID not deduplicated!"
         record("v53_audit_regression_guards", True, "VEC4 RGBA, NaN-safe LOD, 4-wall minimap, bad quiz, BCE era, unique campus IDs")
 
+        # v5.4 Topkapi 48-term glossary + Printable A4 Museum Booklet Exporter + Matte Timeline
+        from export_museum_booklet import export_museum_booklet_html
+        from museum_curator import MUSEUM_GLOSSARY
+        assert len(MUSEUM_GLOSSARY) >= 48, f"Expected >=48 glossary terms, got {len(MUSEUM_GLOSSARY)}"
+        bk_html = tp / "museum_booklet.html"
+        bk_rep = export_museum_booklet_html(bk_html, demo_raw, glb_path=test_glb, include_thumbs=False)
+        bk_txt = bk_html.read_text(encoding="utf-8")
+        assert bk_rep["exhibits"] == 5 and bk_rep["quiz_count"] == 5 and "Cevap Anahtarı" in bk_txt and "<svg " in bk_txt
+        assert "window.print()" in bk_txt and "Sedef ve Bağalı Saray Kaşığı" in bk_txt
+        assert "timeline-strip" in mv_src and "printBtn" in mv_src
+        record(
+            "v54_glossary_and_booklet",
+            True,
+            f"glossary={len(MUSEUM_GLOSSARY)} terms, A4 booklet={bk_rep['html_kb']} KB (SVG map + quiz key), timeline + print UI OK",
+        )
+
     # 5) Collect real local artifacts summary if present
     artifact_rows = []
     sess_root = ROOT / "gelen_oturumlar"

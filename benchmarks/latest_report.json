@@ -2,7 +2,7 @@
   {
     "check": "py_compile",
     "ok": true,
-    "detail": "40 Python files"
+    "detail": "41 Python files"
   },
   {
     "check": "colab_notebooks",
@@ -87,7 +87,7 @@
   {
     "check": "v5_virtual_museum",
     "ok": true,
-    "detail": "5/5 snapped, 24 glossary, minimap=154 pts, offline=0.16 MB, museum JS+matte CSS OK"
+    "detail": "5/5 snapped, 25 glossary, minimap=154 pts, offline=0.16 MB, museum JS+matte CSS OK"
   },
   {
     "check": "v51_mesh_lod_and_proposer",
@@ -97,11 +97,16 @@
   {
     "check": "v52_campus_quiz_and_2d_fallback",
     "ok": true,
-    "detail": "quiz=5/5 grounded, 2-room campus=0.19 MB (bidirectional portals), 2D Plan fallback + Colab synced"
+    "detail": "quiz=5/5 grounded, 2-room campus=0.2 MB (bidirectional portals), 2D Plan fallback + Colab synced"
   },
   {
     "check": "v53_audit_regression_guards",
     "ok": true,
     "detail": "VEC4 RGBA, NaN-safe LOD, 4-wall minimap, bad quiz, BCE era, unique campus IDs"
+  },
+  {
+    "check": "v54_glossary_and_booklet",
+    "ok": true,
+    "detail": "glossary=48 terms, A4 booklet=39.5 KB (SVG map + quiz key), timeline + print UI OK"
   }
 ]

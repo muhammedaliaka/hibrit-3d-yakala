@@ -2,7 +2,7 @@
 
 | Kontrol | Durum | Detay |
 |---|---|---|
-| `py_compile` | ✅ | 40 Python files |
+| `py_compile` | ✅ | 41 Python files |
 | `colab_notebooks` | ✅ | 4 notebooks valid JSON |
 | `js_syntax` | ✅ | 4 JS files |
 | `metric_scale_ransac` | ✅ | RMSE=0.0 cm, inliers=120 |
@@ -19,10 +19,11 @@
 | `equirect_split_360` | ✅ | indoor8 cov=100.0%, 8 views, seam_diff=1.27 |
 | `feedforward_prep` | ✅ | L4 cap=181 views, reg=2/3 (NaN dropped), fx=200px, pts=64, traversal blocked |
 | `v45_full_audit_guards` | ✅ | SVG XML esc, zero-quat guard, dashboard+viewer JS OK |
-| `v5_virtual_museum` | ✅ | 5/5 snapped, 24 glossary, minimap=154 pts, offline=0.16 MB, museum JS+matte CSS OK |
+| `v5_virtual_museum` | ✅ | 5/5 snapped, 25 glossary, minimap=154 pts, offline=0.16 MB, museum JS+matte CSS OK |
 | `v51_mesh_lod_and_proposer` | ✅ | QEM LOD 5832->1080 tris (3.49x, u16), auto-proposed 4 hotspots |
-| `v52_campus_quiz_and_2d_fallback` | ✅ | quiz=5/5 grounded, 2-room campus=0.19 MB (bidirectional portals), 2D Plan fallback + Colab synced |
+| `v52_campus_quiz_and_2d_fallback` | ✅ | quiz=5/5 grounded, 2-room campus=0.2 MB (bidirectional portals), 2D Plan fallback + Colab synced |
 | `v53_audit_regression_guards` | ✅ | VEC4 RGBA, NaN-safe LOD, 4-wall minimap, bad quiz, BCE era, unique campus IDs |
+| `v54_glossary_and_booklet` | ✅ | glossary=48 terms, A4 booklet=39.5 KB (SVG map + quiz key), timeline + print UI OK |
 
 ## Yerel Gerçek Veri Sonuçları
 

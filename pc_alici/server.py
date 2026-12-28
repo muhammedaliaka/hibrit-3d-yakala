@@ -867,7 +867,7 @@ async function loadSessions() {{
           <span class="sub" style="margin-left:8px;">${{esc(s.zip_mb || 0)}} MB • ${{esc(s.engine || 'hazır')}}</span>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          ${{s.has_tsdf_glb || s.has_havasiz_splat ? `<a class="btn primary" href="/museum/${{encodeURIComponent(s.session_id)}}" target="_blank" title="Tıklanabilir tarihçeli, 3 cihaz profilli + 2D Plan yedekli sanal müze">🏛 Sanal Müze</a><a class="btn" href="/api/export_museum_html/${{encodeURIComponent(s.session_id)}}?quality=lite" title="Tek dosya çevrimdışı akıllı tahta / WhatsApp HTML (~1 MB Smartboard LOD)">📦 Tahta HTML (~1MB)</a><a class="btn" href="/api/export_museum_html/${{encodeURIComponent(s.session_id)}}?quality=full" title="Yüksek detaylı tam mesh tek-dosya PC arşiv HTML">📦 PC Tam HTML</a>` : ''}}
+          ${{s.has_tsdf_glb || s.has_havasiz_splat ? `<a class="btn primary" href="/museum/${{encodeURIComponent(s.session_id)}}" target="_blank" title="Tıklanabilir tarihçeli, 3 cihaz profilli + 2D Plan yedekli sanal müze">🏛 Sanal Müze</a><a class="btn" href="/api/export_museum_html/${{encodeURIComponent(s.session_id)}}?quality=lite" title="Tek dosya çevrimdışı akıllı tahta / WhatsApp HTML (~1 MB Smartboard LOD)">📦 Tahta HTML (~1MB)</a><a class="btn" href="/api/export_museum_html/${{encodeURIComponent(s.session_id)}}?quality=full" title="Yüksek detaylı tam mesh tek-dosya PC arşiv HTML">📦 PC Tam HTML</a><a class="btn" href="/api/export_museum_booklet/${{encodeURIComponent(s.session_id)}}" target="_blank" title="Yazdırılabilir A4 müze kitapçığı / PDF rehber">📄 PDF Rehber</a>` : ''}}
           ${{s.has_tsdf_glb ? `<button onclick="runProposeExhibits('${{esc(s.session_id)}}', this)" title="3D yüzey renk ve doku analizinden otomatik eser noktaları öner">✨ Nokta Öner</button>` : ''}}
           ${{s.has_tsdf_lite_glb ? `<a class="btn" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_TSDF_MESH_LITE.glb" title="Akıllı tahta/mobil ultra-hafif QEM LOD .glb">⚡ LOD .glb (${{s.tsdf_lite_mb}} MB)</a>` : ''}}
           ${{s.has_havasiz_splat || s.has_kompakt_splat ? `<a class="btn primary" href="/viewer/${{encodeURIComponent(s.session_id)}}" target="_blank">🌐 3DGS İçinde Gez</a>` : ''}}
@@ -1089,6 +1089,30 @@ class YakalaHandler(BaseHTTPRequestHandler):
                 with YakalaHandler._museum_lock:
                     export_campus_html(out_html, rooms_spec, smartboard_lite=True)
                 self._send_file(200, out_html, "text/html; charset=utf-8", {"Content-Disposition": 'attachment; filename="SANAL_MUZE_KAMPUS.html"'})
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
+            return
+
+        if path.startswith("/api/export_museum_booklet/"):
+            sid = safe_filename(urllib.parse.unquote(path.removeprefix("/api/export_museum_booklet/")))
+            sdir = (SESSIONS_DIR / sid).resolve()
+            if not sdir.is_dir() or SESSIONS_DIR.resolve() not in sdir.parents:
+                self._send_json(404, {"error": "Oturum bulunamadı"})
+                return
+            ex_file = sdir / "museum_exhibits.json"
+            demo_file = Path(__file__).resolve().parent / "museum_data" / "topkapi_demo_exhibits.json"
+            src_file = ex_file if ex_file.is_file() else demo_file
+            raw_ex = json.loads(src_file.read_text(encoding="utf-8")) if src_file.is_file() else {"museum_title": sid, "exhibits": []}
+            glb_p = find_session_file(sdir, "ODA_TSDF_MESH.glb")
+            out_dir = best_recon_dir(sdir)
+            out_html = out_dir / "SANAL_MUZE_KITAPCIK.html"
+            try:
+                sys.path.insert(0, str(ROOT / "hybrid"))
+                from export_museum_booklet import export_museum_booklet_html
+                real_h = resolve_floor_to_ceiling_m(sdir, glb_p.parent if glb_p else out_dir)
+                with YakalaHandler._museum_lock:
+                    export_museum_booklet_html(out_html, raw_ex, glb_path=glb_p, floor_to_ceiling_m=real_h)
+                self._send_file(200, out_html, "text/html; charset=utf-8")
             except Exception as exc:
                 self._send_json(400, {"error": str(exc)})
             return
