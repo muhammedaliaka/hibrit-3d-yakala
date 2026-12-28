@@ -768,7 +768,7 @@
   let splatReqMode = 'auto';
   async function ensureSplatLoaded(explicit = false) {
     if (offlineMode || !gl) return false;
-    splatReqMode = explicit ? 'splat' : renderMode;
+    if (explicit) splatReqMode = 'splat';
     if (splatLoaded) { setRenderMode('splat'); return true; }
     const load = document.getElementById('loading'), msg = document.getElementById('loadMsg'), bar = document.getElementById('loadBar');
     if (explicit) { load.classList.remove('hidden'); bar.style.width = '10%'; msg.textContent = '3DGS modeli indiriliyor…'; }
@@ -1811,7 +1811,7 @@
   document.getElementById('epClose').onclick = () => { stopTour(); panel.classList.add('hidden'); panelMode = null; updateMinimapVisibility(); dirty = true; };
   document.getElementById('btnMesh').onclick = () => { splatReqMode = 'mesh'; setRenderMode('mesh'); };
   document.getElementById('btnSplat').onclick = () => { ensureSplatLoaded(true); };
-  document.getElementById('btnPlan2d').onclick = () => setRenderMode(renderMode === 'plan2d' ? 'mesh' : 'plan2d');
+  document.getElementById('btnPlan2d').onclick = () => { const next = renderMode === 'plan2d' ? 'mesh' : 'plan2d'; splatReqMode = next; setRenderMode(next); };
   document.getElementById('btnQuiz').onclick = () => openQuizPanel(true);
   document.getElementById('btnGrid').onclick = () => { showGrid = !showGrid; updateModeBtns(); dirty = true; };
   document.getElementById('btnMap').onclick = () => { showMinimap = !showMinimap; updateMinimapVisibility(); };

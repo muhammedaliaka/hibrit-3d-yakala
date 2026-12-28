@@ -57,6 +57,7 @@
   <button id="btnCenter">🏠 Oda Ortası</button>
   <button id="btnTop">🦅 Kuş Bakışı</button>
   <label class="btn" style="cursor:pointer;">📂 .splat/.ply/.glb Aç<input id="filePick" type="file" accept=".splat,.ply,.glb" hidden /></label>
+  <a class="btn" id="museumLink" href="/museum/" style="display:none;">🏛 Sanal Müze</a>
   <a class="btn" href="/pc">⬅ Panel</a>
 </div>
 <div class="help">Sürükle: etrafa bak • W A S D / Oklar: yürü • Q/E: yukarı/aşağı • Tekerlek: ileri/geri • Dosya sürükle-bırak (.splat / .ply / .glb)</div>
@@ -70,6 +71,11 @@
 (() => {
   const qs = new URLSearchParams(location.search);
   const sid = qs.get('sid') || decodeURIComponent(location.pathname.replace(/^\/viewer\//, '').split('/')[0] || '');
+  const museumLink = document.getElementById('museumLink');
+  if (museumLink && sid) {
+    museumLink.href = '/museum/' + encodeURIComponent(sid);
+    museumLink.style.display = 'inline-flex';
+  }
   const cleanFile = 'ODA_3DGS_HAVASIZ_KOMPAKT.splat';
   const rawFile = 'ODA_3DGS_KOMPAKT.splat';
 
