@@ -334,6 +334,14 @@
   function trLower(s) {
     return String(s ?? '').replace(/İ/g, 'i').replace(/I/g, 'ı').toLowerCase();
   }
+  function trSlug(s) {
+    return trLower(s)
+      .replace(/ç/g, 'c').replace(/ğ/g, 'g').replace(/ı/g, 'i')
+      .replace(/ö/g, 'o').replace(/ş/g, 's').replace(/ü/g, 'u')
+      .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '')
+      .slice(0, 32);
+  }
   function esc(s) {
     return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
@@ -1155,6 +1163,13 @@
     const target = campusObj.rooms.find(r => r.id === targetId);
     if (!target) return;
     stopTour();
+    stopSpeech();
+    curating = false;
+    editingExhibitId = null;
+    pendingAnchor = null;
+    document.body.classList.remove('curating');
+    document.getElementById('btnCurate').classList.remove('active');
+    document.getElementById('curatorBar').classList.add('hidden');
     currentRoomId = target.id;
     roomSelect.value = target.id;
     museum = target.museum;
@@ -1533,14 +1548,17 @@
       const sc = Math.min((W - 2 * pad) / Math.max(0.5, xmax - xmin), (H - 2 * pad) / Math.max(0.5, zmax - zmin));
       const ox = (W - (xmax - xmin) * sc) * 0.5, oy = (H - (zmax - zmin) * sc) * 0.5;
       const wallRects = mm.walls.map(([wx, wz]) => `<rect x="${(ox + (wx - xmin) * sc - 2).toFixed(1)}" y="${(oy + (wz - zmin) * sc - 2).toFixed(1)}" width="4" height="4" fill="#475569"/>`).join('');
-      const pinCircles = dated.map(ex => {
+      const pinCircles = dated.filter(ex => Array.isArray(ex.anchor) && ex.anchor.length >= 3).map(ex => {
         const px = (ox + (ex.anchor[0] - xmin) * sc).toFixed(1), py = (oy + (ex.anchor[2] - zmin) * sc).toFixed(1);
         return `<circle cx="${px}" cy="${py}" r="11" fill="#1e293b" stroke="#926f34" stroke-width="2"/><text x="${px}" y="${(Number(py)+4).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="700" fill="#fef3c7" font-family="system-ui,sans-serif">${ex.order}</text>`;
       }).join('');
       mapSvg = `<svg viewBox="0 0 ${W} ${H}" width="100%" style="max-height:240px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;margin-bottom:12px;" xmlns="http://www.w3.org/2000/svg">${wallRects}${pinCircles}<line x1="22" y1="${H-16}" x2="${(22+sc).toFixed(1)}" y2="${H-16}" stroke="#1e293b" stroke-width="2"/><text x="22" y="${H-22}" font-size="11" fill="#334155" font-family="system-ui,sans-serif">1.0 m • Oda: ${esc(mm.width_m)} × ${esc(mm.depth_m)} m</text></svg>`;
     }
+    const tocHtml = dated.length ? `<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:8px 12px;margin:0 0 12px 0;font-size:12.5px;"><b>Tur Sırası:</b> ${dated.map(e => `${e.order}. ${esc(e.title)}`).join(' → ')}</div>` : '';
+    const demoHtml = museum.demo_note ? `<div style="margin:6px 0 12px 0;font-size:12px;color:#78350f;background:#fffbeb;border:1px solid #fcd34d;border-radius:6px;padding:6px 10px;">${esc(museum.demo_note)}</div>` : '';
     const cards = dated.map(ex => {
       const bul = (ex.smartboard_bullets || []).map(b => `<li>${esc(b)}</li>`).join('');
+      const facts = (ex.key_facts || []).map(f => `<li>${esc(f)}</li>`).join('');
       const secs = (ex.sections || []).map(s => `<div style="margin-top:6px;"><b style="font-size:12.5px;">${esc(s.heading)}:</b> <span style="font-size:12.5px;color:#334155;">${esc(s.text)}</span></div>`).join('');
       const srcs = (ex.sources || []).length ? `<div style="font-size:11px;color:#64748b;border-top:1px solid #e2e8f0;margin-top:8px;padding-top:5px;"><b>Kaynakça:</b> ${ex.sources.map(esc).join(' • ')}</div>` : '';
       const img = ex.photo_thumb ? `<img src="${esc(ex.photo_thumb)}" style="width:92px;height:92px;object-fit:cover;border-radius:6px;border:1px solid #cbd5e1;flex-shrink:0;"/>` : '';
@@ -1549,7 +1567,7 @@
         <h2 style="margin:2px 0 8px 0;font-size:18px;">${esc(ex.title)}</h2>
         <div style="display:flex;gap:10px;align-items:flex-start;margin-bottom:8px;">${img}<div style="font-size:12.5px;"><b>Dönem:</b> ${esc(ex.period || '—')}<br/><b>Malzeme:</b> ${esc(ex.material || '—')}<br/><b>Ölçü:</b> ${esc(ex.dimensions || '—')}<br/><b>Köken:</b> ${esc(ex.origin || '—')}</div></div>
         ${bul ? `<ul style="font-size:12.5px;margin:6px 0 8px 18px;">${bul}</ul>` : ''}
-        <p style="font-size:12.5px;white-space:pre-line;margin:6px 0;">${esc(ex.full_history || ex.summary || '')}</p>${secs}${srcs}
+        <p style="font-size:12.5px;white-space:pre-line;margin:6px 0;">${esc(ex.full_history || ex.summary || '')}</p>${secs}${facts ? `<div style="font-size:12px;margin-top:6px;"><b>Hızlı Bilgiler:</b><ul style="margin:3px 0 0 18px;">${facts}</ul></div>` : ''}${srcs}
       </article>`;
     }).join('');
     // Deduplicated glossary
@@ -1559,12 +1577,12 @@
     // Quiz + answer key
     const qList = Array.isArray(museum.quiz) ? museum.quiz : [];
     const L = ['A','B','C','D'];
-    const qHtml = qList.length ? `<section style="page-break-before:always;"><h2 style="border-bottom:2px solid #926f34;padding-bottom:4px;">Kendini Sına — Müze Değerlendirme Soruları</h2>${qList.map((q,i)=>`<div style="margin-bottom:10px;font-size:12.5px;break-inside:avoid;"><b>${i+1}. ${esc(q.question)}</b><ul style="list-style:none;margin:3px 0 0 14px;padding:0;">${q.options.map((o,oi)=>`<li>${L[oi]||oi+1}) ${esc(o)}</li>`).join('')}</ul></div>`).join('')}<div style="margin-top:10px;background:#f1f5f9;padding:8px 12px;border-radius:6px;font-size:12.5px;"><b>Cevap Anahtarı:</b> ${qList.map((q,i)=>`<b>${i+1}:</b> ${L[q.answer_idx]||q.answer_idx+1}`).join(' • ')}</div></section>` : '';
+    const qHtml = qList.length ? `<section style="page-break-before:always;"><h2 style="border-bottom:2px solid #926f34;padding-bottom:4px;">Kendini Sına — Müze Değerlendirme Soruları</h2>${qList.map((q,i)=>`<div style="margin-bottom:10px;font-size:12.5px;break-inside:avoid;"><b>${i+1}. ${esc(q.question)}</b><ul style="list-style:none;margin:3px 0 0 14px;padding:0;">${q.options.map((o,oi)=>`<li>${L[oi]||oi+1}) ${esc(o)}</li>`).join('')}</ul></div>`).join('')}<div style="margin-top:10px;background:#f1f5f9;padding:8px 12px;border-radius:6px;font-size:12.5px;"><b>Cevap Anahtarı:</b> ${qList.map((q,i)=>{const ai=Number(q.answer_idx);const tok=(ai>=0&&ai<q.options.length)?(L[ai]||ai+1):'—';return `<b>${i+1}:</b> ${tok}`;}).join(' • ')}</div></section>` : '';
     return `<!doctype html><html lang="tr"><head><meta charset="utf-8"/><title>${esc(museum.museum_title || 'Sanal Müze')}</title>
       <style>@page{size:A4;margin:14mm;}body{font-family:system-ui,sans-serif;color:#0f172a;margin:0;padding:16px;line-height:1.5;}@media print{.np{display:none;}}</style></head>
       <body><div class="np" style="margin-bottom:12px;background:#f1f5f9;padding:8px 12px;border-radius:6px;display:flex;justify-content:space-between;align-items:center;"><span>Yazdırılabilir Müze Kitapçığı (${dated.length} eser, ${gMap.size} terim)</span><button onclick="window.print()">Yazdır / PDF</button></div>
       <h1 style="border-bottom:2px solid #926f34;padding-bottom:6px;margin-top:0;">${esc(museum.museum_title || 'Sanal Müze')}</h1>
-      <p style="color:#475569;font-size:13px;">${esc(museum.museum_subtitle || '')}</p>${mapSvg}${cards}${gHtml}${qHtml}</body></html>`;
+      <p style="color:#475569;font-size:13px;">${esc(museum.museum_subtitle || '')}</p>${demoHtml}${mapSvg}${tocHtml}${cards}${gHtml}${qHtml}</body></html>`;
   }
 
   function openListPanel() {
@@ -1580,12 +1598,15 @@
         </button>`).join('')}
       </div>` : '';
     const body = document.getElementById('epBody');
+    const eraSpan = dated.length >= 2
+      ? ` (${dated[0].era_short || dated[0].era_year}→${dated[dated.length - 1].era_short || dated[dated.length - 1].era_year})`
+      : '';
     body.innerHTML = `
       <input id="searchExInput" class="search-in" placeholder="Eserlerde ara (kaşık, şimşir, zümrüt, İznik, kemha…)" value="${esc(listQuery)}" />
       ${tlHtml}
       <div class="sort-tabs">
         <button type="button" id="sortTour" class="${listSort === 'tour' ? 'active' : ''}">Mekânsal Tur</button>
-        <button type="button" id="sortEra" class="${listSort === 'era' ? 'active' : ''}">Kronolojik (15.→19. yy)</button>
+        <button type="button" id="sortEra" class="${listSort === 'era' ? 'active' : ''}">Kronolojik${esc(eraSpan)}</button>
       </div>
       <div class="list-chip" id="exListRows"></div>`;
     const inp = document.getElementById('searchExInput');
@@ -1641,9 +1662,15 @@
       const histTxt = document.getElementById('cfHist').value.trim() || sumTxt;
       const periodTxt = document.getElementById('cfPeriod').value.trim();
       const matTxt = document.getElementById('cfMat').value.trim();
+      const usedIds = new Set(museum.exhibits.map(e => e.id));
+      let newId = existing ? existing.id : (trSlug(title) || ('eser_' + Date.now()));
+      if (!existing) {
+        const baseId = newId; let seq = 2;
+        while (usedIds.has(newId)) { newId = `${baseId}_${seq++}`; }
+      }
       const item = {
         ...(existing || {}),
-        id: existing ? existing.id : (title.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 32) || ('eser_' + Date.now())),
+        id: newId,
         order: existing ? existing.order : (museum.exhibits.length + 1),
         title,
         category: document.getElementById('cfCat').value.trim() || 'Eser',
@@ -1728,7 +1755,16 @@
   addEventListener('keydown', e => {
     const tag = (e.target && e.target.tagName) || '';
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-    if (e.code === 'Escape') { stopTour(); panel.classList.add('hidden'); panelMode = null; dirty = true; return; }
+    if (e.code === 'Escape') {
+      stopTour();
+      if (curating) {
+        curating = false; editingExhibitId = null; pendingAnchor = null;
+        document.body.classList.remove('curating');
+        document.getElementById('btnCurate').classList.remove('active');
+        document.getElementById('curatorBar').classList.add('hidden');
+      }
+      panel.classList.add('hidden'); panelMode = null; updateMinimapVisibility(); dirty = true; return;
+    }
     if (e.code === 'KeyM') { showMinimap = !showMinimap; updateMinimapVisibility(); return; }
     if (e.code === 'KeyF') { toggleFullscreen(); return; }
     if (e.key === ',') { document.getElementById('btnPrev').click(); return; }
@@ -1934,6 +1970,8 @@
             meshQuality = 'lite';
             parseGlbBuffer(b64ToBuffer(window.__OFFLINE_GLB_B64__));
           }
+        } else if (museum.minimap) {
+          setRenderMode('plan2d');
         }
       } else {
         loadBar.style.width = '20%'; loadMsg.textContent = 'Eser tarihçeleri ve sözlük yükleniyor…';

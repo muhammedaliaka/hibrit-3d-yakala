@@ -1066,15 +1066,19 @@ class YakalaHandler(BaseHTTPRequestHandler):
                 demo_file = Path(__file__).resolve().parent / "museum_data" / "topkapi_demo_exhibits.json"
                 rooms_spec = []
                 if SESSIONS_DIR.is_dir():
+                    sessions_root = SESSIONS_DIR.resolve()
                     for d in sorted(SESSIONS_DIR.iterdir(), reverse=True):
-                        if not d.is_dir():
+                        if not d.is_dir() or sessions_root not in d.resolve().parents:
                             continue
                         glb_p = find_session_file(d, "ODA_TSDF_MESH.glb")
                         if glb_p is None:
                             continue
                         ex_f = d / "museum_exhibits.json"
                         src_f = ex_f if ex_f.is_file() else demo_file
-                        raw_ex = json.loads(src_f.read_text(encoding="utf-8")) if src_f.is_file() else {"museum_title": d.name, "exhibits": []}
+                        try:
+                            raw_ex = json.loads(src_f.read_text(encoding="utf-8")) if src_f.is_file() else {"museum_title": d.name, "exhibits": []}
+                        except Exception:
+                            raw_ex = {"museum_title": d.name, "exhibits": []}
                         rooms_spec.append({
                             "id": d.name,
                             "label": str(raw_ex.get("museum_title") or d.name)[:48],
@@ -1099,14 +1103,14 @@ class YakalaHandler(BaseHTTPRequestHandler):
             if not sdir.is_dir() or SESSIONS_DIR.resolve() not in sdir.parents:
                 self._send_json(404, {"error": "Oturum bulunamadı"})
                 return
-            ex_file = sdir / "museum_exhibits.json"
-            demo_file = Path(__file__).resolve().parent / "museum_data" / "topkapi_demo_exhibits.json"
-            src_file = ex_file if ex_file.is_file() else demo_file
-            raw_ex = json.loads(src_file.read_text(encoding="utf-8")) if src_file.is_file() else {"museum_title": sid, "exhibits": []}
-            glb_p = find_session_file(sdir, "ODA_TSDF_MESH.glb")
-            out_dir = best_recon_dir(sdir)
-            out_html = out_dir / "SANAL_MUZE_KITAPCIK.html"
             try:
+                ex_file = sdir / "museum_exhibits.json"
+                demo_file = Path(__file__).resolve().parent / "museum_data" / "topkapi_demo_exhibits.json"
+                src_file = ex_file if ex_file.is_file() else demo_file
+                raw_ex = json.loads(src_file.read_text(encoding="utf-8")) if src_file.is_file() else {"museum_title": sid, "exhibits": []}
+                glb_p = find_session_file(sdir, "ODA_TSDF_MESH.glb")
+                out_dir = best_recon_dir(sdir)
+                out_html = out_dir / "SANAL_MUZE_KITAPCIK.html"
                 sys.path.insert(0, str(ROOT / "hybrid"))
                 from export_museum_booklet import export_museum_booklet_html
                 real_h = resolve_floor_to_ceiling_m(sdir, glb_p.parent if glb_p else out_dir)
@@ -1125,15 +1129,15 @@ class YakalaHandler(BaseHTTPRequestHandler):
                 return
             qparams = urllib.parse.parse_qs(parsed.query)
             full_mesh = (qparams.get("quality", ["lite"])[0] == "full")
-            ex_file = sdir / "museum_exhibits.json"
-            demo_file = Path(__file__).resolve().parent / "museum_data" / "topkapi_demo_exhibits.json"
-            src_file = ex_file if ex_file.is_file() else demo_file
-            raw_ex = json.loads(src_file.read_text(encoding="utf-8")) if src_file.is_file() else {"museum_title": sid, "exhibits": []}
-            glb_p = find_session_file(sdir, "ODA_TSDF_MESH.glb")
-            out_dir = best_recon_dir(sdir)
-            out_name = "SANAL_MUZE_TAM_DETAY.html" if full_mesh else "SANAL_MUZE_CEVRIMDISI.html"
-            out_html = out_dir / out_name
             try:
+                ex_file = sdir / "museum_exhibits.json"
+                demo_file = Path(__file__).resolve().parent / "museum_data" / "topkapi_demo_exhibits.json"
+                src_file = ex_file if ex_file.is_file() else demo_file
+                raw_ex = json.loads(src_file.read_text(encoding="utf-8")) if src_file.is_file() else {"museum_title": sid, "exhibits": []}
+                glb_p = find_session_file(sdir, "ODA_TSDF_MESH.glb")
+                out_dir = best_recon_dir(sdir)
+                out_name = "SANAL_MUZE_TAM_DETAY.html" if full_mesh else "SANAL_MUZE_CEVRIMDISI.html"
+                out_html = out_dir / out_name
                 sys.path.insert(0, str(ROOT / "hybrid"))
                 from export_museum_html import export_offline_museum_html
                 real_h = resolve_floor_to_ceiling_m(sdir, glb_p.parent if glb_p else out_dir)
@@ -1296,8 +1300,8 @@ class YakalaHandler(BaseHTTPRequestHandler):
                 return
             try:
                 length = int(self.headers.get("Content-Length", "0"))
-                if length <= 0 or length > 524288:
-                    raise ValueError("Geçersiz müze JSON boyutu (max 512 KB)")
+                if length <= 0 or length > 4194304:
+                    raise ValueError("Geçersiz müze JSON boyutu (max 4 MB)")
                 raw_ex = json.loads(self.rfile.read(length).decode("utf-8"))
                 sys.path.insert(0, str(ROOT / "hybrid"))
                 from museum_curator import validate_and_enrich_exhibits

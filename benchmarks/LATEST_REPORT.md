@@ -19,12 +19,13 @@
 | `equirect_split_360` | ✅ | indoor8 cov=100.0%, 8 views, seam_diff=1.27 |
 | `feedforward_prep` | ✅ | L4 cap=181 views, reg=2/3 (NaN dropped), fx=200px, pts=64, traversal blocked |
 | `v45_full_audit_guards` | ✅ | SVG XML esc, zero-quat guard, dashboard+viewer JS OK |
-| `v5_virtual_museum` | ✅ | 5/5 snapped, 25 glossary, minimap=154 pts, offline=0.16 MB, museum JS+matte CSS OK |
+| `v5_virtual_museum` | ✅ | 5/5 snapped, 25 glossary, minimap=154 pts, offline=0.17 MB, museum JS+matte CSS OK |
 | `v51_mesh_lod_and_proposer` | ✅ | QEM LOD 5832->1080 tris (3.49x, u16), auto-proposed 4 hotspots |
 | `v52_campus_quiz_and_2d_fallback` | ✅ | quiz=5/5 grounded, 2-room campus=0.2 MB (bidirectional portals), 2D Plan fallback + Colab synced |
 | `v53_audit_regression_guards` | ✅ | VEC4 RGBA, NaN-safe LOD, 4-wall minimap, bad quiz, BCE era, unique campus IDs |
 | `v54_glossary_and_booklet` | ✅ | glossary=48 terms, A4 booklet=39.5 KB (SVG map + quiz key), timeline + print UI OK |
 | `v55_pano_depth_align` | ✅ | indoor8 seam/pole err 0.978->0.001 (6 ring + 12 pole edges) |
+| `v56_turkish_and_edge_guards` | ✅ | Turkish collation (booklet A-Z), trSlug+dedup IDs, Escape/campus reset, offline print parity, server 4MB+corrupt-JSON guards |
 
 ## Yerel Gerçek Veri Sonuçları
 

@@ -89,9 +89,19 @@ MUSEUM_GLOSSARY: list[tuple[str, tuple[str, ...], str]] = [
 ]
 
 
+_TR_ALPHA = "0123456789abcçdefgğhıijklmnoöpqrsştuüvwxyz"
+_TR_RANK = {ch: i for i, ch in enumerate(_TR_ALPHA)}
+
+
 def _tr_lower(s: object) -> str:
     txt = str(s or "")
     return txt.replace("İ", "i").replace("I", "ı").lower()
+
+
+def _tr_sort_key(s: object) -> tuple:
+    """Locale-independent Turkish alphabetical sort key (Ç>C, Ğ>G, I<İ, Ö>O, Ş>S, Ü>U)."""
+    low = _tr_lower(s)
+    return tuple((_TR_RANK.get(ch, 100 + ord(ch)), ord(ch)) for ch in low)
 
 
 def _clean_text(s: object, max_len: int = 8000) -> str:

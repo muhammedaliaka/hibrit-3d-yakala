@@ -20,7 +20,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from museum_curator import validate_and_enrich_exhibits  # noqa: E402
+from museum_curator import _tr_sort_key, validate_and_enrich_exhibits  # noqa: E402
 
 
 def _build_minimap_svg(museum: dict) -> str:
@@ -144,7 +144,7 @@ def export_museum_booklet_html(
 
     gloss_html = "".join(
         f'<div class="g-item"><strong>{esc(t)}:</strong> {esc(d)}</div>'
-        for t, d in sorted(gloss_map.items(), key=lambda kv: kv[0].lower())
+        for t, d in sorted(gloss_map.items(), key=lambda kv: _tr_sort_key(kv[0]))
     )
     letters = ["A", "B", "C", "D"]
     quiz_html = "".join(
@@ -154,8 +154,9 @@ def export_museum_booklet_html(
         for i, q in enumerate(quiz, start=1)
     )
     ans_html = " • ".join(
-        f'<strong>{i}:</strong> {letters[q["answer_idx"]] if q["answer_idx"] < len(letters) else q["answer_idx"] + 1}'
+        f'<strong>{i}:</strong> {letters[ai] if 0 <= ai < min(len(letters), len(q["options"])) else (ai + 1 if 0 <= ai < len(q["options"]) else "—")}'
         for i, q in enumerate(quiz, start=1)
+        for ai in [int(q.get("answer_idx", -1))]
     )
 
     demo_banner = (

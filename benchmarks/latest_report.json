@@ -87,7 +87,7 @@
   {
     "check": "v5_virtual_museum",
     "ok": true,
-    "detail": "5/5 snapped, 25 glossary, minimap=154 pts, offline=0.16 MB, museum JS+matte CSS OK"
+    "detail": "5/5 snapped, 25 glossary, minimap=154 pts, offline=0.17 MB, museum JS+matte CSS OK"
   },
   {
     "check": "v51_mesh_lod_and_proposer",
@@ -113,5 +113,10 @@
     "check": "v55_pano_depth_align",
     "ok": true,
     "detail": "indoor8 seam/pole err 0.978->0.001 (6 ring + 12 pole edges)"
+  },
+  {
+    "check": "v56_turkish_and_edge_guards",
+    "ok": true,
+    "detail": "Turkish collation (booklet A-Z), trSlug+dedup IDs, Escape/campus reset, offline print parity, server 4MB+corrupt-JSON guards"
   }
 ]

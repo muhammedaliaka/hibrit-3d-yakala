@@ -530,6 +530,45 @@ def main() -> None:
             f"indoor8 seam/pole err {al_rep['before_rel_err']:.3f}->{al_rep['after_rel_err']:.3f} ({al_rep['horizon_edges']} ring + {al_rep['pole_edges']} pole edges)",
         )
 
+        # v5.6 Turkish collation, unique exhibit IDs, campus curator reset, offline print parity & server JSON guards
+        from museum_curator import _tr_sort_key
+        tr_unsorted = ["Üç", "İznik", "Şimşir", "Çini", "Ceviz", "Işık", "Ölçek", "Oda", "Sahan", "Gümüş", "Ğ", "Alay"]
+        tr_sorted = sorted(tr_unsorted, key=_tr_sort_key)
+        assert tr_sorted.index("Ceviz") < tr_sorted.index("Çini"), tr_sorted
+        assert tr_sorted.index("Gümüş") < tr_sorted.index("Ğ"), tr_sorted
+        assert tr_sorted.index("Işık") < tr_sorted.index("İznik"), tr_sorted
+        assert tr_sorted.index("Oda") < tr_sorted.index("Ölçek"), tr_sorted
+        assert tr_sorted.index("Sahan") < tr_sorted.index("Şimşir"), tr_sorted
+        assert tr_sorted.index("İznik") < tr_sorted.index("Üç"), tr_sorted
+        # Verify booklet renders glossary in Turkish order (Çini before Hazine/İznik, not after Z!)
+        bk_tr = tp / "booklet_tr.html"
+        export_museum_booklet_html(
+            bk_tr,
+            {
+                "museum_title": "Türkçe Sıra Testi",
+                "demo_note": "Örnek not",
+                "exhibits": [
+                    {"id": "e1", "title": "Şamdan", "anchor": [0.0, 1.1, 0.0], "period": "16. yüzyıl", "full_history": "İznik çini ve şimşir sahan ile zümrüt kakma.", "summary": "Şimşir ve zümrüt."},
+                    {"id": "e2", "title": "İbrik", "anchor": [1.2, 1.1, 0.0], "period": "15. yüzyıl", "full_history": "Bağa, sedef ve çini süslemeli tombak ibrik.", "summary": "Bağa ve tombak."},
+                ],
+            },
+            include_thumbs=False,
+        )
+        bk_tr_txt = bk_tr.read_text(encoding="utf-8")
+        assert bk_tr_txt.index("<strong>Bağa:</strong>") < bk_tr_txt.index("<strong>Çini:</strong>") < bk_tr_txt.index("<strong>Kakma:</strong>") < bk_tr_txt.index("<strong>Sahan:</strong>") < bk_tr_txt.index("<strong>Şimşir:</strong>") < bk_tr_txt.index("<strong>Zümrüt:</strong>"), "Turkish booklet glossary order failed"
+        assert "Örnek not" in bk_tr_txt
+        # Verify museum_viewer.html & server.py v5.6 guards
+        assert "function trSlug(" in mv_src and "usedIds.has(newId)" in mv_src
+        assert "editingExhibitId = null;" in mv_src and "pendingAnchor = null;" in mv_src
+        assert "if (e.code === 'Escape')" in mv_src and "updateMinimapVisibility(); dirty = true; return;" in mv_src
+        assert "Array.isArray(ex.anchor) && ex.anchor.length >= 3" in mv_src
+        assert "Tur Sırası:" in mv_src and "Hızlı Bilgiler:" in mv_src and "museum.demo_note" in mv_src
+        assert "Kronolojik (15.→19. yy)" not in mv_src
+        assert "else if (museum.minimap)" in mv_src and "setRenderMode('plan2d');" in mv_src
+        srv_src = (ROOT / "pc_alici" / "server.py").read_text(encoding="utf-8")
+        assert "sessions_root not in d.resolve().parents" in srv_src and "length > 4194304" in srv_src
+        record("v56_turkish_and_edge_guards", True, "Turkish collation (booklet A-Z), trSlug+dedup IDs, Escape/campus reset, offline print parity, server 4MB+corrupt-JSON guards")
+
     # 5) Collect real local artifacts summary if present
     artifact_rows = []
     sess_root = ROOT / "gelen_oturumlar"
