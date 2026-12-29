@@ -2,7 +2,7 @@
   {
     "check": "py_compile",
     "ok": true,
-    "detail": "42 Python files"
+    "detail": "44 Python files"
   },
   {
     "check": "colab_notebooks",
@@ -127,6 +127,11 @@
   {
     "check": "v58_drift_brightness_sync_guards",
     "ok": true,
-    "detail": "Zero-mean exposure, unit quats, mask-safe SSIM, --random-bg, undistort-synced Colab (15k/2400/absgrad), 4/4 notebooks AST OK, clock-direction coverage advisor"
+    "detail": "Zero-mean exposure, unit quats, mask-safe SSIM, --random-bg, undistort-synced Colab (auto-steps/2400/absgrad), 4/4 notebooks AST OK, clock-direction coverage advisor"
+  },
+  {
+    "check": "v60_sota_mcmc_pose_bilagrid_gapcards_model",
+    "ok": true,
+    "detail": "SE(3) ortho+zero-mean, Bilagrid identity+zero-mean+TV, PGSR normal (0.0000 vs 0.530), bottle GrabCut fg=14.8%, black/white Turkish gap card, MEKAN/MODEL UI & PC routes"
   }
 ]

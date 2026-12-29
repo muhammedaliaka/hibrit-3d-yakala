@@ -152,20 +152,20 @@ else:
     print("   extrinsics [N,3,4], intrinsics [N,3,3], points_xyz [M,3], points_rgb [M,3], confidence [M]")"""
     ),
     code(
-        """#@title 4) 3DGS Eğitimi, Işın Oyması, TSDF Katı Mesh & Kat Planı SVG
-MAX_STEPS = 12000 #@param {type:"integer"}
+        """#@title 4) SOTA 3DGS Eğitimi (MCMC + SE(3) Pose-Opt + Bilagrid), Işın Oyması, TSDF Katı Mesh & Kat Planı SVG
+MAX_STEPS = 0 #@param {type:"integer"}
 MAX_SIDE = 1600 #@param {type:"integer"}
 
 if not (RECON_DIR / 'sparse' / '0' / 'cameras.bin').is_file():
     raise FileNotFoundError("Önce Hücre 3 ile sparse/0 üretilmeli!")
 
 OUT_3DGS = WORK / '3dgs_out'
-!python -u /content/hibrit/hybrid/train_3dgs.py --data "{RECON_DIR}" --out "{OUT_3DGS}" --steps {MAX_STEPS} --max-side {MAX_SIDE} --exposure-comp --absgrad --random-bg
+!python -u /content/hibrit/hybrid/train_3dgs.py --data "{RECON_DIR}" --out "{OUT_3DGS}" --strategy mcmc --steps {MAX_STEPS} --max-side {MAX_SIDE} --pose-opt --bilagrid --normal-reg 0.015 --absgrad --random-bg
 ply = (OUT_3DGS / 'ODA_3DGS_TEMIZ.ply') if (OUT_3DGS / 'ODA_3DGS_TEMIZ.ply').is_file() else (OUT_3DGS / 'ODA_3DGS_MODELI.ply')
 if ply.is_file():
     !python /content/hibrit/hybrid/compress_splat.py "{ply}" "{OUT_3DGS}/ODA_3DGS_KOMPAKT.splat" --min-opacity 0.08 --max-gaussians 440000
     print(f"✅ Hazır: {ply} ({ply.stat().st_size/1048576:.2f} MB)")
-    print("👉 SuperSplat'ta File -> Import (Open DEĞİL!) ile aç!")"""
+    print("👉 SuperSplat'ta File -> Import (File -> Open DEĞİL!) veya sürükle-bırak ile aç!")"""
     ),
     md(
         """## SuperSplat İpucu

@@ -138,13 +138,29 @@ else:
         print(f"✅ Fotoğraf kümeleri hizalandı (Visual-Loop + FULL_OPENCV BIC): {RECON_DIR}")"""
     ),
     code(
-        """#@title 4) (Opsiyonel) Akıllı Netleştirme Motoru, El Maskeleme & Derinlik Prior
+        """#@title 4) Sahne Modu (MEKAN / MODEL), Undistort-Senkron Maske, Netleştirme & Derinlik
+SCENE_TYPE = "AUTO" #@param ["AUTO", "MEKAN", "MODEL"]
 AUTO_MASK_HAND = True #@param {type:"boolean"}
 USE_SMART_ENHANCE = True #@param {type:"boolean"}
 SELECTIVE_DEBLUR = True #@param {type:"boolean"}
 USE_DEBLUR = False #@param {type:"boolean"}
 USE_SR_2X = False #@param {type:"boolean"}
 USE_DEPTH_PRIOR = True #@param {type:"boolean"}
+
+# MEKAN (oda/koridor/müze) vs MODEL (şişe/eser/obje) otomatik tespiti
+RESOLVED_SCENE = "space"
+if SCENE_TYPE == "MODEL":
+    RESOLVED_SCENE = "object"
+elif SCENE_TYPE == "MEKAN":
+    RESOLVED_SCENE = "space"
+elif (RAW / 'session_manifest.json').is_file():
+    try:
+        _mf = json.loads((RAW / 'session_manifest.json').read_text(encoding='utf-8'))
+        if _mf.get('sceneType') == 'object':
+            RESOLVED_SCENE = "object"
+    except Exception:
+        pass
+print(f"🎯 Aktif 3D Segmentasyon Modu: {'🍾 MODEL (Tekil Obje / Şişe / Eser)' if RESOLVED_SCENE == 'object' else '🏛️ MEKAN (Oda / Koridor / Müze)'}")
 
 OUT_3DGS = Path('/content/oda_3dgs_out')
 TRAIN_DATA = RECON_DIR
@@ -153,15 +169,20 @@ DEPTH_ARG = ""
 SEED_ARG = ""
 
 # ÖNCE undistort (PINHOLE) çalıştır ki maskeler, derinlik ve netleştirme piksel-piksel SENKRON olsun!
-# (OPENCV/FULL_OPENCV maskelerini undistorted kareye bindirmek 0.6x'te 50-120 px kayma ve delik yapar!)
 !python /content/hibrit/hybrid/train_3dgs.py --data "{RECON_DIR}" --out "{OUT_3DGS}" --dry-run
 UNDIST_DIR = OUT_3DGS / 'undistorted'
 WAS_UNDISTORTED = (UNDIST_DIR / 'images').is_dir() and (UNDIST_DIR / 'sparse').is_dir()
 SYNC_IMGS = (UNDIST_DIR / 'images') if WAS_UNDISTORTED else (RECON_DIR / 'images')
 SYNC_SPARSE = (UNDIST_DIR / 'sparse') if WAS_UNDISTORTED else (RECON_DIR / 'sparse' / '0')
 
-# ZIP içinde zaten masks/ varsa YALNIZCA kamera zaten PINHOLE ise kullan; aksi halde undistorted üzerinde taze üret!
-if (not WAS_UNDISTORTED) and (RECON_DIR / 'masks').is_dir() and any((RECON_DIR / 'masks').glob('*.png')):
+if RESOLVED_SCENE == "object":
+    # MODEL (Obje/Şişe) modu: BiRefNet/rembg ile kusursuz arka plan temizliği!
+    !pip install -q --no-warn-conflicts rembg onnxruntime-gpu pillow || !pip install -q --no-warn-conflicts rembg onnxruntime pillow
+    !rm -rf /content/oda_masks
+    !python /content/hibrit/hybrid/object_segment.py "{SYNC_IMGS}" /content/oda_masks --engine auto
+    MASK_ARG = '--mask-dir /content/oda_masks'
+    print("✅ MODEL obje maskeleri hazır (arka plan/masa sıfırlandı)!")
+elif (not WAS_UNDISTORTED) and (RECON_DIR / 'masks').is_dir() and any((RECON_DIR / 'masks').glob('*.png')):
     MASK_ARG = f'--mask-dir "{RECON_DIR}/masks"'
     print(f"✅ PINHOLE hazır el/parmak maskeleri bulundu ({len(list((RECON_DIR/'masks').glob('*.png')))} kare)!")
 elif AUTO_MASK_HAND:
@@ -202,7 +223,7 @@ elif USE_DEBLUR or SELECTIVE_DEBLUR or USE_SR_2X:
 else:
     print("ℹ️ Kareler hazır — doğrudan eğitime geçilebilir.")
 
-if USE_DEPTH_PRIOR:
+if USE_DEPTH_PRIOR and RESOLVED_SCENE == "space":
     # Derinlik haritaları YALNIZCA kamera zaten PINHOLE ise ZIP'ten alınır; undistorted kamerada taze üretilir (sıfır kayma!)
     if (not WAS_UNDISTORTED) and (RECON_DIR / 'depths').is_dir() and any((RECON_DIR / 'depths').glob('*.npy')):
         !rm -rf /content/oda_depths && cp -r "{RECON_DIR}/depths" /content/oda_depths
@@ -228,16 +249,20 @@ if USE_DEPTH_PRIOR:
     print("✅ Derinlik priorları ve yoğun duvar/tavan tohum bulutu hazır!")"""
     ),
     code(
-        """#@title 5) Fotogerçekçi 3D Gaussian Splatting Eğit (En Yüksek Kalite Ayarları, L4 GPU)
-MAX_STEPS = 15000 #@param {type:"integer"}
+        """#@title 5) SOTA 3D Gaussian Splatting Eğit (MCMC + SE(3) Pose-Opt + Bilagrid + Anti-Buruşukluk, L4 GPU)
+MAX_STEPS = 0 #@param {type:"integer"}
 MAX_SIDE = 2400 #@param {type:"integer"}
+STRATEGY = "mcmc" #@param ["mcmc", "default"]
+USE_POSE_OPT = True #@param {type:"boolean"}
+USE_BILAGRID = True #@param {type:"boolean"}
 USE_2DGS = False #@param {type:"boolean"}
-USE_EXPOSURE_COMP = True #@param {type:"boolean"}
 USE_ABSGRAD = True #@param {type:"boolean"}
 USE_RANDOM_BG = True #@param {type:"boolean"}
 
+# MAX_STEPS=0 -> kare sayısına ve MEKAN/MODEL moduna göre otomatik ideal dinamik step (12k–26k)!
 MODE_ARG = "--mode 2dgs" if USE_2DGS else "--mode 3dgs"
-EXP_ARG = "--exposure-comp" if USE_EXPOSURE_COMP else ""
+POSE_ARG = "--pose-opt" if USE_POSE_OPT else ""
+BILA_ARG = "--bilagrid" if USE_BILAGRID else "--exposure-comp"
 ABS_ARG = "--absgrad" if USE_ABSGRAD else ""
 BG_ARG = "--random-bg" if USE_RANDOM_BG else ""
 W_JSON = TRAIN_DATA / 'images' / 'frame_weights.json'
@@ -245,10 +270,13 @@ W_ARG = f'--weights-json "{W_JSON}"' if W_JSON.is_file() else ""
 !python -u /content/hibrit/hybrid/train_3dgs.py \\
     --data "{TRAIN_DATA}" \\
     --out "{OUT_3DGS}" \\
+    --scene-type {RESOLVED_SCENE} \\
+    --strategy {STRATEGY} \\
     --steps {MAX_STEPS} \\
     --max-side {MAX_SIDE} \\
+    --normal-reg 0.015 \\
     --eval-every 8 \\
-    {MODE_ARG} {MASK_ARG} {DEPTH_ARG} {SEED_ARG} {EXP_ARG} {ABS_ARG} {BG_ARG} {W_ARG}"""
+    {MODE_ARG} {POSE_ARG} {BILA_ARG} {MASK_ARG} {DEPTH_ARG} {SEED_ARG} {ABS_ARG} {BG_ARG} {W_ARG}"""
     ),
     code(
         """#@title 6) Metrik Ölçek, Eksiklik Analizi, Önizleme ve Temiz .ply İndir
@@ -264,8 +292,8 @@ rep = OUT_3DGS / '3dgs_report.json'
 if not ply.exists():
     raise FileNotFoundError("PLY bulunamadı! Hücre 5 çıktısına bak.")
 
-# Çok-açılı derinlik ışın oyması (space_carve.py): oda içi boş havada kalan duvar parçalarını kesin oyar!
-if Path('/content/oda_depths').is_dir():
+# Çok-açılı derinlik ışın oyması (space_carve.py): yalnızca MEKAN modunda oda içi boş havadaki parçaları oyar!
+if RESOLVED_SCENE == "space" and Path('/content/oda_depths').is_dir():
     d_sp_sc = OUT_3DGS / 'undistorted' / 'sparse'
     if not (d_sp_sc / 'cameras.bin').exists() and not (d_sp_sc / 'cameras.txt').exists():
         d_sp_sc = (TRAIN_DATA / 'sparse' / '0') if (TRAIN_DATA / 'sparse' / '0').is_dir() else (TRAIN_DATA / 'sparse')
@@ -326,6 +354,23 @@ if Path('/content/oda_depths').is_dir():
             if DRIVE_OUT is not None and (OUT_3DGS / 'SANAL_MUZE_KITAPCIK.html').is_file():
                 shutil.copy2(OUT_3DGS / 'SANAL_MUZE_KITAPCIK.html', DRIVE_OUT / f"{SESSION_NAME}_MUZE_KITAPCIK.html")
 
+# Akıllı Görsel Eksik Kartları (siyah arka plan / beyaz Türkçe metin — hangi görselin hangi köşesi eksik!)
+try:
+    gap_mask_arg = '--masks /content/oda_masks' if MASK_ARG == '--mask-dir /content/oda_masks' else ''
+    !python /content/hibrit/hybrid/visual_gap_cards.py --recon-dir "{RECON_DIR}" --scene-type {RESOLVED_SCENE} --max-cards 6 {gap_mask_arg}
+    gap_rep_p = RECON_DIR / 'visual_gap_cards' / 'gap_cards_report.json'
+    if gap_rep_p.is_file():
+        grep = json.loads(gap_rep_p.read_text(encoding='utf-8'))
+        db = grep['dynamic_budget']
+        print(f"🃏 DİNAMİK EKSİK KARTLARI ({db['scene_label']}): {db['status']} | Kapsama %{db['cell_coverage_pct']} | Önerilen Ek: +{db['recommended_extra_frames']} kare")
+        for gc in grep['cards'][:4]:
+            print(f"   → {gc['photo_number']}. görselin {gc['region_tr']} kısmı eksik — {gc['instruction_tr']}")
+            cp = RECON_DIR / gc['card_file']
+            if cp.is_file():
+                display(Image(str(cp)))
+except Exception as exc:
+    print(f"ℹ️ Görsel eksik kartları atlandı: {exc}")
+
 # Otomatik 360° kapsama & Gaussian eksiklik raporu
 try:
     import sys
@@ -363,7 +408,7 @@ if DRIVE_OUT is not None:
     print(f"💾 Google Drive yedeği: {dst}")
 
 print(f"✅ İndirilen model: {ply.name} ({ply.stat().st_size/1048576:.2f} MB)")
-print("👉 SuperSplat'ta File -> Import (Open değil!) seçerek bu .ply dosyasını aç!")
+print("👉 SuperSplat'ta File -> Import (File -> Open DEĞİL! Open sadece .ssproj ZIP açar, yoksa 'invalid zip' hatası verir!) veya doğrudan sahneye sürükle-bırak!")
 files.download(str(ply))"""
     ),
 ]

@@ -9,7 +9,7 @@
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="icon.svg" />
   <title>Hibrit 3D Yakala — Kamera, Kümeleme &amp; Aktarım</title>
-  <link rel="stylesheet" href="styles.css?v=8" />
+  <link rel="stylesheet" href="styles.css?v=9" />
 </head>
 <body>
   <!-- Üst Kontrol Çubuğu -->
@@ -62,6 +62,12 @@
     <!-- 0.6x Ultra-Geniş Parmak Koruma Çizgisi -->
     <div class="finger-guard hidden" id="fingerGuard">✋ 0.6x kenarı — parmağını bu çizginin altında tutma</div>
 
+    <!-- Model (Nesne / Şişe) Modu Merkez Kadraj Rehberi -->
+    <div class="object-guide hidden" id="objectGuideBox">
+      <div class="object-guide-frame"></div>
+      <div class="object-guide-hint">🍾 Nesneyi çerçevenin içinde tut — etrafında 360° dön (göz + üst + alt açı)</div>
+    </div>
+
     <!-- Rehberli Oda Turu Çubuğu -->
     <div class="tour-bar hidden" id="tourBar">1/4 Göz Hizası 360° (yavaş dön)</div>
 
@@ -83,6 +89,7 @@
 
     <!-- Sağ Üst Hızlı Araçlar -->
     <div class="hud-right">
+      <button type="button" class="mini-tool scene-pill" id="sceneTypeBtn" title="Çekim Modu: Mekan (Oda/Koridor) veya Model (Tek Nesne/Şişe)">🏛 Mekan</button>
       <button type="button" class="mini-tool hidden" id="qualityToggleBtn" title="Video Kalitesi: 1080p H.264 20M / 4K HEVC 40M">HD</button>
       <button type="button" class="mini-tool hidden" id="lensToggleBtn" title="Ana (1x) / Ultra-Geniş (0.6x) Lens">1x</button>
       <button type="button" class="mini-tool hidden" id="lockToggleBtn" title="Odak + Işık + Beyaz Dengesi Kilidi (3D için Sabit Lens)">🔓</button>

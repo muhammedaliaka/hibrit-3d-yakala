@@ -206,6 +206,38 @@ window.VisionAnalyzer = (() => {
     const bottomSharp = bn ? bottomGrad / bn : 50;
     const fingerAlert = fingerRatio > 0.36 && crStd < 11.5 && bottomSharp < 14;
 
+    // Fast 3x3 quadrant brightness scan (<0.1ms on 160x120) — flags local pitch-dark corners/doorways!
+    const qNames = [
+      'Sol Üst', 'Üst Orta', 'Sağ Üst',
+      'Sol Orta', 'Orta', 'Sağ Orta',
+      'Sol Alt', 'Alt Orta', 'Sağ Alt'
+    ];
+    let worstMean = 255, worstIdx = 4;
+    const cw = Math.floor(W / 3), ch = Math.floor(H / 3);
+    for (let r = 0; r < 3; r++) {
+      for (let c = 0; c < 3; c++) {
+        let qs = 0, qn = 0;
+        const y0 = r * ch, y1 = r === 2 ? H : (r + 1) * ch;
+        const x0 = c * cw, x1 = c === 2 ? W : (c + 1) * cw;
+        for (let y = y0; y < y1; y += 2) {
+          for (let x = x0; x < x1; x += 2) {
+            qs += gray[y * W + x];
+            qn++;
+          }
+        }
+        const qm = qs / Math.max(1, qn);
+        if (qm < worstMean) {
+          worstMean = qm;
+          worstIdx = r * 3 + c;
+        }
+      }
+    }
+    const worstQuad = {
+      name: qNames[worstIdx],
+      mean: Math.round(worstMean),
+      dark: worstMean < 34 && mean >= 44
+    };
+
     return {
       sharpness: Math.round(sharpness),
       motionAniso: Number(lap.motionAniso.toFixed(2)),
@@ -218,6 +250,7 @@ window.VisionAnalyzer = (() => {
       lowTextureWall: textureScore < 18,
       fingerAlert,
       fingerRatio: Number(fingerRatio.toFixed(2)),
+      worstQuad,
       desc: Array.from(desc.vec),
       pw: desc.pw,
       ph: desc.ph,

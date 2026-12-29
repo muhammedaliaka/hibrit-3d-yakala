@@ -5,6 +5,7 @@
 
   const state = {
     mode: 'photo', // 'photo' | 'video'
+    sceneType: localStorage.getItem('yakala_scene_type') === 'object' ? 'object' : 'space', // 'space' (Mekan) | 'object' (Model/Şişe)
     facing: 'environment',
     stream: null,
     cameraReady: false,
@@ -121,18 +122,26 @@
       }
     }
     if (domeHint) {
+      const modeLbl = state.sceneType === 'object' ? 'nesne turu' : 'yön bölgesi';
       domeHint.textContent = strong >= 36
-        ? '✅ 360° kubbe mükemmel! (36/36)'
-        : `${strong}/36 ✅${weak ? ` • ${weak} zayıf` : ''} • ${missing || 'sarıları tekrar geç'}`;
+        ? `✅ 360° tüm yönler tamam! (36/36 ${modeLbl})`
+        : `${strong}/36 ${modeLbl} ✅${weak ? ` • ${weak} zayıf` : ''} • ${missing || 'sarıları tekrar geç'}`;
     }
-    // Auto-advance guided room tour bar!
+    // Auto-advance guided room/object tour bar (dynamic shots — NO 36-photo cap!)
     const tb = $('tourBar');
     if (tb && state.tourEnabled) {
-      if (rowCounts[1] < 10) tb.textContent = `1/4 Duvar Boyunca Yürü (${rowCounts[1]}/12) — 2 adım yana kay!`;
-      else if (rowCounts[0] < 8) tb.textContent = `2/4 Tavan +35° eğ (${rowCounts[0]}/12) — yürüyerek yukarı bak`;
-      else if (rowCounts[2] < 8) tb.textContent = `3/4 Zemin -30° eğ (${rowCounts[2]}/12) — yürüyerek aşağı bak`;
-      else if (!state.loopClosed && state.recording) tb.textContent = '4/4 Başlangıç köşesine yürü (döngüyü kapat)';
-      else tb.textContent = '✅ Oda turu hazır! Kaydı bitirebilirsin';
+      if (state.sceneType === 'object') {
+        if (rowCounts[1] < 10) tb.textContent = `1/3 Nesne Göz Hizası (${rowCounts[1]}/12 yön) — etrafında adım adım dön`;
+        else if (rowCounts[0] < 8) tb.textContent = `2/3 Nesne Üst Açı +35° (${rowCounts[0]}/12) — üstünü tara`;
+        else if (rowCounts[2] < 6) tb.textContent = `3/3 Nesne Alt/Detay Açı (${rowCounts[2]}/12) — taban kenarını al`;
+        else tb.textContent = '✅ Model (Nesne) 360° taraması hazır!';
+      } else {
+        if (rowCounts[1] < 10) tb.textContent = `1/4 Duvar Boyunca Yürü (${rowCounts[1]}/12 yön) — 2 adım yana kay!`;
+        else if (rowCounts[0] < 8) tb.textContent = `2/4 Tavan +35° eğ (${rowCounts[0]}/12 yön) — yürüyerek yukarı bak`;
+        else if (rowCounts[2] < 8) tb.textContent = `3/4 Zemin -30° eğ (${rowCounts[2]}/12 yön) — yürüyerek aşağı bak`;
+        else if (!state.loopClosed && state.recording) tb.textContent = '4/4 Başlangıç köşesine yürü (döngüyü kapat)';
+        else tb.textContent = '✅ Mekan turu hazır! Eksik köşe kalmadıysa bitir';
+      }
     }
   }
 
@@ -512,6 +521,7 @@
         if (v.fingerAlert) setAlert('✋ Parmağın alt kenarda (0.6x) — biraz aşağı çek!', 'danger');
         else if (v.motionBlur) setAlert('💨 Yönlü hareket bulanıklığı! Yürüme/dönme hızını yavaşlat', 'danger');
         else if (v.exposureLabel === 'dark') setAlert('💡 Ortam çok karanlık — biraz daha ışığa dön', 'warn');
+        else if (v.worstQuad && v.worstQuad.dark) setAlert(`🌑 ${v.worstQuad.name} köşesi çok karanlık — ışığı aç veya açı değiştir`, 'warn');
         else if (v.exposureLabel === 'bright') setAlert('☀️ Aşırı parlama — pencereden hafif açı değiştir', 'warn');
         else if (v.textureScore < 18) setAlert('🧱 Düz/boş duvar! Köşe, tablo veya eşya da kadraja girsin', 'warn');
       }
@@ -758,6 +768,7 @@
         renderUI();
         if (warnings.includes('kopuk_küme')) showToast('⚠️ Küme kopuk! Ortak açıdan 1 köprü çek', 3400);
         else if (warnings.includes('bulanık')) showToast('⚠️ Bulanık kare — sabit tutup tekrar çek!', 3200);
+        else if (vision.worstQuad && vision.worstQuad.dark) showToast(`🌑 Kaydedildi — ama ${vision.worstQuad.name} köşesi karanlık, ek açı çek!`, 3200);
         else showToast(`✅ ${d.width}×${d.height} • ${health.label}`, 2400);
       } catch (err) {
         showToast(`❌ Hata: ${err.message}`, 3000);
@@ -928,8 +939,40 @@
     }
   }
 
+  function updateSceneTypeUI() {
+    const isObj = state.sceneType === 'object';
+    const btn = $('sceneTypeBtn');
+    if (btn) {
+      btn.textContent = isObj ? '🍾 Model' : '🏛 Mekan';
+      btn.classList.toggle('model-mode', isObj);
+    }
+    $('objectGuideBox')?.classList.toggle('hidden', !isObj);
+  }
+
+  // Filter stale videos (>6h older than newest cluster photo) so old sessions never pollute fresh photo captures!
+  function getActiveVideosForExport() {
+    const allPhotos = state.clusters.flatMap(c => c.photos);
+    if (!allPhotos.length || !state.videos.length) return { active: state.videos.slice(), skippedStale: 0 };
+    const photoTs = allPhotos.map(p => Date.parse(p.ts || '')).filter(Number.isFinite);
+    if (!photoTs.length) return { active: state.videos.slice(), skippedStale: 0 };
+    const latestPhoto = Math.max(...photoTs);
+    const SIX_HOURS_MS = 6 * 3600 * 1000;
+    const active = [];
+    let skippedStale = 0;
+    for (const v of state.videos) {
+      const vt = Date.parse(v.ts || '');
+      if (Number.isFinite(vt) && (latestPhoto - vt) > SIX_HOURS_MS) {
+        skippedStale++;
+      } else {
+        active.push(v);
+      }
+    }
+    return { active, skippedStale };
+  }
+
   // Render UI
   function renderUI() {
+    updateSceneTypeUI();
     const active = getActiveCluster();
     const totalPhotos = state.clusters.reduce((s, c) => s + c.photos.length, 0);
     totalCountBadge.textContent = String(totalPhotos + state.videos.length);
@@ -1053,6 +1096,11 @@
 
     const wb = $('shareWarningsBox');
     const msgs = [];
+    const { skippedStale } = getActiveVideosForExport();
+    msgs.push(state.sceneType === 'object'
+      ? '🍾 Mod: <strong>MODEL (Tek Nesne / Şişe)</strong> — Colab arka planı otomatik silip nesneyi 3D çıkarır.'
+      : '🏛 Mod: <strong>MEKAN (Oda / Koridor / Müze)</strong> — Tam oda geometrisi + ışın oyması + eksik görsel kartları aktif.');
+    if (skippedStale) msgs.push(`🧹 ${skippedStale} adet 6 saatten eski video yeni fotoğraf oturumunu bozmamak için paketten otomatik hariç tutuldu.`);
     if (weakClusters.length) msgs.push(`⚠️ Zayıf/kopuk küme: ${weakClusters.map(c => escHtml(c.name)).join(', ')}. Göndermeden önce ortak açıdan 1 köprü fotoğrafı çekersen 3D birleşme çok daha temiz olur.`);
     if (blurry) msgs.push(`⚠️ ${blurry} bulanık fotoğraf tespit edildi (PC/Colab hattı otomatik eleyebilir).`);
     if (msgs.length) {
@@ -1069,9 +1117,11 @@
     const refVal = parseFloat(refRaw);
     const domeFilledCount = state.domeFilled.reduce((sum, row) => sum + row.filter(v => v >= 2).length, 0);
     const domeWeakCount = state.domeFilled.reduce((sum, row) => sum + row.filter(v => v === 1).length, 0);
+    const { active: exportVideos } = getActiveVideosForExport();
     return {
       app: 'Hibrit-3D-Yakala',
-      version: isNativeCam2 ? '3.0-camera2' : '3.0',
+      version: isNativeCam2 ? '3.4-camera2' : '3.4',
+      sceneType: state.sceneType,
       createdAt: new Date().toISOString(),
       ring360FilledSectors: state.ringFilled.filter(Boolean).length,
       domeFilledCells: domeFilledCount,
@@ -1119,7 +1169,7 @@
           warnings: p.warnings
         }))
       })),
-      videos: state.videos.map(v => ({
+      videos: exportVideos.map(v => ({
         path: `videos/${v.name}`,
         nativeFile: v.nativeFile || undefined,
         imuFile: v.imuFile || undefined,
@@ -1152,7 +1202,8 @@
         }
       }
     }
-    for (const v of state.videos) {
+    const { active: exportVideos } = getActiveVideosForExport();
+    for (const v of exportVideos) {
       if (!v.nativeFile && v.blob) {
         const fname = `gal_${v.id}_${v.name}`.replace(/[^A-Za-z0-9._-]/g, '_');
         const r = await fetch(`/__cam/stage?name=${encodeURIComponent(fname)}`, { method: 'POST', body: v.blob });
@@ -1180,7 +1231,8 @@
         if (p.blob) await zb.addBlob(`clusters/${c.id}/${p.name}`, p.blob);
       }
     }
-    for (const v of state.videos) {
+    const { active: exportVideos } = getActiveVideosForExport();
+    for (const v of exportVideos) {
       if (v.blob) await zb.addBlob(`videos/${v.name}`, v.blob);
     }
     const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
@@ -1217,6 +1269,21 @@
     $('ghostToggleBtn').classList.toggle('active', state.ghostEnabled);
     renderUI();
   };
+  if ($('sceneTypeBtn')) {
+    $('sceneTypeBtn').onclick = () => {
+      state.sceneType = state.sceneType === 'space' ? 'object' : 'space';
+      localStorage.setItem('yakala_scene_type', state.sceneType);
+      updateSceneTypeUI();
+      if (state.sceneType === 'object') {
+        showToast('🍾 MODEL Modu: Tek nesne/şişe (1x lens + 360° etrafında dön, arka plan otomatik silinir)', 3400);
+        if (isNativeCam2 && cam2State.lens === 'ultra') {
+          fetch('/__cam/lens?id=wide', { method: 'POST' }).catch(() => {});
+        }
+      } else {
+        showToast('🏛 MEKAN Modu: Oda/Koridor/Müze (0.6x/1x duvar boyunca yürüyerek + tavan/zemin çek)', 3400);
+      }
+    };
+  }
   $('ringToggleBtn').onclick = () => {
     state.ringEnabled = !state.ringEnabled;
     $('ringToggleBtn').classList.toggle('active', state.ringEnabled);

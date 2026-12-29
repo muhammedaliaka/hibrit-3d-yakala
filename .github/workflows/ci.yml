@@ -20,6 +20,6 @@ jobs:
       - name: Install CPU test dependencies
         run: |
           pip install --upgrade pip
-          pip install numpy opencv-python-headless pycolmap
+          pip install numpy opencv-python-headless pycolmap pillow
       - name: Run full benchmark & unit test harness
         run: python benchmarks/run_all.py

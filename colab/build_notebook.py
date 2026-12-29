@@ -454,11 +454,11 @@ print(f"   📦 ZIP    : {zip_out}")
 print("\\n👉 Bu 'sparse/0 + images' klasörünü doğrudan LichtFeld Studio, Postshot, Brush veya Nerfstudio'ya atıp 3DGS render alabilirsin!")"""
     ),
     code(
-        """#@title 7) Fotogerçekçi 3D Gaussian Splatting (Kendi Motorumuz + Opsiyonel AI Netleştirme)
+        """#@title 7) SOTA Fotogerçekçi 3D Gaussian Splatting (MCMC + SE(3) Pose-Opt + Bilagrid + Opsiyonel AI Netleştirme)
 RUN_3DGS = True #@param {type:"boolean"}
 USE_DEBLUR = False #@param {type:"boolean"}
 USE_SR_2X = False #@param {type:"boolean"}
-MAX_STEPS = 15000 #@param {type:"integer"}
+MAX_STEPS = 0 #@param {type:"integer"}
 MAX_SIDE = 2400 #@param {type:"integer"}
 
 if not RUN_3DGS:
@@ -475,16 +475,17 @@ else:
     !python /content/hibrit/hybrid/train_3dgs.py \\
         --data "{TRAIN_SRC}" \\
         --out /content/gsplat_out \\
+        --strategy mcmc \\
         --steps {MAX_STEPS} \\
         --max-side {MAX_SIDE} \\
-        --exposure-comp --absgrad --random-bg
+        --pose-opt --bilagrid --normal-reg 0.015 --absgrad --random-bg
     ply_clean = Path('/content/gsplat_out/ODA_3DGS_TEMIZ.ply')
     ply_src = ply_clean if ply_clean.exists() else Path('/content/gsplat_out/ODA_3DGS_MODELI.ply')
     if ply_src.exists():
         dest = Path(DRIVE_OUT) / f"{SESSION_NAME}_3DGS.ply"
         shutil.copy2(ply_src, dest)
         print(f"✅ 3DGS .ply Drive'a kaydedildi: {dest}")
-        print("👉 SuperSplat'ta File -> Import (Open DEĞİL!) veya sürükle-bırak ile aç!")"""
+        print("👉 SuperSplat'ta File -> Import (File -> Open DEĞİL! Open sadece .ssproj ZIP açar, yoksa 'invalid zip' hatası verir!) veya sürükle-bırak ile aç!")"""
     ),
 ]
 

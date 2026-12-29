@@ -600,7 +600,7 @@ def main() -> None:
         pr_src = (ROOT / "hybrid" / "prune_ply.py").read_text(encoding="utf-8")
         nc_src = (ROOT / "android_apk" / "src" / "com" / "hibrit3d" / "yakala" / "NativeCamera2Controller.java").read_text(encoding="utf-8")
         assert "const W = 160;" in vis_src and "motionBlur" in vis_src and "ch: 5" in vis_src and "earlier.length / 16" in vis_src
-        assert "yakala-3d-v15" in sw_src
+        assert "yakala-3d-v16" in sw_src
         assert "CONTROL_AE_ANTIBANDING_MODE_50HZ" in nc_src
         assert "init_min_tri_angle = 8.0" in rvl_src and "Visual-Loop" in rvl_src
         assert "aspect > 2.2" in tsdf_src and "vox_size * 2.6" in tsdf_src
@@ -621,8 +621,9 @@ def main() -> None:
         import ast as _ast
         nb_master = json.loads((ROOT / "colab" / "TEK_TIK_3DGS.ipynb").read_text(encoding="utf-8"))
         nb_code = "\n".join("".join(c["source"]) for c in nb_master["cells"] if c["cell_type"] == "code")
-        assert "WAS_UNDISTORTED" in nb_code and "MAX_STEPS = 15000" in nb_code and "MAX_SIDE = 2400" in nb_code
+        assert "WAS_UNDISTORTED" in nb_code and "MAX_STEPS = 0" in nb_code and "MAX_SIDE = 2400" in nb_code
         assert "USE_ABSGRAD = True" in nb_code and "USE_RANDOM_BG = True" in nb_code
+        assert "STRATEGY = \"mcmc\"" in nb_code and "USE_POSE_OPT = True" in nb_code and "USE_BILAGRID = True" in nb_code
         assert "--margin-ratio 0.62 --min-violations 4" in nb_code
         assert "copts.camera_model = \"SIMPLE_RADIAL\"" not in nb_code, "Stale duplicate SIMPLE_RADIAL cluster snippet still in master notebook!"
         # AST-parse every Python line of every notebook cell (skipping shell ! and magic %)
@@ -647,7 +648,122 @@ def main() -> None:
                 _ast.parse("".join(cleaned_lines), filename=f"{nb_p.name}#cell{ci}")
         ac_src = (ROOT / "hybrid" / "analyze_completeness.py").read_text(encoding="utf-8")
         assert "next_shot_guide" in ac_src and "ideal_extra_photos_needed" in ac_src and "_clock_pair" in ac_src and "fresh_vids" in ac_src
-        record("v58_drift_brightness_sync_guards", True, "Zero-mean exposure, unit quats, mask-safe SSIM, --random-bg, undistort-synced Colab (15k/2400/absgrad), 4/4 notebooks AST OK, clock-direction coverage advisor")
+        record("v58_drift_brightness_sync_guards", True, "Zero-mean exposure, unit quats, mask-safe SSIM, --random-bg, undistort-synced Colab (auto-steps/2400/absgrad), 4/4 notebooks AST OK, clock-direction coverage advisor")
+
+        # v6.0 SOTA: 3DGS-MCMC + SE(3) Pose Refinement + Pure-PyTorch Bilagrid + PGSR Normal Smoothness + MODEL Segmentation + Visual Black/White Gap Cards
+        from train_3dgs import (
+            PurePyTorchBilagrid,
+            _so3_exp_single,
+            apply_pose_delta,
+            depth_normal_smooth_loss,
+            resolve_auto_steps,
+        )
+        from object_segment import segment_object_folder
+        from visual_gap_cards import _render_gap_card_image, generate_visual_gap_cards
+
+        torch_detail = "code-verified (no torch in CI)"
+        try:
+            import torch
+        except ImportError:
+            torch = None
+
+        if torch is not None:
+            # 1) SO(3) orthogonality & zero-mean SE(3) pose delta (gauge-invariant, differentiable!)
+            rot_v = torch.tensor([0.02, -0.015, 0.01], dtype=torch.float32)
+            R_exp = _so3_exp_single(rot_v)
+            assert torch.allclose(R_exp @ R_exp.T, torch.eye(3), atol=1e-5), "SO(3) exp not orthogonal!"
+            assert abs(float(torch.det(R_exp)) - 1.0) < 1e-5, "SO(3) det != 1!"
+            base_vm = torch.eye(4, dtype=torch.float32)
+            p_rot = torch.tensor([[0.05, 0.0, 0.0]] * 4, dtype=torch.float32, requires_grad=True)
+            p_tr = torch.tensor([[0.2, 0.1, -0.1]] * 4, dtype=torch.float32, requires_grad=True)
+            vm_out = apply_pose_delta(base_vm, p_rot, p_tr, 0, scene_scale=2.0)
+            # Constant shift across all cameras must cancel out via zero-mean gauge lock!
+            assert torch.allclose(vm_out, base_vm, atol=1e-5), "Zero-mean SE(3) gauge lock failed!"
+            p_rot2 = torch.tensor([[0.02, 0.0, 0.0], [-0.02, 0.0, 0.0], [0.0, 0.01, 0.0], [0.0, -0.01, 0.0]], dtype=torch.float32, requires_grad=True)
+            vm_out2 = apply_pose_delta(base_vm, p_rot2, p_tr, 0, scene_scale=2.0)
+            vm_out2.sum().backward()
+            assert p_rot2.grad is not None and float(p_rot2.grad.abs().sum()) > 0.0
+
+            # 2) Pure-PyTorch Bilagrid: exact identity at init + zero-mean brightness lock + differentiable TV loss
+            bg = PurePyTorchBilagrid(n_img=4, device=torch.device("cpu"), grid_d=6, grid_h=6, grid_w=6)
+            dummy_img = torch.rand(1, 32, 48, 3).clamp(0.05, 0.95)
+            out_id = bg.apply(dummy_img, 0)
+            assert torch.allclose(out_id, dummy_img, atol=1e-5), f"Bilagrid init not identity! max err={float((out_id - dummy_img).abs().max())}"
+            # Uniform shift across all cameras cancels out so PLY never darkens!
+            with torch.no_grad():
+                bg.grids.add_(0.25)
+            out_shifted = bg.apply(dummy_img, 0)
+            assert torch.allclose(out_shifted, dummy_img, atol=1e-5), "Bilagrid zero-mean brightness lock failed!"
+            with torch.no_grad():
+                bg.grids[0].add_(0.1)
+            loss_bg = bg.apply(dummy_img, 0).mean() + bg.tv_loss(0)
+            loss_bg.backward()
+            assert bg.grids.grad is not None and float(bg.grids.grad.abs().sum()) > 0.0
+
+            # 3) PGSR/DN-Splatter edge-aware normal smoothness loss: ~0 on flat tilted plane, >0 on wrinkled wall!
+            yy, xx = torch.meshgrid(torch.linspace(-1, 1, 48), torch.linspace(-1, 1, 48), indexing="ij")
+            K_test = torch.tensor([[60.0, 0.0, 24.0], [0.0, 60.0, 24.0], [0.0, 0.0, 1.0]], dtype=torch.float32)
+            # True 3D pinhole plane: 1/Z = a*x + b*y + c -> exact constant 3D normal!
+            d_plane = 1.0 / (0.30 + 0.04 * xx + 0.03 * yy)
+            d_wrinkle = d_plane + 0.25 * torch.sin(xx * 18.0) * torch.cos(yy * 18.0)
+            gt_flat = torch.full((48, 48, 3), 0.5)
+            vm_flat = torch.ones((48, 48), dtype=torch.bool)
+            l_plane = float(depth_normal_smooth_loss(d_plane, K_test, gt_flat, vm_flat))
+            l_wrinkle = float(depth_normal_smooth_loss(d_wrinkle, K_test, gt_flat, vm_flat))
+            assert l_plane < 1e-4 and l_wrinkle > l_plane * 100.0 + 0.05, f"Normal smoothness failed: plane={l_plane}, wrinkle={l_wrinkle}"
+            torch_detail = f"SE(3) ortho+zero-mean, Bilagrid identity+zero-mean+TV, PGSR normal ({l_plane:.4f} vs {l_wrinkle:.3f})"
+        else:
+            assert "MCMCStrategy" in t3_src and "PurePyTorchBilagrid" in t3_src and "apply_pose_delta" in t3_src and "depth_normal_smooth_loss" in t3_src
+
+        # 4) Dynamic auto-steps resolver (NO static 36 cap!)
+        assert 12000 <= resolve_auto_steps(40, "object", "mcmc") <= 18000
+        assert 15000 <= resolve_auto_steps(67, "space", "mcmc") <= 26000
+        assert resolve_auto_steps(120, "space", "mcmc") == 26000
+
+        # 5) MODEL mode automatic foreground segmentation (offline OpenCV GrabCut fallback on synthetic bottle!)
+        seg_in = tp / "bottle_imgs"
+        seg_out = tp / "bottle_masks"
+        seg_in.mkdir(exist_ok=True)
+        for bi in range(2):
+            canvas = np.full((240, 240, 3), (225, 222, 218), dtype=np.uint8)
+            cv2.rectangle(canvas, (92, 65), (148, 200), (35, 95, 175), -1)
+            cv2.rectangle(canvas, (108, 36), (132, 68), (28, 78, 145), -1)
+            cv2.imwrite(str(seg_in / f"bottle_{bi:02d}.jpg"), canvas)
+        seg_rep = segment_object_folder(seg_in, seg_out, engine="opencv")
+        assert seg_rep["frames"] == 2 and 8.0 <= seg_rep["median_fg_pct"] <= 60.0, seg_rep
+        m_img = cv2.imread(str(seg_out / "bottle_00.png"), cv2.IMREAD_GRAYSCALE)
+        assert m_img is not None and int(m_img[130, 120]) >= 200 and int(m_img[12, 12]) <= 50, "Bottle foreground/background mask wrong!"
+
+        # 6) Visual Gap Cards (pure black right panel + crisp white Turkish text!)
+        card_out = tp / "test_gap_card.jpg"
+        _render_gap_card_image(
+            seg_in / "bottle_00.jpg",
+            {
+                "rank": 1, "photo_number": 2, "image_name": "bottle_00.jpg", "orig_file": "bottle_00.jpg",
+                "grid_row": 2, "grid_col": 2, "region_tr": "SAĞ ALT", "priority": "YÜKSEK",
+                "cell_3d_pts": 1, "neighbor_avg_pts": 34.0, "cell_luma": 28.0, "cell_texture": 22.0,
+                "cell_mask_pct": 0.0, "recommended_photos": 3,
+                "reason_tr": "Sadece 1 adet 3D nokta var.",
+                "instruction_tr": "2. görselin sağ alt kısmını yakından çek.",
+            },
+            card_out,
+            {"scene_label": "MODEL", "registered_frames": 24, "cell_coverage_pct": 81.5, "recommended_extra_frames": 6},
+        )
+        c_bgr = cv2.imread(str(card_out))
+        assert c_bgr is not None and c_bgr.shape == (640, 1040, 3)
+        right_panel = c_bgr[:, 530:]
+        assert float((right_panel.mean(axis=2) < 12).mean()) > 0.72, "Right panel must be predominantly pure black!"
+        assert float((right_panel.mean(axis=2) > 190).mean()) > 0.015, "Right panel must contain crisp white Turkish text!"
+
+        # 7) Phone MEKAN/MODEL + PC Gap Cards + Colab SOTA markers
+        idx_src = (ROOT / "yakala_app" / "index.html").read_text(encoding="utf-8")
+        app_src = (ROOT / "yakala_app" / "app.js").read_text(encoding="utf-8")
+        srv_src = (ROOT / "pc_alici" / "server.py").read_text(encoding="utf-8")
+        assert "sceneTypeBtn" in idx_src and "objectGuideBox" in idx_src
+        assert "getActiveVideosForExport" in app_src and "sceneType:" in app_src and "worstQuad" in vis_src
+        assert "/gap_cards/" in srv_src and "EKSIK_CEKIM_KARTLARI.html" in srv_src
+        assert "SCENE_TYPE = \"AUTO\"" in nb_code and "object_segment.py" in nb_code and "visual_gap_cards.py" in nb_code
+        record("v60_sota_mcmc_pose_bilagrid_gapcards_model", True, f"{torch_detail}, bottle GrabCut fg={seg_rep['median_fg_pct']}%, black/white Turkish gap card, MEKAN/MODEL UI & PC routes")
 
     # 5) Collect real local artifacts summary if present
     artifact_rows = []

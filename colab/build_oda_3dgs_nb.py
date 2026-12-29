@@ -89,15 +89,19 @@ else:
     print("ℹ️ AI netleştirme atlandı; orijinal kareler kullanılacak.")"""
     ),
     code(
-        """#@title 4) 3D Gaussian Splatting Eğit (En Yüksek Kalite Ayarları, L4 GPU)
-MAX_STEPS = 15000 #@param {type:"integer"}
+        """#@title 4) SOTA 3D Gaussian Splatting Eğit (MCMC + SE(3) Pose-Opt + Bilagrid + Anti-Buruşukluk, L4 GPU)
+MAX_STEPS = 0 #@param {type:"integer"}
 MAX_SIDE = 2400 #@param {type:"integer"}
+SCENE_TYPE = "space" #@param ["space", "object"]
+STRATEGY = "mcmc" #@param ["mcmc", "default"]
 !python /content/hibrit/hybrid/train_3dgs.py \\
     --data {TRAIN_DATA} \\
     --out /content/oda_3dgs_out \\
+    --scene-type {SCENE_TYPE} \\
+    --strategy {STRATEGY} \\
     --steps {MAX_STEPS} \\
     --max-side {MAX_SIDE} \\
-    --exposure-comp --absgrad --random-bg"""
+    --pose-opt --bilagrid --normal-reg 0.015 --absgrad --random-bg"""
     ),
     code(
         """#@title 5) Sonuç ODA_3DGS_MODELI.ply ve Önizleme Görselini İndir
@@ -116,7 +120,7 @@ if prev.exists():
     display(Image(str(prev)))
 
 print(f"✅ Hazır: {ply} ({ply.stat().st_size/1048576:.2f} MB)")
-print("👉 SuperSplat'ta File -> Import (Open DEĞİL!) veya sürükle-bırak ile aç!")
+print("👉 SuperSplat'ta File -> Import (File -> Open DEĞİL! Open sadece .ssproj ZIP açar, yoksa 'invalid zip' hatası verir!) veya sahneye sürükle-bırak!")
 files.download(str(ply))"""
     ),
 ]

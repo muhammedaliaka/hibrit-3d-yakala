@@ -287,6 +287,135 @@ def flat_wall_depth_loss(pred_depth, gt_rgb_hwc, valid_mask):
     return lx + ly
 
 
+def depth_normal_smooth_loss(pred_depth, K_mat, gt_rgb_hwc, valid_mask):
+    """PGSR/DN-Splatter inspired depth-derived surface normal smoothness (kills wall/floor wrinkles!)."""
+    import torch
+    import torch.nn.functional as F
+
+    h, w = pred_depth.shape
+    if h < 16 or w < 16 or valid_mask.sum() < 256:
+        return pred_depth.sum() * 0.0
+    # Optional 2x stride on high-res frames keeps cost <0.3 ms/step with identical geometric accuracy
+    if max(h, w) > 800:
+        d = pred_depth[::2, ::2]
+        rgb = gt_rgb_hwc[::2, ::2]
+        vm = valid_mask[::2, ::2]
+        fx, fy, cx, cy = K_mat[0, 0] * 0.5, K_mat[1, 1] * 0.5, K_mat[0, 2] * 0.5, K_mat[1, 2] * 0.5
+    else:
+        d, rgb, vm = pred_depth, gt_rgb_hwc, valid_mask
+        fx, fy, cx, cy = K_mat[0, 0], K_mat[1, 1], K_mat[0, 2], K_mat[1, 2]
+
+    hh, ww = d.shape
+    ys = torch.arange(hh, device=d.device, dtype=d.dtype)
+    xs = torch.arange(ww, device=d.device, dtype=d.dtype)
+    yy, xx = torch.meshgrid(ys, xs, indexing="ij")
+    z = d.clamp_min(1e-3)
+    P = torch.stack([(xx - cx) * z / fx.clamp_min(1.0), (yy - cy) * z / fy.clamp_min(1.0), z], dim=-1)
+    dpu = P[1:-1, 2:, :] - P[1:-1, :-2, :]
+    dpv = P[2:, 1:-1, :] - P[:-2, 1:-1, :]
+    nrm = F.normalize(torch.cross(dpu, dpv, dim=-1), dim=-1, eps=1e-6)
+    vm_in = vm[1:-1, 1:-1]
+    luma = 0.299 * rgb[1:-1, 1:-1, 0] + 0.587 * rgb[1:-1, 1:-1, 1] + 0.114 * rgb[1:-1, 1:-1, 2]
+
+    dx_n = 1.0 - (nrm[:, 1:, :] * nrm[:, :-1, :]).sum(dim=-1).clamp(-1.0, 1.0)
+    dy_n = 1.0 - (nrm[1:, :, :] * nrm[:-1, :, :]).sum(dim=-1).clamp(-1.0, 1.0)
+    wx = torch.exp(-14.0 * torch.abs(luma[:, 1:] - luma[:, :-1])) * (vm_in[:, 1:] & vm_in[:, :-1]).float()
+    wy = torch.exp(-14.0 * torch.abs(luma[1:, :] - luma[:-1, :])) * (vm_in[1:, :] & vm_in[:-1, :]).float()
+    return (dx_n * wx).sum() / wx.sum().clamp_min(1.0) + (dy_n * wy).sum() / wy.sum().clamp_min(1.0)
+
+
+def _so3_exp_single(w):
+    """Differentiable Rodrigues exp-map so(3) -> SO(3) (smooth at w=0 for SE(3) pose refinement)."""
+    import torch
+
+    theta2 = (w * w).sum()
+    theta = torch.sqrt(theta2 + 1e-12)
+    A = torch.where(theta < 1e-3, 1.0 - theta2 / 6.0, torch.sin(theta) / theta)
+    B = torch.where(theta < 1e-3, 0.5 - theta2 / 24.0, (1.0 - torch.cos(theta)) / (theta2 + 1e-12))
+    wx, wy, wz = w[0], w[1], w[2]
+    z = w.new_zeros(())
+    K = torch.stack([
+        torch.stack([z, -wz, wy]),
+        torch.stack([wz, z, -wx]),
+        torch.stack([-wy, wx, z]),
+    ])
+    eye = torch.eye(3, device=w.device, dtype=w.dtype)
+    return eye + A * K + B * (K @ K)
+
+
+def apply_pose_delta(viewmat_4x4, delta_rot_all, delta_trans_all, idx: int, scene_scale: float):
+    """Apply zero-mean bounded SE(3) refinement to camera viewmat (eliminates residual COLMAP drift!)."""
+    import torch
+
+    dr_c = delta_rot_all - delta_rot_all.mean(dim=0, keepdim=True)
+    dt_c = delta_trans_all - delta_trans_all.mean(dim=0, keepdim=True)
+    w = 0.026 * torch.tanh(dr_c[idx])  # max +-1.5 deg per axis
+    dt = (0.015 * float(scene_scale)) * torch.tanh(dt_c[idx])
+    dR = _so3_exp_single(w)
+    R = viewmat_4x4[:3, :3]
+    t = viewmat_4x4[:3, 3]
+    out = viewmat_4x4.clone()
+    out[:3, :3] = dR @ R
+    out[:3, 3] = dR @ t + dt
+    return out
+
+
+class PurePyTorchBilagrid:
+    """Zero-compile spatial 3D bilateral grid (levels spatially varying shadows/LEDs with zero brightness drift!)."""
+
+    def __init__(self, n_img: int, device, grid_d: int = 8, grid_h: int = 12, grid_w: int = 12):
+        import torch
+
+        self.grids = torch.nn.Parameter(torch.zeros((n_img, 12, grid_d, grid_h, grid_w), device=device))
+        self._coord_cache: dict[tuple, object] = {}
+
+    def apply(self, pred_bhwc, idx: int):
+        import torch
+        import torch.nn.functional as F
+
+        _, h, w, _ = pred_bhwc.shape
+        key = (h, w, pred_bhwc.device, pred_bhwc.dtype)
+        xy = self._coord_cache.get(key)
+        if xy is None:
+            ys = torch.linspace(-1.0, 1.0, h, device=pred_bhwc.device, dtype=pred_bhwc.dtype)
+            xs = torch.linspace(-1.0, 1.0, w, device=pred_bhwc.device, dtype=pred_bhwc.dtype)
+            yy, xx = torch.meshgrid(ys, xs, indexing="ij")
+            xy = (xx, yy)
+            self._coord_cache[key] = xy
+        xx, yy = xy
+        # Guidance channel = luminance mapped to [-1, 1]
+        luma = (0.299 * pred_bhwc[0, ..., 0] + 0.587 * pred_bhwc[0, ..., 1] + 0.114 * pred_bhwc[0, ..., 2]).clamp(0.0, 1.0)
+        zz = luma * 2.0 - 1.0
+        coords = torch.stack([xx, yy, zz], dim=-1)[None, None]  # (1, 1, H, W, 3)
+
+        # Identity-centered across cameras -> mean scene exposure of exported PLY NEVER drifts dark!
+        dg = self.grids - self.grids.mean(dim=0, keepdim=True)
+        samp = F.grid_sample(dg[idx : idx + 1], coords, mode="bilinear", padding_mode="border", align_corners=True)
+        coeff = 0.22 * torch.tanh(samp[:, :, 0, :, :].permute(0, 2, 3, 1).reshape(1, h, w, 3, 4))
+        ones = torch.ones_like(pred_bhwc[..., :1])
+        rgb1 = torch.cat([pred_bhwc, ones], dim=-1)[..., None]
+        adj = (coeff @ rgb1).squeeze(-1)
+        return (pred_bhwc + adj).clamp(0.0, 1.0)
+
+    def tv_loss(self, idx: int):
+        g = self.grids[idx]
+        return (
+            (g[:, 1:, :, :] - g[:, :-1, :, :]).pow(2).mean()
+            + (g[:, :, 1:, :] - g[:, :, :-1, :]).pow(2).mean()
+            + (g[:, :, :, 1:] - g[:, :, :, :-1]).pow(2).mean()
+            + 0.05 * g.pow(2).mean()
+        )
+
+
+def resolve_auto_steps(n_img: int, scene_type: str, strategy_name: str) -> int:
+    """Dynamic optimal step budget (replaces blind fixed 7000 steps!)."""
+    if scene_type == "object":
+        base = 12000 if n_img <= 45 else (15000 if n_img <= 80 else 18000)
+    else:
+        base = 15000 if n_img <= 55 else (20000 if n_img <= 105 else 26000)
+    return base if strategy_name == "mcmc" else min(base, 18000)
+
+
 def metric_inv_depth_loss(pred_depth, gt_colmap_inv_depth, valid_mask):
     """Scale-locked Smooth-L1 inverse-depth loss against COLMAP-RANSAC-aligned Depth Anything V2!"""
     import torch
@@ -393,8 +522,34 @@ def train(args) -> None:
     # Exact 3D camera optical centers (-R^T t) for near-camera free-space floater carving!
     cam_centers_t = -(viewmats_t[:, :3, :3].transpose(1, 2) @ viewmats_t[:, :3, 3:4]).squeeze(-1)
     cam_centers_np = cam_centers_t.detach().cpu().numpy().astype(np.float64)
-    free_space_r = float(args.free_space_ratio) * float(scene_scale)
+    # Scene-type adaptive defaults: `object` (MODEL) looks inward with crisp alpha-mask supervision!
+    is_object_mode = (args.scene_type == "object")
+    if is_object_mode:
+        free_space_r = 0.0
+        eff_flat_wall = 0.0
+        eff_random_bg = True
+    else:
+        free_space_r = float(args.free_space_ratio) * float(scene_scale)
+        eff_flat_wall = float(args.flat_wall_reg)
+        eff_random_bg = bool(args.random_bg)
     near_plane_val = max(0.05, 0.025 * float(scene_scale))
+
+    # Resolve strategy (SOTA 3DGS-MCMC with automatic fallback to DefaultStrategy!)
+    use_mcmc = (args.strategy == "mcmc") and (not use_2dgs)
+    MCMCStrategy = None
+    if use_mcmc:
+        try:
+            from gsplat.strategy import MCMCStrategy as _MCMC
+            MCMCStrategy = _MCMC
+        except Exception as exc:
+            print(f"[strategy] MCMCStrategy bulunamadi ({exc}), DefaultStrategy kullanilacak.")
+            use_mcmc = False
+    eff_strategy = "mcmc" if use_mcmc else "default"
+    eff_steps = int(args.steps) if int(args.steps) > 0 else resolve_auto_steps(n_img, args.scene_type, eff_strategy)
+    print(
+        f"[v6.0] scene_type={args.scene_type} | strategy={eff_strategy} | steps={eff_steps} | "
+        f"pose_opt={args.pose_opt} | bilagrid={args.bilagrid} | normal_reg={args.normal_reg} | random_bg={eff_random_bg}"
+    )
 
     # --- init gaussians
     means = torch.from_numpy(pts).float().to(device)
@@ -434,29 +589,61 @@ def train(args) -> None:
         "shN": 2.5e-3 / 20,
     }
     optimizers = {k: torch.optim.Adam([{"params": params[k], "lr": lr, "name": k}], eps=1e-15) for k, lr in lrs.items()}
-    sched = torch.optim.lr_scheduler.ExponentialLR(optimizers["means"], gamma=0.01 ** (1.0 / args.steps))
+    sched = torch.optim.lr_scheduler.ExponentialLR(optimizers["means"], gamma=0.01 ** (1.0 / eff_steps))
 
-    # Optional per-view affine exposure compensation (applied ONLY during loss; PLY stays standard!)
+    # Optional pure-PyTorch Spatial Bilateral Grid OR per-view zero-mean exposure compensation
+    bilagrid = bg_opt = None
     exp_gain = exp_bias = exp_opt = None
-    if args.exposure_comp:
+    if args.bilagrid:
+        bilagrid = PurePyTorchBilagrid(n_img, device)
+        bg_opt = torch.optim.Adam([bilagrid.grids], lr=2e-3)
+    elif args.exposure_comp:
         exp_gain = torch.nn.Parameter(torch.zeros((n_img, 3), device=device))
         exp_bias = torch.nn.Parameter(torch.zeros((n_img, 3), device=device))
         exp_opt = torch.optim.Adam([exp_gain, exp_bias], lr=2e-3)
 
-    strat_kwargs = {"verbose": False}
-    strat_sig = inspect.signature(DefaultStrategy.__init__).parameters
-    if args.absgrad and "absgrad" in strat_sig:
-        strat_kwargs["absgrad"] = True
-    if use_2dgs and "key_for_gradient" in strat_sig:
-        strat_kwargs["key_for_gradient"] = "gradient_2dgs"
-    strategy = DefaultStrategy(**strat_kwargs)
-    strategy.refine_stop_iter = min(strategy.refine_stop_iter, int(args.steps * 0.72))
-    # Prevent late opacity reset right before training ends (causes dim/transparent dark walls!)
-    if hasattr(strategy, "reset_every"):
-        safe_reset = max(1500, int(args.steps * 0.42)) if args.steps <= 8500 else 3000
-        strategy.reset_every = safe_reset
+    # Optional differentiable SE(3) camera pose refinement (kills residual COLMAP drift & double edges!)
+    delta_rot = delta_trans = pose_opt = pose_sched = None
+    if args.pose_opt:
+        delta_rot = torch.nn.Parameter(torch.zeros((n_img, 3), device=device))
+        delta_trans = torch.nn.Parameter(torch.zeros((n_img, 3), device=device))
+        pose_opt = torch.optim.Adam([delta_rot, delta_trans], lr=1e-4)
+        pose_sched = torch.optim.lr_scheduler.ExponentialLR(pose_opt, gamma=0.05 ** (1.0 / eff_steps))
+
+    if use_mcmc and MCMCStrategy is not None:
+        m_sig = inspect.signature(MCMCStrategy.__init__).parameters
+        m_kw: dict = {}
+        if "cap_max" in m_sig:
+            m_kw["cap_max"] = int(args.mcmc_cap_max)
+        if "noise_lr" in m_sig:
+            m_kw["noise_lr"] = 5e5
+        if "refine_start_iter" in m_sig:
+            m_kw["refine_start_iter"] = 500
+        if "refine_stop_iter" in m_sig:
+            m_kw["refine_stop_iter"] = int(eff_steps * 0.78)
+        if "refine_every" in m_sig:
+            m_kw["refine_every"] = 100
+        if "min_opacity" in m_sig:
+            m_kw["min_opacity"] = 0.005
+        if "verbose" in m_sig:
+            m_kw["verbose"] = False
+        strategy = MCMCStrategy(**m_kw)
+    else:
+        strat_kwargs = {"verbose": False}
+        strat_sig = inspect.signature(DefaultStrategy.__init__).parameters
+        if args.absgrad and "absgrad" in strat_sig:
+            strat_kwargs["absgrad"] = True
+        if use_2dgs and "key_for_gradient" in strat_sig:
+            strat_kwargs["key_for_gradient"] = "gradient_2dgs"
+        strategy = DefaultStrategy(**strat_kwargs)
+        strategy.refine_stop_iter = min(strategy.refine_stop_iter, int(eff_steps * 0.72))
+        if hasattr(strategy, "reset_every"):
+            safe_reset = max(1500, int(eff_steps * 0.42)) if eff_steps <= 8500 else 3000
+            strategy.reset_every = safe_reset
     strategy.check_sanity(params, optimizers)
-    state = strategy.initialize_state(scene_scale=scene_scale)
+    init_st_sig = inspect.signature(strategy.initialize_state).parameters
+    state = strategy.initialize_state(scene_scale=scene_scale) if "scene_scale" in init_st_sig else strategy.initialize_state()
+    post_bw_sig = inspect.signature(strategy.step_post_backward).parameters
 
     # Optional per-frame quality weights (written by SmartEnhanceEngine v3 -> blurry frames contribute less!)
     frame_weights = np.ones(n_img, dtype=np.float32)
@@ -480,7 +667,7 @@ def train(args) -> None:
     order = rng.permutation(train_idx)
     ptr = 0
     t0 = time.perf_counter()
-    for step in range(args.steps):
+    for step in range(eff_steps):
         if ptr >= len(order):
             order = rng.permutation(train_idx)
             ptr = 0
@@ -492,11 +679,21 @@ def train(args) -> None:
         d_entry = depth_all[idx]
         d_t = d_entry[0] if d_entry is not None else None
         d_metric = d_entry[1] if d_entry is not None else False
-        use_depth = (args.depth_weight > 0) and (d_t is not None)
-        need_ed = use_depth or (args.flat_wall_reg > 0) or use_2dgs
+        use_depth = (args.depth_weight > 0) and (d_t is not None) and (not is_object_mode)
+        need_ed = use_depth or (eff_flat_wall > 0) or (args.normal_reg > 0) or use_2dgs
+
+        # Optional SE(3) pose refinement (active after 500-step geometry warmup!)
+        pose_active = (pose_opt is not None) and (500 <= step < int(eff_steps * 0.85))
+        if pose_active:
+            vm_step = apply_pose_delta(viewmats_t[idx], delta_rot, delta_trans, idx, scene_scale)[None]
+        elif pose_opt is not None and step >= int(eff_steps * 0.85):
+            with torch.no_grad():
+                vm_step = apply_pose_delta(viewmats_t[idx], delta_rot, delta_trans, idx, scene_scale)[None]
+        else:
+            vm_step = viewmats_t[idx : idx + 1]
 
         colors = torch.cat([params["sh0"], params["shN"]], 1)
-        bg_t = torch.rand((1, 3), device=device) if args.random_bg else None
+        bg_t = torch.rand((1, 3), device=device) if eff_random_bg else None
         render_normals = surf_normals = render_distort = None
         if use_2dgs and raster_2dgs is not None:
             r2_kw = dict(
@@ -505,7 +702,7 @@ def train(args) -> None:
                 scales=torch.exp(params["scales"]),
                 opacities=torch.sigmoid(params["opacities"]),
                 colors=colors,
-                viewmats=viewmats_t[idx : idx + 1],
+                viewmats=vm_step,
                 Ks=Ks_t[idx : idx + 1],
                 width=w,
                 height=h,
@@ -527,7 +724,7 @@ def train(args) -> None:
                 scales=torch.exp(params["scales"]),
                 opacities=torch.sigmoid(params["opacities"]),
                 colors=colors,
-                viewmats=viewmats_t[idx : idx + 1],
+                viewmats=vm_step,
                 Ks=Ks_t[idx : idx + 1],
                 width=w,
                 height=h,
@@ -544,7 +741,9 @@ def train(args) -> None:
         strategy.step_pre_backward(params, optimizers, state, step, info)
 
         pred = renders[..., :3]
-        if exp_opt is not None:
+        if bilagrid is not None and step >= 300:
+            pred_cmp = bilagrid.apply(pred, idx)
+        elif exp_opt is not None:
             # Zero-mean lock across all cameras -> levels flicker WITHOUT ever darkening exported PLY!
             g_c = exp_gain - exp_gain.mean(dim=0, keepdim=True)
             b_c = exp_bias - exp_bias.mean(dim=0, keepdim=True)
@@ -555,16 +754,28 @@ def train(args) -> None:
             pred_cmp = pred
 
         m_t = mask_all[idx]
-        if m_t is not None:
+        if m_t is not None and is_object_mode:
+            # MODEL (object) mode: composite GT over same random background + supervise alpha silhouette!
+            mf = m_t.float()[None, ..., None]
+            bg_ref = bg_t.view(1, 1, 1, 3) if bg_t is not None else torch.zeros_like(gt)
+            gt_obj = gt * mf + bg_ref * (1.0 - mf)
+            l1 = torch.abs(pred_cmp - gt_obj).mean()
+            ssim_v = ssim(pred_cmp.permute(0, 3, 1, 2), gt_obj.permute(0, 3, 1, 2))
+            loss_alpha = torch.abs(alphas - mf).mean()
+        elif m_t is not None:
             mf = m_t.float()[None, ..., None]
             l1 = (torch.abs(pred_cmp - gt) * mf).sum() / (mf.sum() * 3.0).clamp_min(1.0)
             # Fill masked pixels with GT so SSIM never sees a black cliff edge bleeding dark halos onto walls!
             pred_ssim = torch.where(mf > 0.5, pred_cmp, gt.detach())
             ssim_v = ssim(pred_ssim.permute(0, 3, 1, 2), gt.permute(0, 3, 1, 2))
+            loss_alpha = 0.0
         else:
             l1 = torch.abs(pred_cmp - gt).mean()
             ssim_v = ssim(pred_cmp.permute(0, 3, 1, 2), gt.permute(0, 3, 1, 2))
+            loss_alpha = 0.0
         loss = float(frame_weights[idx]) * ((1 - args.ssim_lambda) * l1 + args.ssim_lambda * (1 - ssim_v))
+        if is_object_mode and m_t is not None:
+            loss = loss + 0.20 * loss_alpha
         if need_ed:
             p_depth = renders[0, ..., 3]
             valid_d = (alphas[0, ..., 0] > 0.5) & (p_depth > near_plane_val)
@@ -578,8 +789,10 @@ def train(args) -> None:
                     )
                 else:
                     loss = loss + args.depth_weight * depth_correlation_loss(p_depth, d_t, valid_d)
-            if args.flat_wall_reg > 0 and step >= 400:
-                loss = loss + args.flat_wall_reg * flat_wall_depth_loss(p_depth, gt[0], valid_d)
+            if eff_flat_wall > 0 and step >= 400:
+                loss = loss + eff_flat_wall * flat_wall_depth_loss(p_depth, gt[0], valid_d)
+            if args.normal_reg > 0 and step >= 800:
+                loss = loss + args.normal_reg * depth_normal_smooth_loss(p_depth, Ks_t[idx], gt[0], valid_d)
         # Native 2DGS depth-distortion + normal-consistency losses (collapses double-walls & mid-air clouds!)
         if use_2dgs and render_distort is not None and step >= 1000:
             loss = loss + 0.01 * render_distort.mean()
@@ -595,11 +808,16 @@ def train(args) -> None:
             pen = torch.relu(1.0 - d_cam / free_space_r)
             if pen.max() > 0:
                 loss = loss + 0.5 * (torch.sigmoid(params["opacities"]) * pen).mean()
+        # MCMC requires gentle opacity + scale L1 pressure to relocate dead Gaussians into dark/missing zones!
+        if use_mcmc:
+            loss = loss + 0.01 * torch.sigmoid(params["opacities"]).mean() + 0.01 * torch.exp(params["scales"]).mean()
         # Opacity binary-entropy regularizer: collapses translucent mid-air fog to 0 or solid 1!
         if args.opacity_entropy > 0 and step >= 500:
             op_s = torch.sigmoid(params["opacities"])
             loss = loss + args.opacity_entropy * (op_s * (1.0 - op_s)).mean()
-        if exp_opt is not None:
+        if bilagrid is not None and step >= 300:
+            loss = loss + 1e-2 * bilagrid.tv_loss(idx)
+        elif exp_opt is not None:
             loss = loss + 1e-3 * (exp_gain.pow(2).mean() + exp_bias.pow(2).mean())
         # Scale-invariant max-scale + anisotropy spike + 2D-surfel flattening regularization!
         if args.scale_reg > 0 or args.aniso_reg > 0 or args.flat_surfel_reg > 0:
@@ -610,23 +828,34 @@ def train(args) -> None:
                 ratio = sc_exp.max(dim=1).values / sc_exp.min(dim=1).values.clamp_min(1e-6)
                 loss = loss + args.aniso_reg * torch.relu(ratio - 12.0).mean()
             if args.flat_surfel_reg > 0 and not use_2dgs and step >= 600:
-                # Gently flattens volumetric blobs into crisp wall-aligned surfel disks (SuperSplat-native!)
                 loss = loss + args.flat_surfel_reg * (sc_exp.min(dim=1).values / max(scene_scale, 1e-6)).mean()
         loss.backward()
 
         for opt in optimizers.values():
             opt.step()
             opt.zero_grad(set_to_none=True)
-        if exp_opt is not None:
+        if bg_opt is not None and step >= 300:
+            bg_opt.step()
+            bg_opt.zero_grad(set_to_none=True)
+        elif exp_opt is not None:
             exp_opt.step()
             exp_opt.zero_grad(set_to_none=True)
+        if pose_active:
+            pose_opt.step()
+            pose_opt.zero_grad(set_to_none=True)
+            pose_sched.step()
         sched.step()
-        strategy.step_post_backward(params, optimizers, state, step, info, packed=False)
+        if "lr" in post_bw_sig:
+            strategy.step_post_backward(params, optimizers, state, step, info, lr=optimizers["means"].param_groups[0]["lr"])
+        elif "packed" in post_bw_sig:
+            strategy.step_post_backward(params, optimizers, state, step, info, packed=False)
+        else:
+            strategy.step_post_backward(params, optimizers, state, step, info)
 
-        if step % 500 == 0 or step == args.steps - 1:
+        if step % 500 == 0 or step == eff_steps - 1:
             psnr = -10 * math.log10(max(float(torch.mean((pred.detach() - gt) ** 2)), 1e-10))
             print(
-                f"[train] {step:5d}/{args.steps} | loss {loss.item():.4f} | PSNR {psnr:5.2f} dB | "
+                f"[train] {step:5d}/{eff_steps} | loss {loss.item():.4f} | PSNR {psnr:5.2f} dB | "
                 f"gaussians {params['means'].shape[0]:,} | {time.perf_counter() - t0:6.1f}s",
                 flush=True,
             )
@@ -698,23 +927,38 @@ def train(args) -> None:
                 side = np.concatenate([images[i], prev], axis=1)
                 cv2.imwrite(str(out / "onizleme_gercek_vs_3dgs.jpg"), cv2.cvtColor(side, cv2.COLOR_RGB2BGR))
 
+    pose_rot_max_deg = None
+    pose_trans_max = None
+    if delta_rot is not None and delta_trans is not None:
+        with torch.no_grad():
+            dr_c = 0.026 * torch.tanh(delta_rot - delta_rot.mean(dim=0, keepdim=True))
+            dt_c = (0.015 * float(scene_scale)) * torch.tanh(delta_trans - delta_trans.mean(dim=0, keepdim=True))
+            pose_rot_max_deg = round(float(dr_c.norm(dim=-1).max().item() * 180.0 / math.pi), 3)
+            pose_trans_max = round(float(dt_c.norm(dim=-1).max().item()), 4)
     gt_luma_m = float(np.mean(gt_lumas)) if gt_lumas else 0.0
     pred_luma_m = float(np.mean(pred_lumas)) if pred_lumas else 0.0
     luma_ratio = round(pred_luma_m / max(gt_luma_m, 1e-4), 3) if gt_luma_m > 0 else None
     report = {
+        "scene_type": args.scene_type,
+        "strategy": eff_strategy,
         "frames": n_img,
         "train_frames": len(train_idx),
         "test_frames": len(eval_idx),
         "masked_frames": n_masked,
         "depth_frames": n_depth,
-        "exposure_comp": bool(args.exposure_comp),
+        "exposure_comp": bool(args.exposure_comp and not args.bilagrid),
+        "bilagrid": bool(args.bilagrid),
+        "pose_opt": bool(args.pose_opt),
+        "pose_rot_max_deg": pose_rot_max_deg,
+        "pose_trans_max": pose_trans_max,
+        "normal_reg": float(args.normal_reg),
         "absgrad": bool(args.absgrad),
-        "random_bg": bool(args.random_bg),
+        "random_bg": bool(eff_random_bg),
         "gt_mean_luma": round(gt_luma_m, 3),
         "pred_mean_luma": round(pred_luma_m, 3),
         "luma_ratio": luma_ratio,
         "resolution": [W, H],
-        "steps": args.steps,
+        "steps": eff_steps,
         "init_points": int(len(pts)),
         "final_gaussians": int(n_final),
         "mean_psnr_db": round(float(np.mean(train_psnrs + test_psnrs)), 2),
@@ -738,8 +982,11 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Self-contained gsplat 3DGS trainer")
     ap.add_argument("--data", required=True, help="Klasor: images/ + sparse/0/")
     ap.add_argument("--out", required=True)
-    ap.add_argument("--steps", type=int, default=7000)
-    ap.add_argument("--max-side", type=int, default=1600)
+    ap.add_argument("--steps", type=int, default=0, help="0=otomatik ideal dinamik step (12k-26k), veya sabit step sayisi")
+    ap.add_argument("--max-side", type=int, default=2400)
+    ap.add_argument("--scene-type", choices=["space", "object"], default="space", help="space=MEKAN (oda/koridor), object=MODEL (sise/eser/obje)")
+    ap.add_argument("--strategy", choices=["mcmc", "default"], default="mcmc", help="mcmc (3DGS-MCMC SOTA, otomatik fallback) veya default")
+    ap.add_argument("--mcmc-cap-max", type=int, default=1000000, help="MCMC maksimum Gaussian tavan sayisi (L4 22GB: 1M)")
     ap.add_argument("--sh-degree", type=int, default=3)
     ap.add_argument("--ssim-lambda", type=float, default=0.2)
     ap.add_argument("--mode", choices=["3dgs", "2dgs"], default="3dgs", help="3dgs (surfel duzlestirmeli) veya 2dgs (native gsplat 2DGS + distort/normal loss)")
@@ -747,6 +994,9 @@ def main() -> None:
     ap.add_argument("--aniso-reg", type=float, default=0.002, help="Igne/cubuk Gaussian oranti cezasi (ratio > 12)")
     ap.add_argument("--flat-surfel-reg", type=float, default=0.01, help="3D bulutlari duvar-duzlemi 2D diskine incelten ceza")
     ap.add_argument("--flat-wall-reg", type=float, default=0.015, help="Duz duvarlarda 2. derece ters-derinlik duzlestirme cezasi")
+    ap.add_argument("--normal-reg", type=float, default=0.015, help="PGSR/DN-Splatter kenar-korumali yuzey normali duzlestirme (burusukluk onler)")
+    ap.add_argument("--pose-opt", action="store_true", help="Egitim sirasinda sifir-ortalama SE(3) kamera pozu ince ayari (kaymalari giderir)")
+    ap.add_argument("--bilagrid", action="store_true", help="Saf PyTorch uzamsal Bilateral Grid (derleme gerektirmez, golge/parlama dengeler, PLY kararmaz)")
     ap.add_argument("--free-space-ratio", type=float, default=0.06, help="Kamera etrafinda bos hava koruma yaricapi (scene_scale orani)")
     ap.add_argument("--opacity-entropy", type=float, default=0.0015, help="Yari-seffaf hava sisi oldurucu entropi cezasi")
     ap.add_argument("--eval-every", type=int, default=8, help="Her N. kare egitim disi birakilir (durust test PSNR/SSIM!)")

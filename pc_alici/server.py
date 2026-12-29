@@ -388,10 +388,18 @@ def start_recon_job(session_dir: Path) -> dict[str, Any]:
             if rc != 0:
                 raise RuntimeError("\n".join(tail_lines)[-400:])
             recon_dir = session_dir / "recon_3d"
-            _set_prog(92, "Eksiklik raporu üretiliyor...")
+            _set_prog(92, "Eksiklik raporu & görsel kartlar üretiliyor...")
             subprocess.run([py, str(ROOT / "hybrid" / "analyze_completeness.py"), str(recon_dir)], capture_output=True, text=True, timeout=120)
+            mf_p = session_dir / "session_manifest.json"
+            sc_type = "space"
+            if mf_p.is_file():
+                try:
+                    sc_type = "object" if json.loads(mf_p.read_text(encoding="utf-8")).get("sceneType") == "object" else "space"
+                except Exception:
+                    pass
+            subprocess.run([py, str(ROOT / "hybrid" / "visual_gap_cards.py"), "--recon-dir", str(recon_dir), "--scene-type", sc_type], capture_output=True, text=True, timeout=120)
             with RECON_LOCK:
-                RECON_JOBS[sid] = {**job, "status": "done", "pct": 100, "message": "3D oda + eksiklik raporu hazır!"}
+                RECON_JOBS[sid] = {**job, "status": "done", "pct": 100, "message": "3D oda + eksiklik kartları hazır!"}
         except Exception as exc:
             with RECON_LOCK:
                 RECON_JOBS[sid] = {**job, "status": "error", "pct": 0, "message": str(exc)[:300]}
@@ -400,9 +408,13 @@ def start_recon_job(session_dir: Path) -> dict[str, Any]:
     return job
 
 
+def _is_recon_dir(p: Path) -> bool:
+    return p.is_dir() and (p.name.startswith("recon_3d") or p.name.startswith("recon_res_"))
+
+
 def best_recon_dir(session_dir: Path) -> Path:
-    """Pick the highest-scoring recon_3d* directory (e.g. recon_3d_v2 90.8 > recon_3d 89.6)."""
-    candidates = [p for p in session_dir.iterdir() if p.is_dir() and p.name.startswith("recon_3d")]
+    """Pick the highest-scoring recon_3d* / recon_res_* directory (prefers scored sparse/0 models)."""
+    candidates = [p for p in session_dir.iterdir() if _is_recon_dir(p)]
     if not candidates:
         return session_dir / "recon_3d"
     best = candidates[0]
@@ -417,7 +429,7 @@ def best_recon_dir(session_dir: Path) -> Path:
                     best = c
             except Exception:
                 pass
-        elif best_score < 0:
+        elif best_score < 0 and (c / "sparse" / "0").is_dir():
             best = c
     return best
 
@@ -426,7 +438,7 @@ def find_session_file(session_dir: Path, fname: str) -> Path | None:
     cand = (best_recon_dir(session_dir) / fname).resolve()
     if cand.is_file() and SESSIONS_DIR.resolve() in cand.parents:
         return cand
-    for sub in sorted((p for p in session_dir.iterdir() if p.is_dir() and p.name.startswith("recon_3d")), reverse=True):
+    for sub in sorted((p for p in session_dir.iterdir() if _is_recon_dir(p)), reverse=True):
         alt = (sub / fname).resolve()
         if alt.is_file() and SESSIONS_DIR.resolve() in alt.parents:
             return alt
@@ -597,10 +609,11 @@ def list_sessions() -> list[dict[str, Any]]:
         rep_path = d / "cluster_report.json"
         zip_path = d / "session.zip"
         manifest_path = d / "session_manifest.json"
-        v2_meta: dict[str, Any] = {"dome_cells": None, "ref_scale_m": None, "video_codecs": [], "imu_samples_total": 0, "loop_closed": False, "device_profile": None}
+        v2_meta: dict[str, Any] = {"scene_type": "space", "dome_cells": None, "ref_scale_m": None, "video_codecs": [], "imu_samples_total": 0, "loop_closed": False, "device_profile": None}
         if manifest_path.is_file():
             try:
                 mf = json.loads(manifest_path.read_text(encoding="utf-8"))
+                v2_meta["scene_type"] = "object" if mf.get("sceneType") == "object" else "space"
                 v2_meta["dome_cells"] = mf.get("domeFilledCells")
                 v2_meta["ref_scale_m"] = mf.get("referenceScaleM")
                 v2_meta["device_profile"] = mf.get("deviceProfile")
@@ -614,6 +627,15 @@ def list_sessions() -> list[dict[str, Any]]:
         comp_json = recon_dir / "completeness_report.json"
         has_viewer = find_session_file(d, "ODA_3D_ONIZLEME.html") is not None
         has_comp = find_session_file(d, "EKSIKLIK_ANALIZ_RAPORU.html") is not None
+        has_sparse = (recon_dir / "sparse" / "0").is_dir()
+        has_gap_cards = (recon_dir / "EKSIK_CEKIM_KARTLARI.html").is_file()
+        gap_cards_count = None
+        gap_rep = recon_dir / "visual_gap_cards" / "gap_cards_report.json"
+        if gap_rep.is_file():
+            try:
+                gap_cards_count = len(json.loads(gap_rep.read_text(encoding="utf-8")).get("cards") or [])
+            except Exception:
+                pass
         has_clean_ply = find_session_file(d, "ODA_3DGS_TEMIZ.ply") is not None
         has_metric_ply = find_session_file(d, "ODA_3DGS_METRIK.ply") is not None
         has_supersplat_ply = find_session_file(d, "ODA_3DGS_SUPERSPLAT.ply") is not None
@@ -643,6 +665,9 @@ def list_sessions() -> list[dict[str, Any]]:
             "recon_name": recon_dir.name if recon_dir.is_dir() else None,
             "has_viewer": has_viewer,
             "has_comp_report": has_comp,
+            "has_sparse": has_sparse,
+            "has_gap_cards": has_gap_cards,
+            "gap_cards_count": gap_cards_count,
             "has_clean_ply": has_clean_ply,
             "has_metric_ply": has_metric_ply,
             "has_supersplat_ply": has_supersplat_ply,
@@ -872,6 +897,7 @@ async function loadSessions() {{
           ${{s.has_tsdf_lite_glb ? `<a class="btn" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_TSDF_MESH_LITE.glb" title="Akıllı tahta/mobil ultra-hafif QEM LOD .glb">⚡ LOD .glb (${{s.tsdf_lite_mb}} MB)</a>` : ''}}
           ${{s.has_havasiz_splat || s.has_kompakt_splat ? `<a class="btn primary" href="/viewer/${{encodeURIComponent(s.session_id)}}" target="_blank">🌐 3DGS İçinde Gez</a>` : ''}}
           ${{s.has_viewer ? `<a class="btn" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_3D_ONIZLEME.html" target="_blank">🧊 Nokta Bulutu</a>` : ''}}
+          ${{s.has_sparse || s.has_gap_cards ? `<a class="btn primary" href="/gap_cards/${{encodeURIComponent(s.session_id)}}/" target="_blank" title="Hangi görselin hangi köşesi eksik — siyah/beyaz görsel çekim kartları">🃏 Eksik Kartları${{s.gap_cards_count != null ? ' ('+s.gap_cards_count+')' : ''}}</a>` : ''}}
           ${{s.has_comp_report ? `<a class="btn" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/EKSIKLIK_ANALIZ_RAPORU.html" target="_blank">📊 Eksiklik Raporu${{s.comp_score != null ? ' ('+s.comp_score+')' : ''}}</a>` : ''}}
           ${{s.has_clean_ply ? `<a class="btn" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_3DGS_TEMIZ.ply" title="SuperSplat: File -> Import (Open DEĞİL!)">⬇ Temiz 3DGS .ply</a>` : ''}}
           ${{s.has_supersplat_ply ? `<a class="btn primary" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_3DGS_SUPERSPLAT.ply" title="SuperSplat: File -> Import (Open DEĞİL!)">⬇ SuperSplat .ply (Düz)</a>` : (s.has_metric_ply ? `<a class="btn primary" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_3DGS_METRIK.ply" title="SuperSplat: File -> Import (Open DEĞİL!)">⬇ Metrik .ply</a>` : '')}}
@@ -889,6 +915,7 @@ async function loadSessions() {{
         </div>
       </div>
       <div class="badges">
+        <span class="b ${{s.scene_type === 'object' ? 'warn' : 'ok'}}">${{s.scene_type === 'object' ? '🍾 MODEL (Nesne)' : '🏛 MEKAN (Oda/Koridor)'}}</span>
         ${{s.device_profile ? `<span class="b ${{s.device_profile.tier === 'ULTRA' || s.device_profile.tier === 'PRO' ? 'ok' : 'warn'}}">${{s.device_profile.tier === 'ULTRA' ? '💎' : s.device_profile.tier === 'PRO' ? '🚀' : s.device_profile.tier === 'BALANCED' ? '⚡' : '🪶'}} ${{esc(s.device_profile.tierLabel || s.device_profile.tier)}} ${{s.device_profile.capScore != null ? s.device_profile.capScore + '/100' : ''}}${{s.device_profile.model ? ' • ' + esc(s.device_profile.model) : ''}}</span>` : ''}}
         ${{s.device_profile && s.device_profile.hasHardwareDepth ? `<span class="b ok">📡 ToF DEPTH16</span>` : ''}}
         ${{s.device_profile && s.device_profile.has4k60 ? `<span class="b ok">🎬 4K60</span>` : ''}}
@@ -1155,6 +1182,63 @@ class YakalaHandler(BaseHTTPRequestHandler):
                 self._send_json(400, {"error": str(exc)})
             return
 
+        if path.startswith("/gap_cards/"):
+            rest = path.removeprefix("/gap_cards/").strip("/")
+            parts = rest.split("/")
+            if not parts or not parts[0]:
+                self._send_json(400, {"error": "Geçersiz oturum"})
+                return
+            sid = safe_filename(urllib.parse.unquote(parts[0]))
+            sdir = (SESSIONS_DIR / sid).resolve()
+            if not sdir.is_dir() or SESSIONS_DIR.resolve() not in sdir.parents:
+                self._send_json(404, {"error": "Oturum bulunamadı"})
+                return
+            rdir = best_recon_dir(sdir)
+            if not rdir.is_dir():
+                self._send_json(404, {"error": "Önce yerel 3D çıkarımı gerekli"})
+                return
+            if len(parts) == 1:
+                if not path.endswith("/"):
+                    self.send_response(302)
+                    self.send_header("Location", f"/gap_cards/{urllib.parse.quote(sid)}/")
+                    self.end_headers()
+                    return
+                html_p = rdir / "EKSIK_CEKIM_KARTLARI.html"
+                if not html_p.is_file() and (rdir / "sparse" / "0").is_dir():
+                    py = str(ROOT / ".venv" / "Scripts" / "python.exe")
+                    if not Path(py).exists():
+                        py = sys.executable
+                    sc_type = "space"
+                    mf_p = sdir / "session_manifest.json"
+                    if mf_p.is_file():
+                        try:
+                            sc_type = "object" if json.loads(mf_p.read_text(encoding="utf-8")).get("sceneType") == "object" else "space"
+                        except Exception:
+                            pass
+                    with YakalaHandler._museum_lock:
+                        if not html_p.is_file():
+                            subprocess.run(
+                                [py, str(ROOT / "hybrid" / "visual_gap_cards.py"), "--recon-dir", str(rdir), "--scene-type", sc_type],
+                                capture_output=True, text=True, timeout=120,
+                            )
+                if not html_p.is_file():
+                    self._send_json(404, {"error": "Eksik çekim kartları üretilemedi (sparse/0 eksik)"})
+                    return
+                self._send_file(200, html_p, "text/html; charset=utf-8")
+                return
+            if len(parts) == 3 and parts[1] == "visual_gap_cards":
+                fname = safe_filename(urllib.parse.unquote(parts[2]))
+                cards_root = (rdir / "visual_gap_cards").resolve()
+                target = (cards_root / fname).resolve()
+                if cards_root not in target.parents or not target.is_file() or target.suffix.lower() not in {".jpg", ".jpeg", ".png", ".json"}:
+                    self._send_json(404, {"error": "Kart dosyası bulunamadı"})
+                    return
+                ctype = "application/json; charset=utf-8" if target.suffix.lower() == ".json" else ("image/png" if target.suffix.lower() == ".png" else "image/jpeg")
+                self._send_file(200, target, ctype)
+                return
+            self._send_json(404, {"error": "Geçersiz kart yolu"})
+            return
+
         if path == "/viewer" or path.startswith("/viewer/"):
             vp = Path(__file__).resolve().parent / "splat_viewer.html"
             if not vp.is_file():
@@ -1187,7 +1271,7 @@ class YakalaHandler(BaseHTTPRequestHandler):
             sid = safe_filename(urllib.parse.unquote(rest[0]))
             fname = safe_filename(urllib.parse.unquote(rest[1]))
             allowed = {
-                "ODA_3D_ONIZLEME.html", "EKSIKLIK_ANALIZ_RAPORU.html", "ODA_3DGS_TEMIZ.ply", "ODA_3DGS_METRIK.ply", "ODA_3DGS_SUPERSPLAT.ply",
+                "ODA_3D_ONIZLEME.html", "EKSIKLIK_ANALIZ_RAPORU.html", "EKSIK_CEKIM_KARTLARI.html", "ODA_3DGS_TEMIZ.ply", "ODA_3DGS_METRIK.ply", "ODA_3DGS_SUPERSPLAT.ply",
                 "ODA_3DGS_SH0.ply", "ODA_3DGS_KOMPAKT.splat", "ODA_3DGS_HAVASIZ_TEMIZ.ply", "ODA_3DGS_HAVASIZ_KOMPAKT.splat", "ODA_MESH.glb", "ODA_TSDF_MESH.glb", "ODA_TSDF_MESH_LITE.glb", "ODA_KAT_PLANI.svg",
                 "ODA_3DGS_MODELI.ply", "room_points.ply", "ODA_COLMAP_GSPLAT_HAZIR.zip",
                 "ODA_COLMAP_GSPLAT_V2_HAZIR.zip", "ODA_COLMAP_GSPLAT_V3_HAZIR.zip", "ODA_V2_ULTRA_HAZIR.zip", "ODA_V2_ULTRA_MASKELI_HAZIR.zip", "ODA_V3_FUSED_HAZIR.zip",
