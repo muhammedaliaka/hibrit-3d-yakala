@@ -249,7 +249,13 @@ if USE_DEPTH_PRIOR and RESOLVED_SCENE == "space":
     print("✅ Derinlik priorları ve yoğun duvar/tavan tohum bulutu hazır!")"""
     ),
     code(
-        """#@title 5) SOTA 3D Gaussian Splatting Eğit (MCMC + SE(3) Pose-Opt + Bilagrid + Anti-Buruşukluk, L4 GPU)
+        """#@title 5) Akıllı RAM/VRAM LLM Yönetmeni + SOTA 3D Gaussian Splatting Eğit (L4 22GB VRAM + 53GB RAM)
+LLM_MODE = "auto" #@param ["auto", "rules", "local_4bit", "openai_compat"]
+LLM_API_BASE = "" #@param {type:"string"}
+LLM_API_MODEL = "" #@param {type:"string"}
+MAX_WALL_SPAN_M = 0.0 #@param {type:"number"}
+SCENE_NOTE = "" #@param {type:"string"}
+HERITAGE_STRICT = True #@param {type:"boolean"}
 MAX_STEPS = 0 #@param {type:"integer"}
 MAX_SIDE = 2400 #@param {type:"integer"}
 STRATEGY = "mcmc" #@param ["mcmc", "default"]
@@ -259,24 +265,74 @@ USE_2DGS = False #@param {type:"boolean"}
 USE_ABSGRAD = True #@param {type:"boolean"}
 USE_RANDOM_BG = True #@param {type:"boolean"}
 
-# MAX_STEPS=0 -> kare sayısına ve MEKAN/MODEL moduna göre otomatik ideal dinamik step (12k–26k)!
+# AŞAMA A: Küme Bilgi Havuzu (scene_context.json) + Aşamalı 4-bit LLM / Kural Yönetmeni
+# LLM_MODE="local_4bit" -> L4'te 4-bit NF4 (~6 GB VRAM) planı üretir, zlib önbelleğe yazar,
+# SONRA GPU VRAM'i tamamen boşaltıp RAM'e/diska salar — train_3dgs.py TÜM 22 GB VRAM'i alır!
+if LLM_MODE == "local_4bit":
+    !pip install -q --no-warn-conflicts transformers bitsandbytes accelerate pillow
+CTX_PATH = OUT_3DGS / 'scene_context.json'
+PLAN_PATH = OUT_3DGS / 'director_plan.json'
+_ctx_extra = ""
+if MAX_WALL_SPAN_M and float(MAX_WALL_SPAN_M) > 0:
+    _ctx_extra += f" --max-span-m {float(MAX_WALL_SPAN_M)}"
+if SCENE_NOTE.strip():
+    _safe_note = SCENE_NOTE.strip().replace('"', "'")
+    _ctx_extra += f' --note "{_safe_note}"'
+if not HERITAGE_STRICT:
+    _ctx_extra += " --non-heritage"
+!python /content/hibrit/hybrid/scene_context.py --recon-dir "{RECON_DIR}" --session-dir "{RAW}" --out "{CTX_PATH}" {_ctx_extra}
+_llm_api_args = ""
+if LLM_API_BASE.strip():
+    _llm_api_args += f' --api-base "{LLM_API_BASE.strip()}"'
+if LLM_API_MODEL.strip():
+    _llm_api_args += f' --api-model "{LLM_API_MODEL.strip()}"'
+_prev_cand = Path('/content/depth_preview.jpg') if Path('/content/depth_preview.jpg').is_file() else (Path('/content/smart_enhance_preview.jpg') if Path('/content/smart_enhance_preview.jpg').is_file() else None)
+_img_arg = f' --preview-image "{_prev_cand}"' if (_prev_cand is not None and LLM_MODE in ("local_4bit", "openai_compat")) else ""
+!python /content/hibrit/hybrid/llm_director.py plan --context "{CTX_PATH}" --backend {LLM_MODE} {_llm_api_args} {_img_arg} --out "{PLAN_PATH}"
+
+# LLM planındaki sınırlı/doğrulanmış parametreleri eğitime bağla (kullanıcı 0'dan farklı manuel değer girerse onu koru)
+_dec = {}
+if PLAN_PATH.is_file():
+    _plan_obj = json.loads(PLAN_PATH.read_text(encoding='utf-8'))
+    _dec = _plan_obj.get('decision') or {}
+    print(f"🧠 Yönetmen ({_plan_obj.get('backend_used')}): {_dec.get('reasoning_tr', '')}")
+    if _dec.get('guardrail_overrides'):
+        print(f"🛡️ Güvenlik kilidi: {_dec['guardrail_overrides']}")
+EFF_STEPS = int(MAX_STEPS) if int(MAX_STEPS) > 0 else int(_dec.get('steps') or 0)
+EFF_SIDE = int(_dec.get('max_side') or MAX_SIDE) if int(MAX_SIDE) == 2400 else int(MAX_SIDE)
+EFF_STRAT = str(_dec.get('strategy') or STRATEGY) if STRATEGY == "mcmc" else STRATEGY
+EFF_NORM_REG = float(_dec.get('normal_reg', 0.015))
+EFF_FLAT_WALL = float(_dec.get('flat_wall_reg', 0.015))
+EFF_ANISO_CAP = float(_dec.get('aniso_cap', 0.0))
+EFF_SH_DEG = int(_dec.get('sh_degree', 3))
+EFF_SEED_ARG = SEED_ARG if bool(_dec.get('use_seed_densify', True)) else ""
+EFF_DEPTH_ARG = DEPTH_ARG if bool(_dec.get('use_depth_prior', True)) else ""
+PORTAL_MODE = str(_dec.get('portal_cap_mode') or ('honest_label' if HERITAGE_STRICT else 'none'))
+# AŞAMA B: VRAM'in 3DGS'e tertemiz kaldığını doğrula
+if torch.cuda.is_available():
+    _fb, _tb = torch.cuda.mem_get_info()
+    print(f"🎮 3DGS öncesi boş VRAM: {_fb/1024**3:.1f} / {_tb/1024**3:.1f} GB")
+
 MODE_ARG = "--mode 2dgs" if USE_2DGS else "--mode 3dgs"
-POSE_ARG = "--pose-opt" if USE_POSE_OPT else ""
-BILA_ARG = "--bilagrid" if USE_BILAGRID else "--exposure-comp"
+POSE_ARG = "--pose-opt" if (USE_POSE_OPT and _dec.get('pose_opt', True)) else ""
+BILA_ARG = "--bilagrid" if (USE_BILAGRID and _dec.get('bilagrid', True)) else "--exposure-comp"
 ABS_ARG = "--absgrad" if USE_ABSGRAD else ""
-BG_ARG = "--random-bg" if USE_RANDOM_BG else ""
+BG_ARG = "--random-bg" if (USE_RANDOM_BG or _dec.get('random_bg', True)) else ""
 W_JSON = TRAIN_DATA / 'images' / 'frame_weights.json'
 W_ARG = f'--weights-json "{W_JSON}"' if W_JSON.is_file() else ""
 !python -u /content/hibrit/hybrid/train_3dgs.py \\
     --data "{TRAIN_DATA}" \\
     --out "{OUT_3DGS}" \\
     --scene-type {RESOLVED_SCENE} \\
-    --strategy {STRATEGY} \\
-    --steps {MAX_STEPS} \\
-    --max-side {MAX_SIDE} \\
-    --normal-reg 0.015 \\
+    --strategy {EFF_STRAT} \\
+    --steps {EFF_STEPS} \\
+    --max-side {EFF_SIDE} \\
+    --normal-reg {EFF_NORM_REG} \\
+    --flat-wall-reg {EFF_FLAT_WALL} \\
+    --aniso-cap {EFF_ANISO_CAP} \\
+    --sh-degree {EFF_SH_DEG} \\
     --eval-every 8 \\
-    {MODE_ARG} {POSE_ARG} {BILA_ARG} {MASK_ARG} {DEPTH_ARG} {SEED_ARG} {ABS_ARG} {BG_ARG} {W_ARG}"""
+    {MODE_ARG} {POSE_ARG} {BILA_ARG} {MASK_ARG} {EFF_DEPTH_ARG} {EFF_SEED_ARG} {ABS_ARG} {BG_ARG} {W_ARG}"""
     ),
     code(
         """#@title 6) Metrik Ölçek, Eksiklik Analizi, Önizleme ve Temiz .ply İndir
@@ -398,6 +454,15 @@ try:
         print(f"  - [{a['priority']}] {a['title']}")
 except Exception as exc:
     print(f"ℹ️ Eksiklik analizi atlandı: {exc}")
+
+# Dürüst Taranmamış Alan Portal Etiketleri (müzede asla sahte duvar/kapı uydurmaz!) + AŞAMA C: LLM/Kural Eleştirmen (Critic)
+try:
+    !python /content/hibrit/hybrid/portal_cap.py --recon-dir "{RECON_DIR}" --mode {PORTAL_MODE} --out "{OUT_3DGS}/unseen_portals.json"
+    !python /content/hibrit/hybrid/scene_context.py --recon-dir "{RECON_DIR}" --session-dir "{RAW}" --out-3dgs "{OUT_3DGS}" --out "{OUT_3DGS}/scene_context_post.json"
+    _c_img = f' --preview-image "{prev}"' if (prev.exists() and LLM_MODE in ("local_4bit", "openai_compat")) else ""
+    !python /content/hibrit/hybrid/llm_director.py critic --context "{OUT_3DGS}/scene_context_post.json" --backend {LLM_MODE} {_llm_api_args} {_c_img} --out "{OUT_3DGS}/director_critic.json"
+except Exception as exc:
+    print(f"ℹ️ LLM denetmen (critic) atlandı: {exc}")
 
 if rep.exists():
     rep_obj = json.loads(rep.read_text(encoding='utf-8'))

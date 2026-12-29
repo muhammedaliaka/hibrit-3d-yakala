@@ -600,7 +600,7 @@ def main() -> None:
         pr_src = (ROOT / "hybrid" / "prune_ply.py").read_text(encoding="utf-8")
         nc_src = (ROOT / "android_apk" / "src" / "com" / "hibrit3d" / "yakala" / "NativeCamera2Controller.java").read_text(encoding="utf-8")
         assert "const W = 160;" in vis_src and "motionBlur" in vis_src and "ch: 5" in vis_src and "earlier.length / 16" in vis_src
-        assert "yakala-3d-v16" in sw_src
+        assert "yakala-3d-v17" in sw_src
         assert "CONTROL_AE_ANTIBANDING_MODE_50HZ" in nc_src
         assert "init_min_tri_angle = 8.0" in rvl_src and "Visual-Loop" in rvl_src
         assert "aspect > 2.2" in tsdf_src and "vox_size * 2.6" in tsdf_src
@@ -806,7 +806,7 @@ def main() -> None:
 
         # Verify train_3dgs.py & all 4 notebooks carry v6.1 fixes
         assert "elif args.opacity_entropy > 0 and step >= 500:" in t3_src, "opacity_entropy still colliding with MCMC!"
-        assert "aniso_cap = 5.0 if is_object_mode else 6.5" in t3_src
+        assert "aniso_cap = float(args.aniso_cap) if float(args.aniso_cap) > 0 else (5.0 if is_object_mode else 6.5)" in t3_src
         assert "vm_ev = apply_pose_delta(" in t3_src, "eval still using unrefined viewmats!"
         assert "torch.relu(-rgb_dc).mean()" in t3_src
         assert "repair_ply.py" in nb_code
@@ -843,6 +843,133 @@ def main() -> None:
         assert "--target-frame ydown" in nb_code and "--target-frame yup" in nb_code
         assert "min_sc_floor" in t3_src and "3e-4 * params[\"shN\"].pow(2).mean()" in t3_src
         record("v62_supersplat_z180_convention_and_spikes", True, f"target_frame=ydown cancels SuperSplat Z=180° (det=+1, floor Y=0, ceil +2.7), needle spikes tamed ({rr_n['needle_spikes_tamed']}/40, max aniso={aniso_after:.2f}), SH_rest<=0.28, train_3dgs min_scale floor")
+
+        # v6.3 Scene Knowledge Pool + RAM/VRAM-aware LLM/VLM Director + Honest Portal Cap + OpenAI-compat /v1 mock test
+        import threading as _thr
+        from http.server import BaseHTTPRequestHandler as _BRH, HTTPServer as _HS
+        from scene_context import CompressedContextCache, build_scene_context, compact_prompt_json
+        from llm_director import (
+            run_director,
+            select_local_4bit_tier,
+            validate_director_plan,
+        )
+        from portal_cap import build_unseen_portals
+
+        # 1) Memory budget tiering across Colab L4 (22/53 GB), laptop 8/32 GB, and CPU-only 2/8 GB
+        t_l4 = select_local_4bit_tier(20.5, 48.0, prefer_vision=True)
+        t_8g = select_local_4bit_tier(7.2, 24.0, prefer_vision=True)
+        t_low = select_local_4bit_tier(2.0, 8.0, prefer_vision=True)
+        assert t_l4["tier"] == "colab_l4_7b_4bit" and t_l4["quant"] == "4bit-nf4"
+        assert t_8g["tier"] == "balanced_3b_4bit" and t_low["tier"] == "rules_zero_vram"
+
+        # 2) Build synthetic recon folder + user Knowledge Pool + zlib compressed context cache
+        ctx_root = tp / "ctx_sess"
+        ctx_recon = ctx_root / "recon_3d"
+        (ctx_recon / "visual_gap_cards").mkdir(parents=True, exist_ok=True)
+        (ctx_root / "session_manifest.json").write_text(
+            json.dumps({
+                "sceneType": "space",
+                "referenceScaleM": 2.75,
+                "sceneNotes": {"max_wall_span_m": 11.4, "has_mirror": True, "dark_doorways": "9. gorsel sol kapi", "heritage_strict": True},
+            }),
+            encoding="utf-8",
+        )
+        (ctx_recon / "completeness_report.json").write_text(
+            json.dumps({
+                "overall_score": 88.0,
+                "blind_sectors": ["240–270°"],
+                "weak_sectors": ["210–240°"],
+                "camera_stats": {"total_keyframes": 69, "loop_gap_ratio": 0.85},
+                "vertical_bands": {"floor_lt_m20_deg": 4700, "ceiling_gt_p20_deg": 390},
+            }),
+            encoding="utf-8",
+        )
+        (ctx_recon / "visual_gap_cards" / "gap_cards_report.json").write_text(
+            json.dumps({
+                "dynamic_budget": {"cell_coverage_pct": 84.2, "dark_cells": 3, "recommended_extra_frames": 18},
+                "cards": [{"rank": 1, "photo_number": 9, "image_name": "p_0008.jpg", "region_tr": "SOL ORTA", "cell_3d_pts": 3, "cell_luma": 31.6, "cell_texture": 23.0, "priority": "YÜKSEK", "instruction_tr": "Sola cevir"}],
+            }),
+            encoding="utf-8",
+        )
+        ctx = build_scene_context(ctx_recon, session_dir=ctx_root)
+        assert ctx["user_notes"]["ceiling_height_m"] == 2.75 and ctx["user_notes"]["max_wall_span_m"] == 11.4
+        assert "severe_ceiling_deficit" in ctx["risk_flags"] and "mirror_reflection_risk" in ctx["risk_flags"] and "uncaptured_dark_doorway" in ctx["risk_flags"]
+        zcache = CompressedContextCache(cache_file=tp / "ctx.zlib")
+        zstat = zcache.put("scene_context", ctx)
+        assert zstat["ratio_x"] >= 1.2 and zcache.get("scene_context")["session_id"] == ctx["session_id"]
+        assert len(compact_prompt_json(ctx, max_chars=2500)) <= 2500
+
+        # 3) Strict guardrail clamping & HARD heritage_strict block (no AI-hallucinated walls!)
+        bad_llm = {"strategy": "magic", "steps": 999999, "max_side": 9999, "normal_reg": 5.0, "aniso_cap": 99.0, "sh_degree": 9, "portal_cap_mode": "optional_inpaint"}
+        clamped = validate_director_plan(bad_llm, ctx)
+        assert clamped["strategy"] == "mcmc" and clamped["steps"] == 32000 and clamped["max_side"] == 3200
+        assert clamped["normal_reg"] == 0.04 and clamped["aniso_cap"] == 12.0 and clamped["sh_degree"] == 3
+        assert clamped["portal_cap_mode"] == "honest_label" and clamped["guardrail_overrides"]
+
+        # 4) OpenAI-compatible /v1/chat/completions mock test (FreeLLMAPI / Ollama protocol + corrupt fallback!)
+        mock_mode = {"bad": False}
+
+        class _MockV1(_BRH):
+            def log_message(self, *a):
+                pass
+            def do_POST(self):
+                _ = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                content = "NOT JSON {{{" if mock_mode["bad"] else json.dumps({
+                    "strategy": "mcmc", "steps": 24000, "max_side": 2400, "scene_type": "space",
+                    "pose_opt": True, "bilagrid": True, "random_bg": True,
+                    "normal_reg": 0.02, "flat_wall_reg": 0.02, "aniso_cap": 6.0, "sh_degree": 2,
+                    "use_seed_densify": True, "use_depth_prior": True, "portal_cap_mode": "optional_inpaint",
+                    "reasoning_tr": "Test LLM plani.", "capture_actions_tr": ["Tavani cek."],
+                })
+                body = json.dumps({"choices": [{"message": {"content": content}}]}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        msrv = _HS(("127.0.0.1", 0), _MockV1)
+        mport = msrv.server_address[1]
+        mt = _thr.Thread(target=msrv.serve_forever, daemon=True)
+        mt.start()
+        try:
+            ok_res = run_director("plan", ctx, backend="openai_compat", api_base=f"http://127.0.0.1:{mport}/v1", api_model="mock-llm")
+            assert ok_res["backend_used"] == "openai_compat:mock-llm" and ok_res["decision"]["steps"] == 24000
+            assert ok_res["decision"]["portal_cap_mode"] == "honest_label"  # heritage guardrail held!
+            mock_mode["bad"] = True
+            fb_res = run_director("plan", ctx, backend="openai_compat", api_base=f"http://127.0.0.1:{mport}/v1", api_model="mock-llm")
+            assert fb_res["backend_used"] == "rules" and fb_res["fallback_note"]
+        finally:
+            msrv.shutdown()
+            msrv.server_close()
+
+        # 5) Critic phase flags dark/drifted/needle defects -> RETRY; healthy -> PASS
+        ctx_bad = json.loads(json.dumps(ctx))
+        ctx_bad["coverage"]["cell_coverage_pct"] = 92.0
+        ctx_bad["post_training"] = {
+            "train_report": {"steps": 18000, "test_psnr_db": 17.5, "luma_ratio": 0.78, "final_gaussians": 100000},
+            "repair_report": {"sh0_negative_clamped": 12000, "needle_spikes_tamed": 30000},
+            "audit_report": {"air_cleanliness_score": 78.0},
+        }
+        cr_bad = run_director("critic", ctx_bad, backend="rules")
+        assert cr_bad["decision"]["verdict"] == "RETRY" and "steps" in cr_bad["decision"]["retry_patch"]
+        ctx_ok = json.loads(json.dumps(ctx))
+        ctx_ok["coverage"]["cell_coverage_pct"] = 95.0
+        ctx_ok["post_training"] = {
+            "train_report": {"steps": 22000, "test_psnr_db": 26.4, "luma_ratio": 1.01, "final_gaussians": 200000},
+            "repair_report": {"sh0_negative_clamped": 200, "needle_spikes_tamed": 5000},
+            "audit_report": {"air_cleanliness_score": 98.5},
+        }
+        cr_ok = run_director("critic", ctx_ok, backend="rules")
+        assert cr_ok["decision"]["verdict"] == "PASS" and cr_ok["decision"]["quality_score_est"] >= 90
+
+        # 6) Honest portal annotations (NO hallucinated walls!) + UI & Colab notebook markers
+        portals = build_unseen_portals(ctx_recon, mode="honest_label", out_path=ctx_recon / "unseen_portals.json")
+        assert portals["heritage_safe"] is True and portals["count"] == 1 and portals["portals"][0]["authentic"] is False
+        assert "wallSpanInput" in idx_src and "heritageStrictChk" in idx_src and "sceneNotes:" in app_src
+        assert "/api/scene_context/" in srv_src and "/api/director_plan/" in srv_src
+        assert "LLM_MODE = \"auto\"" in nb_code and "llm_director.py" in nb_code and "portal_cap.py" in nb_code and "--aniso-cap" in t3_src
+        record("v63_scene_context_llm_director_mem_orchestrator", True, f"4-bit tiers L4/8G/low, zlib {zstat['ratio_x']}x, heritage guardrail locked, /v1 mock+fallback OK, critic RETRY/PASS, honest portals, APK v3.5.0 & PC UI")
 
     # 5) Collect real local artifacts summary if present
     artifact_rows = []

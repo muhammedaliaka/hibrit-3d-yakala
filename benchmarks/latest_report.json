@@ -2,7 +2,7 @@
   {
     "check": "py_compile",
     "ok": true,
-    "detail": "45 Python files"
+    "detail": "48 Python files"
   },
   {
     "check": "colab_notebooks",
@@ -143,5 +143,10 @@
     "check": "v62_supersplat_z180_convention_and_spikes",
     "ok": true,
     "detail": "target_frame=ydown cancels SuperSplat Z=180° (det=+1, floor Y=0, ceil +2.7), needle spikes tamed (40/40, max aniso=8.00), SH_rest<=0.28, train_3dgs min_scale floor"
+  },
+  {
+    "check": "v63_scene_context_llm_director_mem_orchestrator",
+    "ok": true,
+    "detail": "4-bit tiers L4/8G/low, zlib 1.72x, heritage guardrail locked, /v1 mock+fallback OK, critic RETRY/PASS, honest portals, APK v3.5.0 & PC UI"
   }
 ]

@@ -781,6 +781,34 @@ def build_dashboard_html(app_url: str, https_enabled: bool) -> str:
   </div>
 </div>
 
+<!-- Küme Bilgi Havuzu & LLM Yönetmen Modalı -->
+<div id="ctxModal" style="display:none;position:fixed;inset:0;background:rgba(2,6,14,0.82);z-index:50;align-items:center;justify-content:center;padding:16px;">
+  <div style="background:#0f172a;border:1px solid #334155;border-radius:14px;padding:18px;width:min(640px,100%);max-height:90vh;overflow:auto;color:#e2e8f0;">
+    <div class="row" style="margin-bottom:10px;">
+      <strong style="font-size:16px;">🧠 Küme Bilgi Havuzu &amp; LLM Yönetmen</strong>
+      <button onclick="closeCtxModal()">✕</button>
+    </div>
+    <div class="sub" id="ctxSidLbl" style="margin-bottom:10px;"></div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;">
+      <label class="sub">Tavan–taban yüksekliği (m)<br/><input id="ctxCeil" type="number" step="0.01" style="width:100%;margin-top:4px;padding:7px;border-radius:8px;border:1px solid #334155;background:#09101c;color:#fff;" placeholder="ör. 2.75" /></label>
+      <label class="sub">En uzak 2 duvar arası (m)<br/><input id="ctxSpan" type="number" step="0.1" style="width:100%;margin-top:4px;padding:7px;border-radius:8px;border:1px solid #334155;background:#09101c;color:#fff;" placeholder="ör. 11.4" /></label>
+    </div>
+    <label class="sub">Karanlık / fotoğrafsız kapı ağızları<br/><input id="ctxDoors" type="text" style="width:100%;margin:4px 0 8px;padding:7px;border-radius:8px;border:1px solid #334155;background:#09101c;color:#fff;" placeholder="ör. 9. görseldeki sol kapı karanlık depo" /></label>
+    <label class="sub">Ek saha notu<br/><textarea id="ctxNote" rows="2" style="width:100%;margin:4px 0 8px;padding:7px;border-radius:8px;border:1px solid #334155;background:#09101c;color:#fff;" placeholder="ör. Sağ duvarda boy aynası var, ışık loş"></textarea></label>
+    <div style="display:flex;gap:14px;flex-wrap:wrap;font-size:12px;margin-bottom:10px;">
+      <label><input id="ctxMirror" type="checkbox" /> Ayna / cam var</label>
+      <label><input id="ctxBlank" type="checkbox" /> Geniş düz beyaz duvar var</label>
+      <label><input id="ctxHeritage" type="checkbox" checked /> Müze doğruluk kilidi (AI duvar uydurmasın)</label>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+      <button class="primary" onclick="saveCtxAndPlan('rules')">💾 Kaydet &amp; Kural Planı Üret</button>
+      <input id="ctxApiBase" type="text" placeholder="Opsiyonel /v1 URL (Ollama / FreeLLMAPI)" style="flex:1;min-width:180px;padding:7px;border-radius:8px;border:1px solid #334155;background:#09101c;color:#fff;font-size:12px;" />
+      <button onclick="saveCtxAndPlan('openai_compat')">🤖 LLM ile Planla</button>
+    </div>
+    <pre id="ctxOut" style="white-space:pre-wrap;background:#060a12;border:1px solid #1e293b;border-radius:10px;padding:10px;font-size:11.5px;max-height:280px;overflow:auto;color:#bae6fd;"></pre>
+  </div>
+</div>
+
 <script>
 async function copyUrl() {{
   const t = document.getElementById('phoneUrl').textContent.trim();
@@ -852,6 +880,57 @@ async function runProposeExhibits(id, btn) {{
   }}
 }}
 
+let _ctxSid = '';
+function closeCtxModal() {{ document.getElementById('ctxModal').style.display = 'none'; }}
+async function openCtxModal(id) {{
+  _ctxSid = id;
+  document.getElementById('ctxSidLbl').textContent = id;
+  document.getElementById('ctxOut').textContent = 'Bilgi havuzu yükleniyor...';
+  document.getElementById('ctxModal').style.display = 'flex';
+  try {{
+    const r = await fetch('/api/scene_context/' + encodeURIComponent(id));
+    const d = await r.json();
+    const n = d.user_notes || {{}};
+    document.getElementById('ctxCeil').value = n.ceiling_height_m || '';
+    document.getElementById('ctxSpan').value = n.max_wall_span_m || '';
+    document.getElementById('ctxDoors').value = n.dark_doorways || '';
+    document.getElementById('ctxNote').value = n.free_note || '';
+    document.getElementById('ctxMirror').checked = Boolean(n.has_mirror);
+    document.getElementById('ctxBlank').checked = Boolean(n.has_blank_walls);
+    document.getElementById('ctxHeritage').checked = n.heritage_strict !== false;
+    document.getElementById('ctxOut').textContent = JSON.stringify({{ risk_flags: d.risk_flags, est_scale_m_per_unit: d.est_scale_m_per_unit, sparse: d.sparse_geometry, coverage: d.coverage }}, null, 2);
+  }} catch (e) {{
+    document.getElementById('ctxOut').textContent = 'Hata: ' + e.message;
+  }}
+}}
+async function saveCtxAndPlan(backend) {{
+  const payload = {{
+    ceiling_height_m: document.getElementById('ctxCeil').value,
+    max_wall_span_m: document.getElementById('ctxSpan').value,
+    dark_doorways: document.getElementById('ctxDoors').value,
+    free_note: document.getElementById('ctxNote').value,
+    has_mirror: document.getElementById('ctxMirror').checked,
+    has_blank_walls: document.getElementById('ctxBlank').checked,
+    heritage_strict: document.getElementById('ctxHeritage').checked,
+    backend,
+    api_base: document.getElementById('ctxApiBase').value.trim(),
+  }};
+  document.getElementById('ctxOut').textContent = 'Kaydediliyor ve plan hesaplanıyor...';
+  try {{
+    const r = await fetch('/api/director_plan/' + encodeURIComponent(_ctxSid), {{
+      method: 'POST',
+      headers: {{ 'Content-Type': 'application/json' }},
+      body: JSON.stringify(payload),
+    }});
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+    document.getElementById('ctxOut').textContent = JSON.stringify(d, null, 2);
+    await loadSessions();
+  }} catch (e) {{
+    document.getElementById('ctxOut').textContent = 'Hata: ' + e.message;
+  }}
+}}
+
 async function runAnalyze(id, btn) {{
   btn.disabled = true; btn.textContent = 'Analiz ediliyor...';
   try {{
@@ -910,6 +989,7 @@ async function loadSessions() {{
           ${{s.has_v3_zip ? `<a class="btn primary" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_COLMAP_GSPLAT_V3_HAZIR.zip">🚀 v3 Colab ZIP (33MB)</a><a class="btn" href="https://colab.research.google.com/github/muhammedaliaka/hibrit-3d-yakala/blob/main/colab/TEK_TIK_3DGS.ipynb" target="_blank">⚡ Colab L4 Aç</a><a class="btn" href="https://colab.research.google.com/github/muhammedaliaka/hibrit-3d-yakala/blob/main/colab/FEEDFORWARD_360_L4.ipynb" target="_blank" title="Opsiyonel 360° / dokusuz alan FeedForward L4 notebook">🌐 360°/FF L4</a>` : (s.has_masked_zip ? `<a class="btn primary" href="/api/recon_file/${{encodeURIComponent(s.session_id)}}/ODA_V2_ULTRA_MASKELI_HAZIR.zip">⬇ Ultra+Maskeli ZIP</a>` : '')}}
           ${{(s.videos > 0 || s.photos >= 4) && !(s.recon_job && s.recon_job.status === 'running') ? `<button onclick="runRecon('${{esc(s.session_id)}}', this)">🧠 Yerel 3D Çıkar</button>` : ''}}
           ${{s.recon_job && s.recon_job.status === 'running' ? `<span class="b warn">⏳ %${{s.recon_job.pct || 0}} — ${{esc(s.recon_job.message || 'Çalışıyor...')}}</span>` : ''}}
+          <button onclick="openCtxModal('${{esc(s.session_id)}}')" title="Tavan/duvar ölçüsü, ayna/karanlık oda notu gir ve LLM/kural planını üret">🧠 Bilgi &amp; LLM</button>
           <button onclick="runAnalyze('${{esc(s.session_id)}}', this)">🔍 Küme Analizi</button>
           <a class="btn" href="/api/download/${{encodeURIComponent(s.session_id)}}">⬇ Ham ZIP</a>
         </div>
@@ -1247,6 +1327,22 @@ class YakalaHandler(BaseHTTPRequestHandler):
             self._send_bytes(200, vp.read_bytes(), "text/html; charset=utf-8")
             return
 
+        if path.startswith("/api/scene_context/"):
+            sid = safe_filename(urllib.parse.unquote(path.removeprefix("/api/scene_context/")))
+            sdir = (SESSIONS_DIR / sid).resolve()
+            if not sdir.is_dir() or SESSIONS_DIR.resolve() not in sdir.parents:
+                self._send_json(404, {"error": "Oturum bulunamadı"})
+                return
+            try:
+                sys.path.insert(0, str(ROOT / "hybrid"))
+                from scene_context import build_scene_context
+                rdir = best_recon_dir(sdir)
+                ctx = build_scene_context(rdir, session_dir=sdir, write_path=(rdir / "scene_context.json") if rdir.is_dir() else None)
+                self._send_json(200, ctx)
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
+            return
+
         if path.startswith("/api/progress/"):
             sid = safe_filename(urllib.parse.unquote(path.removeprefix("/api/progress/")))
             with RECON_LOCK:
@@ -1448,6 +1544,41 @@ class YakalaHandler(BaseHTTPRequestHandler):
             try:
                 rep = carve_session_floaters(sdir)
                 self._send_json(200, {"ok": True, **rep})
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
+            return
+
+        if path.startswith("/api/director_plan/"):
+            sid = safe_filename(urllib.parse.unquote(path.removeprefix("/api/director_plan/")))
+            sdir = (SESSIONS_DIR / sid).resolve()
+            if not sdir.is_dir() or SESSIONS_DIR.resolve() not in sdir.parents:
+                self._send_json(404, {"error": "Oturum bulunamadı"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length < 0 or length > 65536:
+                    raise ValueError("Geçersiz gövde boyutu")
+                body = json.loads(self.rfile.read(length).decode("utf-8")) if length > 0 else {}
+                sys.path.insert(0, str(ROOT / "hybrid"))
+                from scene_context import build_scene_context, save_user_notes
+                from llm_director import run_director
+                save_user_notes(sdir, body)
+                rdir = best_recon_dir(sdir)
+                ctx = build_scene_context(rdir, session_dir=sdir, write_path=(rdir / "scene_context.json") if rdir.is_dir() else None)
+                backend = str(body.get("backend") or "rules")
+                if backend not in ("auto", "rules", "openai_compat"):
+                    backend = "rules"
+                res = run_director(
+                    "plan",
+                    ctx,
+                    backend=backend,
+                    api_base=str(body.get("api_base") or ""),
+                    api_model=str(body.get("api_model") or ""),
+                    cache_path=(rdir / "director_plan.ctx.zlib") if rdir.is_dir() else None,
+                )
+                if rdir.is_dir():
+                    (rdir / "director_plan.json").write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
+                self._send_json(200, res)
             except Exception as exc:
                 self._send_json(400, {"error": str(exc)})
             return

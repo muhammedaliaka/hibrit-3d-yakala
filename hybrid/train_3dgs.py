@@ -916,7 +916,7 @@ def train(args) -> None:
             sc_exp = torch.exp(params["scales"])
             if args.scale_reg > 0:
                 loss = loss + args.scale_reg * (sc_exp.max(dim=1).values / max(scene_scale, 1e-6)).mean()
-            aniso_cap = 5.0 if is_object_mode else 6.5
+            aniso_cap = float(args.aniso_cap) if float(args.aniso_cap) > 0 else (5.0 if is_object_mode else 6.5)
             if args.aniso_reg > 0:
                 ratio = sc_exp.max(dim=1).values / sc_exp.min(dim=1).values.clamp_min(1e-6)
                 loss = loss + args.aniso_reg * torch.relu(ratio - aniso_cap).mean()
@@ -1086,6 +1086,7 @@ def main() -> None:
     ap.add_argument("--mode", choices=["3dgs", "2dgs"], default="3dgs", help="3dgs (surfel duzlestirmeli) veya 2dgs (native gsplat 2DGS + distort/normal loss)")
     ap.add_argument("--scale-reg", type=float, default=0.01, help="Sivri igne ve sismis bulut azaltma katsayisi")
     ap.add_argument("--aniso-reg", type=float, default=0.005, help="Igne/cubuk Gaussian oranti cezasi (space>6.5, object>5.0)")
+    ap.add_argument("--aniso-cap", type=float, default=0.0, help="0=otomatik (space 6.5 / object 5.0), LLM yonetmen icin acik sinir")
     ap.add_argument("--flat-surfel-reg", type=float, default=0.0025, help="3D bulutlari duvar-duzlemi 2D diskine incelten dengeli ceza")
     ap.add_argument("--flat-wall-reg", type=float, default=0.015, help="Duz duvarlarda 2. derece ters-derinlik duzlestirme cezasi")
     ap.add_argument("--normal-reg", type=float, default=0.015, help="PGSR/DN-Splatter kenar-korumali yuzey normali duzlestirme (burusukluk onler)")

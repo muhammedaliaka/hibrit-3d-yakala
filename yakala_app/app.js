@@ -33,6 +33,10 @@
     startAzimuthDeg: null,
     loopClosed: false,
     referenceScaleM: localStorage.getItem('yakala_ref_scale_m') || '',
+    maxWallSpanM: localStorage.getItem('yakala_wall_span_m') || '',
+    sceneNote: localStorage.getItem('yakala_scene_note') || '',
+    hasMirror: localStorage.getItem('yakala_has_mirror') === '1',
+    heritageStrict: localStorage.getItem('yakala_heritage_strict') !== '0',
     // Session data
     clusters: [{ id: 'c1', name: 'Küme 1: Ana Açı', photos: [], health: { level: 'root', label: 'İlk fotoğraf (Kök)' } }],
     activeClusterId: 'c1',
@@ -1115,18 +1119,30 @@
     const inpEl = $('refScaleInput');
     const refRaw = inpEl ? inpEl.value.trim() : (state.referenceScaleM || '');
     const refVal = parseFloat(refRaw);
+    const spanRaw = $('wallSpanInput') ? $('wallSpanInput').value.trim() : (state.maxWallSpanM || '');
+    const spanVal = parseFloat(spanRaw);
+    const noteStr = $('sceneNoteInput') ? $('sceneNoteInput').value.trim() : (state.sceneNote || '');
+    const hasMirror = $('hasMirrorChk') ? Boolean($('hasMirrorChk').checked) : Boolean(state.hasMirror);
+    const heritageStrict = $('heritageStrictChk') ? Boolean($('heritageStrictChk').checked) : Boolean(state.heritageStrict);
     const domeFilledCount = state.domeFilled.reduce((sum, row) => sum + row.filter(v => v >= 2).length, 0);
     const domeWeakCount = state.domeFilled.reduce((sum, row) => sum + row.filter(v => v === 1).length, 0);
     const { active: exportVideos } = getActiveVideosForExport();
     return {
       app: 'Hibrit-3D-Yakala',
-      version: isNativeCam2 ? '3.4-camera2' : '3.4',
+      version: isNativeCam2 ? '3.5-camera2' : '3.5',
       sceneType: state.sceneType,
       createdAt: new Date().toISOString(),
       ring360FilledSectors: state.ringFilled.filter(Boolean).length,
       domeFilledCells: domeFilledCount,
       domeWeakCells: domeWeakCount,
       referenceScaleM: Number.isFinite(refVal) && refVal > 0 ? refVal : undefined,
+      sceneNotes: {
+        ceiling_height_m: Number.isFinite(refVal) && refVal > 0 ? refVal : undefined,
+        max_wall_span_m: Number.isFinite(spanVal) && spanVal > 0 ? spanVal : undefined,
+        has_mirror: hasMirror,
+        heritage_strict: heritageStrict,
+        free_note: noteStr || undefined
+      },
       deviceProfile: (() => {
         const dp = getActiveDeviceProfile();
         return {
@@ -1394,6 +1410,34 @@
     $('refScaleInput').oninput = e => {
       state.referenceScaleM = e.target.value.trim();
       localStorage.setItem('yakala_ref_scale_m', state.referenceScaleM);
+    };
+  }
+  if ($('wallSpanInput')) {
+    $('wallSpanInput').value = state.maxWallSpanM;
+    $('wallSpanInput').oninput = e => {
+      state.maxWallSpanM = e.target.value.trim();
+      localStorage.setItem('yakala_wall_span_m', state.maxWallSpanM);
+    };
+  }
+  if ($('sceneNoteInput')) {
+    $('sceneNoteInput').value = state.sceneNote;
+    $('sceneNoteInput').oninput = e => {
+      state.sceneNote = e.target.value;
+      localStorage.setItem('yakala_scene_note', state.sceneNote);
+    };
+  }
+  if ($('hasMirrorChk')) {
+    $('hasMirrorChk').checked = Boolean(state.hasMirror);
+    $('hasMirrorChk').onchange = e => {
+      state.hasMirror = Boolean(e.target.checked);
+      localStorage.setItem('yakala_has_mirror', state.hasMirror ? '1' : '0');
+    };
+  }
+  if ($('heritageStrictChk')) {
+    $('heritageStrictChk').checked = Boolean(state.heritageStrict);
+    $('heritageStrictChk').onchange = e => {
+      state.heritageStrict = Boolean(e.target.checked);
+      localStorage.setItem('yakala_heritage_strict', state.heritageStrict ? '1' : '0');
     };
   }
 
