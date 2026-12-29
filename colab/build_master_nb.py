@@ -320,14 +320,19 @@ if scale_m <= 0 and (RAW / 'session_manifest.json').exists():
     except Exception:
         pass
 
-if scale_m > 0:
-    metric_ply = OUT_3DGS / 'ODA_3DGS_SUPERSPLAT.ply'
-    sp_dir = RECON_DIR / 'sparse' / '0'
-    sp_arg = f'--sparse-in "{sp_dir}" --sparse-out "{OUT_3DGS}/sparse_metric"' if sp_dir.is_dir() else ''
-    !python /content/hibrit/hybrid/metric_scale.py {sp_arg} --ply-in "{ply}" --ply-out "{metric_ply}" --floor-to-ceiling-m {scale_m} --yup --ransac-floor --report "{OUT_3DGS}/metric_scale_report.json"
-    if metric_ply.exists():
-        ply = metric_ply
-        print(f"✅ Gerçek metre + SuperSplat Y-up + RANSAC Y=0 kalibre edildi: {ply.name}")
+# SuperSplat güvenlik onarımı (birim quaternion, negatif SH0 kararma kilidi, SH-rest spike kesimi) +
+# HER ZAMAN yerçekimi düzleştirme & PlayCanvas Y-up (FLOOR_TO_CEILING_M=0 olsa bile koridor artık EĞİK veya TERS açılmaz!)
+repaired_ply = OUT_3DGS / 'ODA_3DGS_SUPERSPLAT.ply'
+sp_dir = RECON_DIR / 'sparse' / '0'
+if not (sp_dir / 'cameras.bin').exists() and not (sp_dir / 'cameras.txt').exists():
+    sp_dir = (OUT_3DGS / 'undistorted' / 'sparse')
+sp_rep_arg = f'--sparse "{sp_dir}"' if sp_dir.is_dir() else ''
+!python /content/hibrit/hybrid/repair_ply.py "{ply}" "{repaired_ply}" {sp_rep_arg} --floor-to-ceiling-m {scale_m} --report "{OUT_3DGS}/repair_ply_report.json"
+if repaired_ply.exists():
+    ply = repaired_ply
+    print(f"✅ SuperSplat güvenli onarım + Y-up düzleştirme tamamlandı: {ply.name}")
+if scale_m > 0 and sp_dir.is_dir():
+    !python /content/hibrit/hybrid/metric_scale.py --sparse-in "{sp_dir}" --sparse-out "{OUT_3DGS}/sparse_metric" --floor-to-ceiling-m {scale_m} --yup --report "{OUT_3DGS}/metric_scale_report.json"
 
 # Otomatik mobil <15MB .splat sıkıştırma + .glb üçgen mesh dışa aktarım
 kompakt_splat = OUT_3DGS / 'ODA_3DGS_KOMPAKT.splat'

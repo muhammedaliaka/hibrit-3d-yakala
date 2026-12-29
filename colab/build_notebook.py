@@ -482,6 +482,10 @@ else:
     ply_clean = Path('/content/gsplat_out/ODA_3DGS_TEMIZ.ply')
     ply_src = ply_clean if ply_clean.exists() else Path('/content/gsplat_out/ODA_3DGS_MODELI.ply')
     if ply_src.exists():
+        ply_ss = Path('/content/gsplat_out/ODA_3DGS_SUPERSPLAT.ply')
+        !python /content/hibrit/hybrid/repair_ply.py "{ply_src}" "{ply_ss}" --sparse "{out_bundle}/sparse/0"
+        if ply_ss.exists():
+            ply_src = ply_ss
         dest = Path(DRIVE_OUT) / f"{SESSION_NAME}_3DGS.ply"
         shutil.copy2(ply_src, dest)
         print(f"✅ 3DGS .ply Drive'a kaydedildi: {dest}")

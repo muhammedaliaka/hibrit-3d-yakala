@@ -111,6 +111,14 @@ from IPython.display import Image, display
 
 ply_clean = Path('/content/oda_3dgs_out/ODA_3DGS_TEMIZ.ply')
 ply = ply_clean if ply_clean.exists() else Path('/content/oda_3dgs_out/ODA_3DGS_MODELI.ply')
+ply_ss = Path('/content/oda_3dgs_out/ODA_3DGS_SUPERSPLAT.ply')
+sp_dir = Path('/content/oda_3dgs_out/undistorted/sparse')
+if not sp_dir.is_dir():
+    sp_dir = Path('/content/oda_data/sparse/0')
+if ply.exists():
+    !python /content/hibrit/hybrid/repair_ply.py "{ply}" "{ply_ss}" --sparse "{sp_dir}"
+    if ply_ss.exists():
+        ply = ply_ss
 prev = Path('/content/oda_3dgs_out/onizleme_gercek_vs_3dgs.jpg')
 if not ply.exists():
     raise FileNotFoundError("PLY bulunamadı; Hücre 4 çıktısını kontrol et.")

@@ -431,20 +431,105 @@ def metric_inv_depth_loss(pred_depth, gt_colmap_inv_depth, valid_mask):
     return F.smooth_l1_loss(pi / med, gi / med, beta=0.15)
 
 
+def warp_aux_dir_to_pinhole(
+    src_data: Path,
+    undist_root: Path,
+    aux_dir: Path,
+    out_dir: Path,
+    kind: str = "mask",
+) -> Path | None:
+    """Exact FULL_OPENCV/OPENCV -> PINHOLE remap for masks (.png) or depth maps (.npy).
+
+    Fixes the huge bug where ultra-wide 0.6x lenses dropped ALL finger/person masks during undistort!
+    Uses pycolmap vectorized C++ `img_from_cam` (0.0 px drift, INTER_NEAREST for binary masks).
+    """
+    import pycolmap as pc
+
+    if not aux_dir.is_dir():
+        return None
+    sp_src = find_sparse_dir(src_data)
+    sp_dst = find_sparse_dir(undist_root)
+    rec_src = pc.Reconstruction(str(sp_src))
+    rec_dst = pc.Reconstruction(str(sp_dst))
+    dst_by_name = {rec_dst.image(i).name: rec_dst.image(i) for i in rec_dst.reg_image_ids()}
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    warped = 0
+    for iid in sorted(rec_src.reg_image_ids()):
+        im_s = rec_src.image(iid)
+        im_d = dst_by_name.get(im_s.name)
+        if im_d is None:
+            continue
+        stem = Path(im_s.name).stem
+        ext = ".png" if kind == "mask" else ".npy"
+        src_p = aux_dir / f"{stem}{ext}"
+        if not src_p.is_file():
+            continue
+        dst_p = out_dir / f"{stem}{ext}"
+        if dst_p.is_file() and dst_p.stat().st_mtime >= src_p.stat().st_mtime:
+            warped += 1
+            continue
+        cam_s = rec_src.camera(im_s.camera_id)
+        cam_d = rec_dst.camera(im_d.camera_id)
+        if kind == "mask":
+            arr = cv2.imread(str(src_p), cv2.IMREAD_GRAYSCALE)
+            if arr is None:
+                continue
+        else:
+            arr = np.load(src_p).astype(np.float32)
+            if arr.ndim != 2:
+                continue
+
+        ah, aw = arr.shape[:2]
+        dw, dh = int(cam_d.width), int(cam_d.height)
+        fx_d, fy_d, cx_d, cy_d = [float(x) for x in cam_d.params[:4]]
+        # Map every undistorted pinhole pixel (u, v) -> normalized ray -> distorted source pixel!
+        ys, xs = np.mgrid[0:dh, 0:dw].astype(np.float64)
+        rays = np.stack([(xs - cx_d) / fx_d, (ys - cy_d) / fy_d, np.ones_like(xs)], axis=-1).reshape(-1, 3)
+        dist_uv = cam_s.img_from_cam(rays, check_cheirality=False)
+        if dist_uv is None:
+            continue
+        dist_uv = np.asarray(dist_uv, dtype=np.float64).reshape(dh, dw, 2)
+        map_x = (dist_uv[..., 0] * (aw / float(cam_s.width))).astype(np.float32)
+        map_y = (dist_uv[..., 1] * (ah / float(cam_s.height))).astype(np.float32)
+        interp = cv2.INTER_NEAREST if kind == "mask" else cv2.INTER_LINEAR
+        border_v = 0 if kind == "mask" else 0.0
+        remapped = cv2.remap(arr, map_x, map_y, interpolation=interp, borderMode=cv2.BORDER_CONSTANT, borderValue=border_v)
+        if kind == "mask":
+            cv2.imwrite(str(dst_p), remapped)
+        else:
+            np.save(str(dst_p), remapped.astype(np.float32))
+        warped += 1
+
+    if warped == 0:
+        return None
+    print(f"[{kind}-sync] {warped} {kind} haritasi FULL_OPENCV->PINHOLE sifir-kayma ile hizalandi!")
+    return out_dir
+
+
 def _resolve_sync_dirs(args, data: Path, root: Path) -> tuple[Path | None, Path | None]:
-    """Never apply distorted OPENCV/FULL_OPENCV masks or depths onto undistorted PINHOLE images!"""
+    """Never apply distorted OPENCV/FULL_OPENCV masks or depths onto undistorted PINHOLE images!
+
+    If source masks/depths exist for the distorted camera, warp them into `undistorted/` with exact
+    pycolmap `img_from_cam` remapping instead of silently throwing away finger/object masks!
+    """
     was_undistorted = (root.resolve() != data.resolve())
     if args.mask_dir:
         mask_dir: Path | None = Path(args.mask_dir).resolve()
         if was_undistorted and mask_dir == (data / "masks").resolve():
-            print("[mask] UYARI: --mask-dir bozuk (distorted) ham kameraya ait; undistort goruntulere kaymamasi icin atlandi!")
-            mask_dir = None
+            mask_dir = warp_aux_dir_to_pinhole(data, root, mask_dir, root / "masks", kind="mask")
     else:
-        mask_dir = (data / "masks").resolve() if (not was_undistorted and (data / "masks").is_dir()) else None
+        src_m = (data / "masks").resolve()
+        if not was_undistorted and src_m.is_dir():
+            mask_dir = src_m
+        elif was_undistorted and src_m.is_dir():
+            mask_dir = warp_aux_dir_to_pinhole(data, root, src_m, root / "masks", kind="mask")
+        else:
+            mask_dir = None
+
     depth_dir: Path | None = Path(args.depth_dir).resolve() if args.depth_dir else None
     if was_undistorted and depth_dir is not None and depth_dir == (data / "depths").resolve():
-        print("[depth] UYARI: --depth-dir bozuk (distorted) ham kameraya ait; undistort goruntulere kaymamasi icin atlandi!")
-        depth_dir = None
+        depth_dir = warp_aux_dir_to_pinhole(data, root, depth_dir, root / "depths", kind="depth")
     return mask_dir, depth_dir
 
 
@@ -809,24 +894,28 @@ def train(args) -> None:
             if pen.max() > 0:
                 loss = loss + 0.5 * (torch.sigmoid(params["opacities"]) * pen).mean()
         # MCMC requires gentle opacity + scale L1 pressure to relocate dead Gaussians into dark/missing zones!
+        # Do NOT run opacity_entropy alongside MCMC (entropy slams 69%+ of splats to op==1.0 and blocks relocation!).
         if use_mcmc:
             loss = loss + 0.01 * torch.sigmoid(params["opacities"]).mean() + 0.01 * torch.exp(params["scales"]).mean()
-        # Opacity binary-entropy regularizer: collapses translucent mid-air fog to 0 or solid 1!
-        if args.opacity_entropy > 0 and step >= 500:
+        elif args.opacity_entropy > 0 and step >= 500:
             op_s = torch.sigmoid(params["opacities"])
             loss = loss + args.opacity_entropy * (op_s * (1.0 - op_s)).mean()
+        # SH0 gamut lock + gentle SH_rest damping: prevents negative-RGB pitch-black splats & angle flashes!
+        rgb_dc = 0.5 + C0 * params["sh0"]
+        loss = loss + 0.02 * (torch.relu(-rgb_dc).mean() + torch.relu(rgb_dc - 1.02).mean()) + 1e-4 * params["shN"].pow(2).mean()
         if bilagrid is not None and step >= 300:
             loss = loss + 1e-2 * bilagrid.tv_loss(idx)
         elif exp_opt is not None:
             loss = loss + 1e-3 * (exp_gain.pow(2).mean() + exp_bias.pow(2).mean())
-        # Scale-invariant max-scale + anisotropy spike + 2D-surfel flattening regularization!
+        # Scale-invariant max-scale + anisotropy spike + gentle 2D-surfel flattening (prevents 12:1 wafer artifacts!)
         if args.scale_reg > 0 or args.aniso_reg > 0 or args.flat_surfel_reg > 0:
             sc_exp = torch.exp(params["scales"])
             if args.scale_reg > 0:
                 loss = loss + args.scale_reg * (sc_exp.max(dim=1).values / max(scene_scale, 1e-6)).mean()
+            aniso_cap = 5.0 if is_object_mode else 6.5
             if args.aniso_reg > 0:
                 ratio = sc_exp.max(dim=1).values / sc_exp.min(dim=1).values.clamp_min(1e-6)
-                loss = loss + args.aniso_reg * torch.relu(ratio - 12.0).mean()
+                loss = loss + args.aniso_reg * torch.relu(ratio - aniso_cap).mean()
             if args.flat_surfel_reg > 0 and not use_2dgs and step >= 600:
                 loss = loss + args.flat_surfel_reg * (sc_exp.min(dim=1).values / max(scene_scale, 1e-6)).mean()
         loss.backward()
@@ -887,7 +976,7 @@ def train(args) -> None:
         except Exception as exc:
             print(f"[prune] atlandi: {exc}")
 
-    # Quick honest eval: separates train PSNR vs strictly held-out TEST PSNR/SSIM + brightness ratio!
+    # Quick honest eval: uses REFINED pose_opt viewmats when active so PSNR/preview never show fake drift!
     train_psnrs, test_psnrs, test_ssims, clean_psnrs = [], [], [], []
     gt_lumas, pred_lumas = [], []
     eval_set = set(eval_idx)
@@ -899,10 +988,11 @@ def train(args) -> None:
         keep_mask = (opac_sig >= 0.05) & (sc_exp.max(dim=1).values <= med_sc_t * 18.0)
         for i in range(n_img):
             gt = gt_all[i].float()[None] / 255.0
+            vm_ev = apply_pose_delta(viewmats_t[i], delta_rot, delta_trans, i, scene_scale)[None] if pose_opt is not None else viewmats_t[i : i + 1]
             r, _, _ = rasterization(
                 means=params["means"], quats=params["quats"], scales=sc_exp,
                 opacities=opac_sig, colors=colors,
-                viewmats=viewmats_t[i : i + 1], Ks=Ks_t[i : i + 1],
+                viewmats=vm_ev, Ks=Ks_t[i : i + 1],
                 width=gt.shape[2], height=gt.shape[1], sh_degree=args.sh_degree, packed=False,
             )
             p_rgb = r[..., :3].clamp(0, 1)
@@ -918,7 +1008,7 @@ def train(args) -> None:
                 rc, _, _ = rasterization(
                     means=params["means"][keep_mask], quats=params["quats"][keep_mask], scales=sc_exp[keep_mask],
                     opacities=opac_sig[keep_mask], colors=colors[keep_mask],
-                    viewmats=viewmats_t[i : i + 1], Ks=Ks_t[i : i + 1],
+                    viewmats=vm_ev, Ks=Ks_t[i : i + 1],
                     width=gt.shape[2], height=gt.shape[1], sh_degree=args.sh_degree, packed=False,
                 )
                 clean_psnrs.append(-10 * math.log10(max(float(torch.mean((rc[..., :3].clamp(0, 1) - gt) ** 2)), 1e-10)))
@@ -991,8 +1081,8 @@ def main() -> None:
     ap.add_argument("--ssim-lambda", type=float, default=0.2)
     ap.add_argument("--mode", choices=["3dgs", "2dgs"], default="3dgs", help="3dgs (surfel duzlestirmeli) veya 2dgs (native gsplat 2DGS + distort/normal loss)")
     ap.add_argument("--scale-reg", type=float, default=0.01, help="Sivri igne ve sismis bulut azaltma katsayisi")
-    ap.add_argument("--aniso-reg", type=float, default=0.002, help="Igne/cubuk Gaussian oranti cezasi (ratio > 12)")
-    ap.add_argument("--flat-surfel-reg", type=float, default=0.01, help="3D bulutlari duvar-duzlemi 2D diskine incelten ceza")
+    ap.add_argument("--aniso-reg", type=float, default=0.005, help="Igne/cubuk Gaussian oranti cezasi (space>6.5, object>5.0)")
+    ap.add_argument("--flat-surfel-reg", type=float, default=0.0025, help="3D bulutlari duvar-duzlemi 2D diskine incelten dengeli ceza")
     ap.add_argument("--flat-wall-reg", type=float, default=0.015, help="Duz duvarlarda 2. derece ters-derinlik duzlestirme cezasi")
     ap.add_argument("--normal-reg", type=float, default=0.015, help="PGSR/DN-Splatter kenar-korumali yuzey normali duzlestirme (burusukluk onler)")
     ap.add_argument("--pose-opt", action="store_true", help="Egitim sirasinda sifir-ortalama SE(3) kamera pozu ince ayari (kaymalari giderir)")

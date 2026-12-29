@@ -615,7 +615,7 @@ def main() -> None:
         assert "quats[:, 0] = 1.0" in t3_src
         assert "torch.where(mf > 0.5, pred_cmp, gt.detach())" in t3_src
         assert "--random-bg" in t3_src and "luma_ratio" in t3_src and "safe_reset" in t3_src
-        assert "def _resolve_sync_dirs(" in t3_src and "was_undistorted and mask_dir == (data / \"masks\").resolve()" in t3_src
+        assert "def _resolve_sync_dirs(" in t3_src and "warp_aux_dir_to_pinhole(" in t3_src
         assert "was_undistorted and depth_dir is not None and depth_dir == (data / \"depths\").resolve()" in t3_src
         # Verify TEK_TIK_3DGS.ipynb is fully synced, zero duplicate SIMPLE_RADIAL cluster path, high-quality L4 defaults
         import ast as _ast
@@ -764,6 +764,55 @@ def main() -> None:
         assert "/gap_cards/" in srv_src and "EKSIK_CEKIM_KARTLARI.html" in srv_src
         assert "SCENE_TYPE = \"AUTO\"" in nb_code and "object_segment.py" in nb_code and "visual_gap_cards.py" in nb_code
         record("v60_sota_mcmc_pose_bilagrid_gapcards_model", True, f"{torch_detail}, bottle GrabCut fg={seg_rep['median_fg_pct']}%, black/white Turkish gap card, MEKAN/MODEL UI & PC routes")
+
+        # v6.1 SuperSplat Visual Forensics Fixes: repair_ply + FULL_OPENCV->PINHOLE mask warp + MCMC/aniso/SH0 gamut + pose-opt eval
+        from repair_ply import repair_ply as _repair_ply
+        from metric_scale import _read_ply_vertices as _rpv, _write_ply_vertices as _wpv
+
+        bad_ply = tp / "bad_supersplat.ply"
+        fixed_ply = tp / "fixed_supersplat.ply"
+        props_t = ["x", "y", "z", "nx", "ny", "nz", "f_dc_0", "f_dc_1", "f_dc_2"] + [f"f_rest_{i}" for i in range(6)] + ["opacity", "scale_0", "scale_1", "scale_2", "rot_0", "rot_1", "rot_2", "rot_3"]
+        n_t = 120
+        rng_t = np.random.default_rng(7)
+        arr_t = np.zeros((n_t, len(props_t)), dtype=np.float32)
+        it = {nm: i for i, nm in enumerate(props_t)}
+        arr_t[:, it["x"]] = rng_t.normal(0, 1, n_t)
+        arr_t[:, it["y"]] = rng_t.normal(0, 1, n_t)
+        arr_t[:, it["z"]] = rng_t.normal(0, 1, n_t)
+        # Inject exact SuperSplat corridor defects: negative SH0, hot SH0, huge f_rest spikes, bad/zero quats, bloated scale
+        arr_t[:, it["f_dc_0"]] = -4.0
+        arr_t[0:10, it["f_dc_1"]] = 4.0
+        arr_t[:, it["f_rest_0"]] = 2.0
+        arr_t[:, it["opacity"]] = 2.5
+        arr_t[:, it["scale_0"]] = -3.0
+        arr_t[:, it["scale_1"]] = -3.0
+        arr_t[:, it["scale_2"]] = -3.0
+        arr_t[0, it["scale_0"]] = 4.0
+        arr_t[:, it["rot_0"]] = 2.3
+        arr_t[5, [it["rot_0"], it["rot_1"], it["rot_2"], it["rot_3"]]] = 0.0
+        arr_t[6, it["x"]] = float("nan")
+        _wpv(bad_ply, props_t, arr_t)
+        rr = _repair_ply(bad_ply, fixed_ply, yup=False)
+        assert rr["dropped_invalid_or_invisible"] == 1 and rr["quats_normalized"] >= 115, rr
+        assert rr["sh0_negative_clamped"] >= 115 and rr["sh0_hot_clamped"] == 9 and rr["sh_rest_spikes_capped"] >= 115, rr
+        p_fx, n_fx, a_fx = _rpv(fixed_ply)
+        q_fx = a_fx[:, [it[k] for k in ("rot_0", "rot_1", "rot_2", "rot_3")]]
+        qn_fx = np.linalg.norm(q_fx, axis=1)
+        assert np.allclose(qn_fx, 1.0, atol=1e-5), f"Quats not unit after repair_ply: [{qn_fx.min()}, {qn_fx.max()}]"
+        rgb_fx = 0.5 + 0.28209479177387814 * a_fx[:, [it["f_dc_0"], it["f_dc_1"], it["f_dc_2"]]]
+        assert float(rgb_fx.min()) >= -1e-5 and float(rgb_fx.max()) <= 1.021, f"SH0 gamut leak: [{rgb_fx.min()}, {rgb_fx.max()}]"
+        fr_fx = np.linalg.norm(a_fx[:, [it[f"f_rest_{i}"] for i in range(6)]], axis=1)
+        assert float(fr_fx.max()) <= 0.451, f"f_rest spike leak: {fr_fx.max()}"
+
+        # Verify train_3dgs.py & all 4 notebooks carry v6.1 fixes
+        assert "elif args.opacity_entropy > 0 and step >= 500:" in t3_src, "opacity_entropy still colliding with MCMC!"
+        assert "aniso_cap = 5.0 if is_object_mode else 6.5" in t3_src
+        assert "vm_ev = apply_pose_delta(" in t3_src, "eval still using unrefined viewmats!"
+        assert "torch.relu(-rgb_dc).mean()" in t3_src
+        assert "repair_ply.py" in nb_code
+        for nb_name in ("ODA_3DGS_L4.ipynb", "FEEDFORWARD_360_L4.ipynb", "Hibrit_3D_L4.ipynb"):
+            assert "repair_ply.py" in (ROOT / "colab" / nb_name).read_text(encoding="utf-8"), f"{nb_name} missing repair_ply.py!"
+        record("v61_supersplat_ply_audit_fixes", True, f"repair_ply fixed quats={rr['quats_normalized']}, negSH0={rr['sh0_negative_clamped']}, SHspikes={rr['sh_rest_spikes_capped']}, FULL_OPENCV mask warp, MCMC entropy decoupled, aniso 6.5, pose-opt eval, 4/4 notebooks synced")
 
     # 5) Collect real local artifacts summary if present
     artifact_rows = []

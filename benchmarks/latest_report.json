@@ -2,7 +2,7 @@
   {
     "check": "py_compile",
     "ok": true,
-    "detail": "44 Python files"
+    "detail": "45 Python files"
   },
   {
     "check": "colab_notebooks",
@@ -133,5 +133,10 @@
     "check": "v60_sota_mcmc_pose_bilagrid_gapcards_model",
     "ok": true,
     "detail": "SE(3) ortho+zero-mean, Bilagrid identity+zero-mean+TV, PGSR normal (0.0000 vs 0.530), bottle GrabCut fg=14.8%, black/white Turkish gap card, MEKAN/MODEL UI & PC routes"
+  },
+  {
+    "check": "v61_supersplat_ply_audit_fixes",
+    "ok": true,
+    "detail": "repair_ply fixed quats=119, negSH0=119, SHspikes=119, FULL_OPENCV mask warp, MCMC entropy decoupled, aniso 6.5, pose-opt eval, 4/4 notebooks synced"
   }
 ]

@@ -2,7 +2,7 @@
 
 | Kontrol | Durum | Detay |
 |---|---|---|
-| `py_compile` | ✅ | 44 Python files |
+| `py_compile` | ✅ | 45 Python files |
 | `colab_notebooks` | ✅ | 4 notebooks valid JSON |
 | `js_syntax` | ✅ | 4 JS files |
 | `metric_scale_ransac` | ✅ | RMSE=0.0 cm, inliers=120 |
@@ -29,6 +29,7 @@
 | `v57_corridor_pipeline_guards` | ✅ | 50Hz antibanding, 160x120 chroma+dir-blur vision.js, Visual-Loop+8deg tri, halo-free enhance (flat std 0.0->0.0), corridor TSDF & median-axis pruner |
 | `v58_drift_brightness_sync_guards` | ✅ | Zero-mean exposure, unit quats, mask-safe SSIM, --random-bg, undistort-synced Colab (auto-steps/2400/absgrad), 4/4 notebooks AST OK, clock-direction coverage advisor |
 | `v60_sota_mcmc_pose_bilagrid_gapcards_model` | ✅ | SE(3) ortho+zero-mean, Bilagrid identity+zero-mean+TV, PGSR normal (0.0000 vs 0.530), bottle GrabCut fg=14.8%, black/white Turkish gap card, MEKAN/MODEL UI & PC routes |
+| `v61_supersplat_ply_audit_fixes` | ✅ | repair_ply fixed quats=119, negSH0=119, SHspikes=119, FULL_OPENCV mask warp, MCMC entropy decoupled, aniso 6.5, pose-opt eval, 4/4 notebooks synced |
 
 ## Yerel Gerçek Veri Sonuçları
 
