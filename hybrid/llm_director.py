@@ -57,8 +57,9 @@ SYSTEM_PROMPT_PLAN = (
     '  "capture_actions_tr": ["short Turkish action 1", ...]\n'
     "}\n"
     "Rules: Never invent walls or artifacts when heritage_strict is true (always use honest_label). "
-    "For elongated corridors, blank walls, or ceiling deficit, favor mcmc, pose_opt=true, bilagrid=true, "
-    "use_seed_densify=true, normal_reg>=0.015, and steps>=20000."
+    "When scene_type is 'space' and risks include blank_walls_risk, severe_ceiling_deficit, elongated_corridor, "
+    "or dark_region_deficit, ALWAYS set use_depth_prior=true, use_seed_densify=true, mcmc, pose_opt=true, "
+    "bilagrid=true, normal_reg>=0.015, and steps>=18000."
 )
 
 SYSTEM_PROMPT_CRITIC = (
@@ -334,6 +335,18 @@ def validate_director_plan(raw_plan: dict[str, Any], ctx: dict[str, Any]) -> dic
         portal_mode = "honest_label"
         overrides.append("heritage_strict=True -> optional_inpaint engellendi, honest_label zorlandi")
 
+    use_seed_val = bool(p.get("use_seed_densify", base["use_seed_densify"]))
+    use_depth_val = bool(p.get("use_depth_prior", base["use_depth_prior"]))
+    risks = set(ctx.get("risk_flags") or [])
+    geom_risks = {"blank_walls_risk", "severe_ceiling_deficit", "elongated_corridor", "dark_region_deficit"}
+    if scene_type == "space" and (risks & geom_risks):
+        if not use_depth_val:
+            use_depth_val = True
+            overrides.append("interior_space_risk -> use_depth_prior=True zorlandi (duvar/tavan cokmesi onlenir)")
+        if not use_seed_val:
+            use_seed_val = True
+            overrides.append("interior_space_risk -> use_seed_densify=True zorlandi (bos duvar tohumu korunur)")
+
     actions_raw = p.get("capture_actions_tr")
     actions = [str(x).strip()[:180] for x in actions_raw[:5]] if isinstance(actions_raw, list) else base["capture_actions_tr"]
 
@@ -349,8 +362,8 @@ def validate_director_plan(raw_plan: dict[str, Any], ctx: dict[str, Any]) -> dic
         "flat_wall_reg": _clamp_float("flat_wall_reg", 0.0, 0.04),
         "aniso_cap": _clamp_float("aniso_cap", 4.0, 12.0),
         "sh_degree": _clamp_int("sh_degree", 1, 3),
-        "use_seed_densify": bool(p.get("use_seed_densify", base["use_seed_densify"])),
-        "use_depth_prior": bool(p.get("use_depth_prior", base["use_depth_prior"])),
+        "use_seed_densify": use_seed_val,
+        "use_depth_prior": use_depth_val,
         "portal_cap_mode": portal_mode,
         "reasoning_tr": str(p.get("reasoning_tr") or base["reasoning_tr"]).strip()[:420],
         "capture_actions_tr": actions,

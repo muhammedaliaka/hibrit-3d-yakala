@@ -298,8 +298,8 @@ if LLM_API_BASE.strip():
     _llm_api_args += f' --api-base "{LLM_API_BASE.strip()}"'
 if LLM_API_MODEL.strip():
     _llm_api_args += f' --api-model "{LLM_API_MODEL.strip()}"'
-_prev_cand = Path('/content/depth_preview.jpg') if Path('/content/depth_preview.jpg').is_file() else (Path('/content/smart_enhance_preview.jpg') if Path('/content/smart_enhance_preview.jpg').is_file() else None)
-_img_arg = f' --preview-image "{_prev_cand}"' if (_prev_cand is not None and LLM_MODE in ("local_4bit", "openai_compat")) else ""
+_prev_cand = Path('/content/smart_enhance_preview.jpg') if Path('/content/smart_enhance_preview.jpg').is_file() else (Path('/content/depth_preview.jpg') if Path('/content/depth_preview.jpg').is_file() else None)
+_img_arg = f' --preview-image "{_prev_cand}"' if (_prev_cand is not None and LLM_MODE in ("auto", "local_4bit", "openai_compat")) else ""
 !python /content/hibrit/hybrid/llm_director.py plan --context "{CTX_PATH}" --backend {LLM_MODE} {_llm_api_args} {_img_arg} --out "{PLAN_PATH}"
 
 # LLM planındaki sınırlı/doğrulanmış parametreleri eğitime bağla (kullanıcı 0'dan farklı manuel değer girerse onu koru)
