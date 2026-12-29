@@ -1045,10 +1045,22 @@ def train(args) -> None:
                 renders, alphas, info = rasterization(**r_kw)
             except Exception as exc:
                 if use_packed and step == start_step:
-                    print(f"[packed] devre disi birakildi ({exc}), packed=False devam ediliyor.")
-                    use_packed = False
-                    r_kw["packed"] = False
-                    renders, alphas, info = rasterization(**r_kw)
+                    if need_ed and bg_t is not None and "[1, 4]" in str(exc):
+                        try:
+                            r_kw["backgrounds"] = torch.cat([bg_t, torch.zeros((1, 1), device=device)], dim=-1)
+                            renders, alphas, info = rasterization(**r_kw)
+                            print("[packed] RGB+ED 4ch background uyarlandi, packed=True aktif!")
+                        except Exception as exc2:
+                            print(f"[packed] devre disi birakildi ({exc2}), packed=False devam ediliyor.")
+                            use_packed = False
+                            r_kw["packed"] = False
+                            r_kw["backgrounds"] = bg_t
+                            renders, alphas, info = rasterization(**r_kw)
+                    else:
+                        print(f"[packed] devre disi birakildi ({exc}), packed=False devam ediliyor.")
+                        use_packed = False
+                        r_kw["packed"] = False
+                        renders, alphas, info = rasterization(**r_kw)
                 else:
                     raise
         strategy.step_pre_backward(params, optimizers, state, step, info)
@@ -1120,10 +1132,14 @@ def train(args) -> None:
             d_cam = torch.cdist(params["means"], sub_cams).min(dim=1).values
             pen = torch.relu(1.0 - d_cam / free_space_r)
             loss = loss + 2.0 * (op_sig * pen).mean()
-        # MCMC requires gentle opacity + scale L1 pressure to relocate dead Gaussians into dark/missing zones!
+        # MCMC requires GENTLE opacity + scale L1 only during relocation (<78% steps)!
+        # Over-regularizing opacity at 0.01 across all steps crushes median op to ~0.13 and causes holes on prune!
         # Do NOT run opacity_entropy alongside MCMC (entropy slams 69%+ of splats to op==1.0 and blocks relocation!).
         if use_mcmc:
-            loss = loss + 0.01 * op_sig.mean() + 0.01 * sc_exp.mean()
+            if step < int(eff_steps * 0.78):
+                loss = loss + 0.0015 * op_sig.mean() + 0.005 * sc_exp.mean()
+            else:
+                loss = loss + 0.001 * sc_exp.mean()
         elif args.opacity_entropy > 0 and step >= 500:
             loss = loss + args.opacity_entropy * (op_sig * (1.0 - op_sig)).mean()
         # SH0 gamut lock + gentle SH_rest damping: prevents negative-RGB pitch-black splats & angle flashes!
@@ -1191,23 +1207,37 @@ def train(args) -> None:
     ply_path = out / "ODA_3DGS_MODELI.ply"
     n_final = export_ply(params, ply_path)
 
-    # Auto-prune invisible ghost floaters (opacity < 0.05) & extreme bloated blobs into ODA_3DGS_TEMIZ.ply
+    # Auto-prune invisible ghost floaters & extreme bloated blobs into ODA_3DGS_TEMIZ.ply.
+    # Under MCMC, use gentler opacity threshold (0.015) with an adaptive safeguard so walls never get holes!
     clean_ply_path = out / "ODA_3DGS_TEMIZ.ply"
     prune_stats = None
+    eff_prune_op = 0.015 if use_mcmc else 0.05
     if not args.no_prune:
         try:
             from prune_ply import prune_ply
             prune_stats = prune_ply(
                 ply_path,
                 clean_ply_path,
-                min_opacity=0.05,
+                min_opacity=eff_prune_op,
                 max_scale_mult=18.0,
                 max_aniso=35.0,
                 cam_centers=cam_centers_np,
                 free_space_radius=free_space_r,
                 remove_islands=True,
             )
-            print(f"[prune] {prune_stats['in_mb']} MB -> {prune_stats['out_mb']} MB (-{prune_stats['removed_pct']}%, {prune_stats['removed']:,} hayalet/igne/bosluk-floaters silindi)")
+            if prune_stats["removed_pct"] > 50.0 and eff_prune_op > 0.008:
+                eff_prune_op = 0.008
+                prune_stats = prune_ply(
+                    ply_path,
+                    clean_ply_path,
+                    min_opacity=eff_prune_op,
+                    max_scale_mult=18.0,
+                    max_aniso=35.0,
+                    cam_centers=cam_centers_np,
+                    free_space_radius=free_space_r,
+                    remove_islands=True,
+                )
+            print(f"[prune] (min_op={eff_prune_op}) {prune_stats['in_mb']} MB -> {prune_stats['out_mb']} MB (-{prune_stats['removed_pct']}%, {prune_stats['removed']:,} hayalet/igne/bosluk-floaters silindi)")
         except Exception as exc:
             print(f"[prune] atlandi: {exc}")
 
@@ -1220,7 +1250,7 @@ def train(args) -> None:
         opac_sig = torch.sigmoid(params["opacities"])
         sc_exp = torch.exp(params["scales"])
         med_sc_t = sc_exp.max(dim=1).values.median()
-        keep_mask = (opac_sig >= 0.05) & (sc_exp.max(dim=1).values <= med_sc_t * 18.0)
+        keep_mask = (opac_sig >= eff_prune_op) & (sc_exp.max(dim=1).values <= med_sc_t * 18.0)
         for i in range(n_img):
             gt = gt_all[i].float()[None] / 255.0
             vm_ev = apply_pose_delta(viewmats_t[i], delta_rot, delta_trans, i, scene_scale)[None] if pose_opt is not None else viewmats_t[i : i + 1]

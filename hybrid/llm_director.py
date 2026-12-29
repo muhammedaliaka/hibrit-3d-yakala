@@ -199,10 +199,11 @@ def ensure_hf_cache_dir() -> Path:
 
 
 def _extract_json_object(text: str) -> dict[str, Any] | None:
-    """Safely parse the first JSON object even if a small 4-bit LLM wraps it in prose/fences."""
+    """Safely parse the first JSON object even if a small 4-bit LLM wraps it in prose/think/fences."""
     if not text:
         return None
-    cleaned = re.sub(r"```(?:json)?", "", text).strip()
+    cleaned = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL | re.IGNORECASE)
+    cleaned = re.sub(r"```(?:json)?", "", cleaned).strip()
     try:
         obj = json.loads(cleaned)
         return obj if isinstance(obj, dict) else None
@@ -540,6 +541,8 @@ class Local4BitDirector:
         self.tokenizer = None
         self.tier: dict[str, Any] = {}
         self.is_vision = False
+        self.loaded_model_id: str | None = None
+        self.load_fallback_note: str | None = None
 
     def load(self) -> dict[str, Any]:
         mem = probe_memory()
@@ -576,8 +579,11 @@ class Local4BitDirector:
                     low_cpu_mem_usage=True,
                 ).eval()
                 self.is_vision = True
+                self.loaded_model_id = mid
+                self.load_fallback_note = None
                 return {"loaded": mid, "vision": True, "hf_cache": str(cache_dir), "mem_after": probe_memory()}
             except Exception as exc:
+                self.load_fallback_note = f"{mid} load failed ({exc}); fell back to {self.tier['fallback_text_model']}"
                 print(f"[llm-4bit] InternVL3.5-14B-HF yuklenemedi ({exc}), Qwen3-14B 4-bit metin modeline geciliyor...")
                 mid = self.tier["fallback_text_model"]
 
@@ -591,6 +597,7 @@ class Local4BitDirector:
             low_cpu_mem_usage=True,
         ).eval()
         self.is_vision = False
+        self.loaded_model_id = mid
         return {"loaded": mid, "vision": False, "hf_cache": str(cache_dir), "mem_after": probe_memory()}
 
     def generate_json(self, system_prompt: str, user_text: str, image_path: Path | None = None) -> dict[str, Any]:
@@ -694,7 +701,10 @@ def run_director(
         try:
             director.load()
             raw_out = director.generate_json(sys_p, prompt_json, preview_image)
-            used_backend = f"local_4bit:{director.tier.get('model_id')}"
+            actual_mid = director.loaded_model_id or director.tier.get("model_id")
+            used_backend = f"local_4bit:{actual_mid}"
+            if director.load_fallback_note:
+                fallback_note = director.load_fallback_note
         except Exception as exc:
             fallback_note = f"local_4bit unavailable ({exc}); fell back to deterministic rules"
         finally:
