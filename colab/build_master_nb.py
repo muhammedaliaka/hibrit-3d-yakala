@@ -269,12 +269,21 @@ USE_RANDOM_BG = True #@param {type:"boolean"}
 # LLM_MODE="local_4bit" -> L4'te (18 GB VRAM sınırı, ~10 GB 4-bit NF4) planı üretir, zlib önbelleğe yazar,
 # SONRA GPU VRAM'i tamamen boşaltır — train_3dgs.py TÜM 22 GB VRAM'i alır! (HF ağırlıkları Drive/hf_cache içinde saklanır.)
 if LLM_MODE == "local_4bit" or (LLM_MODE == "auto" and not LLM_API_BASE.strip()):
-    if Path('/content/drive/MyDrive').is_dir():
+    if Path('/content/drive/MyDrive').is_dir() and shutil.disk_usage('/content/drive/MyDrive').free >= 38 * (1024**3):
         os.environ['HF_HOME'] = '/content/drive/MyDrive/hf_cache'
         Path('/content/drive/MyDrive/hf_cache').mkdir(parents=True, exist_ok=True)
-    !pip install -q --no-warn-conflicts "transformers>=4.52.1" bitsandbytes accelerate timm pillow
+    else:
+        os.environ['HF_HOME'] = '/content/hf_cache'
+        Path('/content/hf_cache').mkdir(parents=True, exist_ok=True)
+    !pip install -q --no-warn-conflicts "transformers>=4.55.0" bitsandbytes accelerate timm pillow
 CTX_PATH = OUT_3DGS / 'scene_context.json'
 PLAN_PATH = OUT_3DGS / 'director_plan.json'
+# Ön-tarama: eksik görsel kartlarını planlama ÖNCESİ çıkar ki 14B LLM tüm karanlık/boş hücreleri görerek karar versin!
+if not (RECON_DIR / 'visual_gap_cards' / 'gap_cards_report.json').is_file():
+    try:
+        !python /content/hibrit/hybrid/visual_gap_cards.py --recon-dir "{RECON_DIR}" --scene-type {RESOLVED_SCENE} --max-cards 6
+    except Exception:
+        pass
 _ctx_extra = ""
 if MAX_WALL_SPAN_M and float(MAX_WALL_SPAN_M) > 0:
     _ctx_extra += f" --max-span-m {float(MAX_WALL_SPAN_M)}"

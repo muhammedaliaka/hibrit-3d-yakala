@@ -180,7 +180,14 @@ def ensure_hf_cache_dir() -> Path:
         return p
     drive_root = Path("/content/drive/MyDrive")
     if drive_root.is_dir():
-        p = drive_root / "hf_cache"
+        try:
+            import shutil
+            if shutil.disk_usage(drive_root).free >= 38 * (1024**3):
+                p = drive_root / "hf_cache"
+            else:
+                p = Path("/content/hf_cache")
+        except Exception:
+            p = Path("/content/hf_cache")
     elif Path("/content").is_dir():
         p = Path("/content/hf_cache")
     else:
@@ -546,7 +553,7 @@ class Local4BitDirector:
             try:
                 from transformers import AutoModelForImageTextToText, AutoProcessor
 
-                self.processor = AutoProcessor.from_pretrained(mid, trust_remote_code=True)
+                self.processor = AutoProcessor.from_pretrained(mid)
                 self.model = AutoModelForImageTextToText.from_pretrained(
                     mid,
                     quantization_config=qcfg,
@@ -554,7 +561,6 @@ class Local4BitDirector:
                     max_memory=max_mem,
                     offload_folder=str(offload_dir),
                     low_cpu_mem_usage=True,
-                    trust_remote_code=True,
                 ).eval()
                 self.is_vision = True
                 return {"loaded": mid, "vision": True, "hf_cache": str(cache_dir), "mem_after": probe_memory()}
@@ -562,7 +568,7 @@ class Local4BitDirector:
                 print(f"[llm-4bit] InternVL3.5-14B-HF yuklenemedi ({exc}), Qwen3-14B 4-bit metin modeline geciliyor...")
                 mid = self.tier["fallback_text_model"]
 
-        self.tokenizer = AutoTokenizer.from_pretrained(mid, trust_remote_code=True)
+        self.tokenizer = AutoTokenizer.from_pretrained(mid)
         self.model = AutoModelForCausalLM.from_pretrained(
             mid,
             quantization_config=qcfg,
@@ -570,7 +576,6 @@ class Local4BitDirector:
             max_memory=max_mem,
             offload_folder=str(offload_dir),
             low_cpu_mem_usage=True,
-            trust_remote_code=True,
         ).eval()
         self.is_vision = False
         return {"loaded": mid, "vision": False, "hf_cache": str(cache_dir), "mem_after": probe_memory()}

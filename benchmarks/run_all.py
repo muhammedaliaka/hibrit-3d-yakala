@@ -600,7 +600,7 @@ def main() -> None:
         pr_src = (ROOT / "hybrid" / "prune_ply.py").read_text(encoding="utf-8")
         nc_src = (ROOT / "android_apk" / "src" / "com" / "hibrit3d" / "yakala" / "NativeCamera2Controller.java").read_text(encoding="utf-8")
         assert "const W = 160;" in vis_src and "motionBlur" in vis_src and "ch: 5" in vis_src and "earlier.length / 16" in vis_src
-        assert "yakala-3d-v17" in sw_src
+        assert "yakala-3d-v18" in sw_src
         assert "CONTROL_AE_ANTIBANDING_MODE_50HZ" in nc_src
         assert "init_min_tri_angle = 8.0" in rvl_src and "Visual-Loop" in rvl_src
         assert "aspect > 2.2" in tsdf_src and "vox_size * 2.6" in tsdf_src
@@ -982,7 +982,7 @@ def main() -> None:
         assert "AutoModelForImageTextToText" in (ROOT / "hybrid" / "llm_director.py").read_text(encoding="utf-8")
         assert "rights_arr @ up_unit" in (ROOT / "hybrid" / "scene_context.py").read_text(encoding="utf-8")
         assert "director_summary" in srv_src and "director_critic.json" in srv_src
-        assert "timm" in nb_code and "hf_cache" in nb_code
+        assert "timm" in nb_code and "hf_cache" in nb_code and "transformers>=4.55.0" in nb_code and "38 * (1024**3)" in nb_code
         record("v64_internvl35_14b_hf_and_gap_fixes", True, "InternVL3_5-14B-HF (AutoModelForImageTextToText) + Qwen3-14B fallback, critic retry_patch clamped, true image-plane roll check, HF Drive cache, PC director badge")
 
     # 5) Collect real local artifacts summary if present
