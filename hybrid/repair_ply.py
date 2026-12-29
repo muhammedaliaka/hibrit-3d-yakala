@@ -117,13 +117,24 @@ def repair_ply(
     dst_ply: Path,
     sparse_dir: Path | None = None,
     yup: bool = True,
+    target_frame: str = "yup",
     floor_to_ceiling_m: float = 0.0,
-    max_sh_rest_norm: float = 0.45,
+    max_sh_rest_norm: float = 0.28,
     cap_bloated_scales: bool = True,
+    max_aniso_clamp: float = 8.0,
+    min_scale_ratio: float = 1e-4,
     min_rgb_floor: float = 0.0,
     max_rgb_ceil: float = 1.02,
     drop_zero_alpha: float = 0.02,
 ) -> dict:
+    """Repair 3DGS PLY for SuperSplat/WebGL2.
+
+    `target_frame`:
+      - `"ydown"`: Gravity-leveled OpenCV/INRIA Y-down (floor Y=0, ceiling -Y).
+                   MATCHES SuperSplat v3.10.2's automatic Rotation(0,0,180) on .ply import
+                   so the corridor opens 100% RIGHT-SIDE-UP, unmirrored, floor on Y=0!
+      - `"yup"`  : Standard Three.js / PlayCanvas Viewer Y-up (floor Y=0, ceiling +Y).
+    """
     props, n_in, arr = _read_ply_vertices(src_ply)
     idx = {nm: i for i, nm in enumerate(props)}
 
@@ -174,23 +185,38 @@ def repair_ply(
             fr[hot] *= (max_sh_rest_norm / np.maximum(fr_n[hot], 1e-8))[:, None]
             arr[:, rest_cols] = fr.astype(np.float32)
 
-    # 4) Cap extreme bloated cloud axes (p99.5 * 1.25 ceiling, keeps room walls completely intact)
+    # 4) Cap extreme bloated cloud axes (p99.0 * 1.15) AND tame razor-thin hair/needle spikes (anisotropy <= max_aniso_clamp)!
     n_capped_scale = 0
+    n_tamed_needles = 0
     sc_cols = [idx.get(k) for k in ("scale_0", "scale_1", "scale_2")]
     if cap_bloated_scales and all(c is not None for c in sc_cols):
         sc_log = arr[:, sc_cols].astype(np.float64)
         sc_max = sc_log.max(axis=1)
-        cap_log = float(np.percentile(sc_max, 99.5)) + math.log(1.25)
+        cap_log = float(np.percentile(sc_max, 99.0)) + math.log(1.15)
         over = sc_log > cap_log
         n_capped_scale = int(over.any(axis=1).sum())
         if n_capped_scale:
-            arr[:, sc_cols] = np.minimum(sc_log, cap_log).astype(np.float32)
+            sc_log = np.minimum(sc_log, cap_log)
+        if max_aniso_clamp > 1.0:
+            cur_max = sc_log.max(axis=1, keepdims=True)
+            floor_aniso = cur_max - math.log(max_aniso_clamp)
+            needle = sc_log < floor_aniso
+            n_tamed_needles = int(needle.any(axis=1).sum())
+            sc_log = np.maximum(sc_log, floor_aniso)
+        if min_scale_ratio > 0:
+            med_span = float(np.exp(np.median(sc_log.max(axis=1))))
+            min_log = math.log(max(1e-6, med_span * min_scale_ratio * 20.0))
+            sc_log = np.maximum(sc_log, min_log)
+        arr[:, sc_cols] = sc_log.astype(np.float32)
 
-    # 5) Optional gravity leveling + Y-up conversion for SuperSplat (works EVEN WITHOUT metric height!)
+    # 5) Optional gravity leveling + 3D RANSAC floor-plane alignment!
+    #    - target_frame="ydown" -> OpenCV/INRIA Y-down (floor Y=0, ceiling -Y): matches SuperSplat auto Z=180!
+    #    - target_frame="yup"   -> Three.js / WebGL2 Y-up (floor Y=0, ceiling +Y)
     tilt_deg = 0.0
     leveled = False
     scale_applied = 1.0
     floor_info = None
+    eff_frame = target_frame if target_frame in ("yup", "ydown") else ("yup" if yup else "ydown")
     if yup and sparse_dir is not None and sparse_dir.is_dir():
         import pycolmap as pc
 
@@ -207,13 +233,12 @@ def repair_ply(
             s_arg = float(floor_to_ceiling_m) if floor_to_ceiling_m > 0 else 0.0
             s_fix = 0.0 if s_arg > 0 else 1.0
             s_fac, up_v, _ = compute_scale_from_points(pts, cam_mats, floor_to_ceiling_m=s_arg, scale_factor=s_fix)
-            # Stage A: rough rotation from camera UP prior (eliminates 180 deg flip)
+            # First ALWAYS solve in canonical Y-up so RANSAC floor fit is clean, then optionally R_z(180) to Y-down!
             target_up = np.array([0.0, 1.0, 0.0], dtype=np.float64)
             R_rough = rodrigues_align(up_v, target_up)
             ix = [idx["x"], idx["y"], idx["z"]]
             xyz_rough = (arr[:, ix].astype(np.float64) * s_fac) @ R_rough.T
 
-            # Stage B: TRUE 3D RANSAC floor-plane normal fit (removes residual ~9 deg walking/pitch tilt!)
             R_total = R_rough
             if "opacity" in idx:
                 op = 1.0 / (1.0 + np.exp(-np.clip(arr[:, idx["opacity"]], -30.0, 30.0)))
@@ -228,11 +253,6 @@ def repair_ply(
 
             tilt_deg = math.degrees(math.acos(max(-1.0, min(1.0, float(np.dot(up_v, target_up))))))
             xyz = (arr[:, ix].astype(np.float64) * s_fac) @ R_total.T
-            if all(c is not None for c in q_cols):
-                q_rot = rotmat_to_quat_wxyz(R_total)
-                arr[:, q_cols] = quat_left_mul_wxyz(q_rot, arr[:, q_cols].astype(np.float64))
-
-            # Center X/Z and snap the dead-flat RANSAC carpet floor plane straight to Y = 0.000!
             pts_lvl = (pts * s_fac) @ R_total.T
             xyz[:, 0] -= float(np.median(pts_lvl[:, 0]))
             xyz[:, 2] -= float(np.median(pts_lvl[:, 2]))
@@ -241,12 +261,24 @@ def repair_ply(
                 op = 1.0 / (1.0 + np.exp(-np.clip(arr[:, idx["opacity"]], -30.0, 30.0)))
                 solid = xyz[op >= 0.35]
                 if len(solid) >= 100:
-                    # Pick floor plane in the lower 28% band directly (never skewed by stray below-floor blobs!)
                     tol_y = 0.04 if s_arg > 0 else max(0.03, float(np.percentile(solid[:, 1], 95) - np.percentile(solid[:, 1], 5)) * 0.014)
                     fy, rmse_cm, n_inl = ransac_floor_plane_y(solid, tol=tol_y)
                     floor_y = fy
                     floor_info = {**(floor_info or {}), "shift_y": round(-fy, 4), "rmse_cm": rmse_cm, "inliers": n_inl}
             xyz[:, 1] -= floor_y
+
+            # Convert to SuperSplat/INRIA Y-down by applying proper right-handed R_z(180) = diag(-1, -1, +1)
+            # When SuperSplat imports with default Rotation(0, 0, 180), R_z(180)*R_z(180) = I -> PERFECT Y-UP ON Y=0!
+            if eff_frame == "ydown":
+                Rz180 = np.diag([-1.0, -1.0, 1.0])
+                R_out = Rz180 @ R_total
+                xyz = xyz @ Rz180.T
+            else:
+                R_out = R_total
+
+            if all(c is not None for c in q_cols):
+                q_rot = rotmat_to_quat_wxyz(R_out)
+                arr[:, q_cols] = quat_left_mul_wxyz(q_rot, arr[:, q_cols].astype(np.float64))
             arr[:, ix] = xyz.astype(np.float32)
             if abs(s_fac - 1.0) > 1e-6 and all(c is not None for c in sc_cols):
                 arr[:, sc_cols] += math.log(s_fac)
@@ -263,7 +295,9 @@ def repair_ply(
         "sh0_hot_clamped": n_hot_sh0,
         "sh_rest_spikes_capped": n_capped_sh,
         "bloated_scales_capped": n_capped_scale,
-        "gravity_leveled_yup": leveled,
+        "needle_spikes_tamed": n_tamed_needles,
+        "gravity_leveled_yup": leveled and eff_frame == "yup",
+        "target_frame": eff_frame,
         "tilt_corrected_deg": round(tilt_deg, 2),
         "scale_applied": scale_applied,
         "floor_ransac": floor_info,
@@ -273,13 +307,15 @@ def repair_ply(
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="SuperSplat safety repair & Y-up gravity leveler for 3DGS .ply")
+    ap = argparse.ArgumentParser(description="SuperSplat safety repair & 3D-RANSAC gravity leveler for 3DGS .ply")
     ap.add_argument("src_ply", type=Path)
     ap.add_argument("dst_ply", type=Path)
-    ap.add_argument("--sparse", type=Path, default=None, help="COLMAP sparse/0 (opsiyonel Y-up duzleme icin)")
+    ap.add_argument("--sparse", type=Path, default=None, help="COLMAP sparse/0 (opsiyonel yercekimi duzleme icin)")
+    ap.add_argument("--target-frame", choices=["ydown", "yup"], default="ydown", help="ydown=SuperSplat auto Z=180 uyumlu (varsayilan), yup=Three.js/PlayCanvas")
     ap.add_argument("--no-yup", action="store_true")
     ap.add_argument("--floor-to-ceiling-m", type=float, default=0.0)
-    ap.add_argument("--max-sh-rest", type=float, default=0.45)
+    ap.add_argument("--max-sh-rest", type=float, default=0.28)
+    ap.add_argument("--max-aniso", type=float, default=8.0)
     ap.add_argument("--report", type=Path, default=None)
     args = ap.parse_args()
 
@@ -288,8 +324,10 @@ def main() -> None:
         args.dst_ply.resolve(),
         sparse_dir=args.sparse.resolve() if args.sparse else None,
         yup=not args.no_yup,
+        target_frame=args.target_frame,
         floor_to_ceiling_m=args.floor_to_ceiling_m,
         max_sh_rest_norm=args.max_sh_rest,
+        max_aniso_clamp=args.max_aniso,
     )
     if args.report:
         args.report.parent.mkdir(parents=True, exist_ok=True)

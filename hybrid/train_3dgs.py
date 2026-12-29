@@ -902,7 +902,11 @@ def train(args) -> None:
             loss = loss + args.opacity_entropy * (op_s * (1.0 - op_s)).mean()
         # SH0 gamut lock + gentle SH_rest damping: prevents negative-RGB pitch-black splats & angle flashes!
         rgb_dc = 0.5 + C0 * params["sh0"]
-        loss = loss + 0.02 * (torch.relu(-rgb_dc).mean() + torch.relu(rgb_dc - 1.02).mean()) + 1e-4 * params["shN"].pow(2).mean()
+        loss = loss + 0.02 * (torch.relu(-rgb_dc).mean() + torch.relu(rgb_dc - 1.02).mean()) + 3e-4 * params["shN"].pow(2).mean()
+        # Prevent microscopic pixel-shredding hair/needle splats (SuperSplat Data Panel showed 1.5e-5!)
+        if step >= 500:
+            min_sc_floor = max(1e-5, 2e-4 * float(scene_scale))
+            loss = loss + 0.01 * torch.relu(math.log(min_sc_floor) - params["scales"]).mean()
         if bilagrid is not None and step >= 300:
             loss = loss + 1e-2 * bilagrid.tv_loss(idx)
         elif exp_opt is not None:

@@ -138,5 +138,10 @@
     "check": "v61_supersplat_ply_audit_fixes",
     "ok": true,
     "detail": "repair_ply fixed quats=119, negSH0=119, SHspikes=119, FULL_OPENCV mask warp, MCMC entropy decoupled, aniso 6.5, pose-opt eval, 4/4 notebooks synced"
+  },
+  {
+    "check": "v62_supersplat_z180_convention_and_spikes",
+    "ok": true,
+    "detail": "target_frame=ydown cancels SuperSplat Z=180° (det=+1, floor Y=0, ceil +2.7), needle spikes tamed (40/40, max aniso=8.00), SH_rest<=0.28, train_3dgs min_scale floor"
   }
 ]

@@ -30,6 +30,7 @@
 | `v58_drift_brightness_sync_guards` | ✅ | Zero-mean exposure, unit quats, mask-safe SSIM, --random-bg, undistort-synced Colab (auto-steps/2400/absgrad), 4/4 notebooks AST OK, clock-direction coverage advisor |
 | `v60_sota_mcmc_pose_bilagrid_gapcards_model` | ✅ | SE(3) ortho+zero-mean, Bilagrid identity+zero-mean+TV, PGSR normal (0.0000 vs 0.530), bottle GrabCut fg=14.8%, black/white Turkish gap card, MEKAN/MODEL UI & PC routes |
 | `v61_supersplat_ply_audit_fixes` | ✅ | repair_ply fixed quats=119, negSH0=119, SHspikes=119, FULL_OPENCV mask warp, MCMC entropy decoupled, aniso 6.5, pose-opt eval, 4/4 notebooks synced |
+| `v62_supersplat_z180_convention_and_spikes` | ✅ | target_frame=ydown cancels SuperSplat Z=180° (det=+1, floor Y=0, ceil +2.7), needle spikes tamed (40/40, max aniso=8.00), SH_rest<=0.28, train_3dgs min_scale floor |
 
 ## Yerel Gerçek Veri Sonuçları
 

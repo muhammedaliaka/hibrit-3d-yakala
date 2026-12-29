@@ -320,25 +320,30 @@ if scale_m <= 0 and (RAW / 'session_manifest.json').exists():
     except Exception:
         pass
 
-# SuperSplat güvenlik onarımı (birim quaternion, negatif SH0 kararma kilidi, SH-rest spike kesimi) +
-# HER ZAMAN yerçekimi düzleştirme & PlayCanvas Y-up (FLOOR_TO_CEILING_M=0 olsa bile koridor artık EĞİK veya TERS açılmaz!)
+# SuperSplat güvenlik onarımı (birim quaternion, negatif SH0 kararma kilidi, iğne/SH-rest kesimi) +
+# 3D RANSAC zemin düzleştirme:
+#  - ODA_3DGS_SUPERSPLAT.ply -> --target-frame ydown (SuperSplat v3.10+ otomatik Z=180 uygular, böylece TAM DÜZ & Y=0 açılır!)
+#  - ODA_3DGS_YUP.ply        -> --target-frame yup   (Three.js / PlayCanvas Viewer / .splat / .glb için)
 repaired_ply = OUT_3DGS / 'ODA_3DGS_SUPERSPLAT.ply'
+yup_ply = OUT_3DGS / 'ODA_3DGS_YUP.ply'
 sp_dir = RECON_DIR / 'sparse' / '0'
 if not (sp_dir / 'cameras.bin').exists() and not (sp_dir / 'cameras.txt').exists():
     sp_dir = (OUT_3DGS / 'undistorted' / 'sparse')
 sp_rep_arg = f'--sparse "{sp_dir}"' if sp_dir.is_dir() else ''
-!python /content/hibrit/hybrid/repair_ply.py "{ply}" "{repaired_ply}" {sp_rep_arg} --floor-to-ceiling-m {scale_m} --report "{OUT_3DGS}/repair_ply_report.json"
+!python /content/hibrit/hybrid/repair_ply.py "{ply}" "{repaired_ply}" {sp_rep_arg} --target-frame ydown --floor-to-ceiling-m {scale_m} --report "{OUT_3DGS}/repair_ply_report.json"
+!python /content/hibrit/hybrid/repair_ply.py "{ply}" "{yup_ply}" {sp_rep_arg} --target-frame yup --floor-to-ceiling-m {scale_m}
 if repaired_ply.exists():
     ply = repaired_ply
-    print(f"✅ SuperSplat güvenli onarım + Y-up düzleştirme tamamlandı: {ply.name}")
+    print(f"✅ SuperSplat uyumlu (Z=180 ile tam düz, Y=0, sıfır negatif RGB) hazır: {ply.name}")
+export_src = yup_ply if yup_ply.exists() else ply
 if scale_m > 0 and sp_dir.is_dir():
     !python /content/hibrit/hybrid/metric_scale.py --sparse-in "{sp_dir}" --sparse-out "{OUT_3DGS}/sparse_metric" --floor-to-ceiling-m {scale_m} --yup --report "{OUT_3DGS}/metric_scale_report.json"
 
-# Otomatik mobil <15MB .splat sıkıştırma + .glb üçgen mesh dışa aktarım
+# Otomatik mobil <15MB .splat sıkıştırma + .glb üçgen mesh dışa aktarım (Y-up Three.js/PlayCanvas uyumlu!)
 kompakt_splat = OUT_3DGS / 'ODA_3DGS_KOMPAKT.splat'
 mesh_glb = OUT_3DGS / 'ODA_MESH.glb'
-!python /content/hibrit/hybrid/compress_splat.py "{ply}" "{kompakt_splat}" --min-opacity 0.08 --max-gaussians 440000
-!python /content/hibrit/hybrid/export_mesh.py "{ply}" "{mesh_glb}" --min-opacity 0.25 --max-surfels 60000
+!python /content/hibrit/hybrid/compress_splat.py "{export_src}" "{kompakt_splat}" --min-opacity 0.08 --max-gaussians 440000
+!python /content/hibrit/hybrid/export_mesh.py "{export_src}" "{mesh_glb}" --min-opacity 0.25 --max-surfels 60000
 if Path('/content/oda_depths').is_dir():
     !pip install -q --no-warn-conflicts scikit-image
     d_sp_m = OUT_3DGS / 'undistorted' / 'sparse'

@@ -164,10 +164,12 @@ OUT_3DGS = WORK / '3dgs_out'
 ply = (OUT_3DGS / 'ODA_3DGS_TEMIZ.ply') if (OUT_3DGS / 'ODA_3DGS_TEMIZ.ply').is_file() else (OUT_3DGS / 'ODA_3DGS_MODELI.ply')
 if ply.is_file():
     ply_ss = OUT_3DGS / 'ODA_3DGS_SUPERSPLAT.ply'
-    !python /content/hibrit/hybrid/repair_ply.py "{ply}" "{ply_ss}" --sparse "{RECON_DIR}/sparse/0"
+    ply_yup = OUT_3DGS / 'ODA_3DGS_YUP.ply'
+    !python /content/hibrit/hybrid/repair_ply.py "{ply}" "{ply_ss}" --sparse "{RECON_DIR}/sparse/0" --target-frame ydown
+    !python /content/hibrit/hybrid/repair_ply.py "{ply}" "{ply_yup}" --sparse "{RECON_DIR}/sparse/0" --target-frame yup
     if ply_ss.is_file():
         ply = ply_ss
-    !python /content/hibrit/hybrid/compress_splat.py "{ply}" "{OUT_3DGS}/ODA_3DGS_KOMPAKT.splat" --min-opacity 0.08 --max-gaussians 440000
+    !python /content/hibrit/hybrid/compress_splat.py "{ply_yup if ply_yup.is_file() else ply}" "{OUT_3DGS}/ODA_3DGS_KOMPAKT.splat" --min-opacity 0.08 --max-gaussians 440000
     print(f"✅ Hazır: {ply} ({ply.stat().st_size/1048576:.2f} MB)")
     print("👉 SuperSplat'ta File -> Import (File -> Open DEĞİL!) veya sürükle-bırak ile aç!")"""
     ),

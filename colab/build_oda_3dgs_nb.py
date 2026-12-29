@@ -116,7 +116,7 @@ sp_dir = Path('/content/oda_3dgs_out/undistorted/sparse')
 if not sp_dir.is_dir():
     sp_dir = Path('/content/oda_data/sparse/0')
 if ply.exists():
-    !python /content/hibrit/hybrid/repair_ply.py "{ply}" "{ply_ss}" --sparse "{sp_dir}"
+    !python /content/hibrit/hybrid/repair_ply.py "{ply}" "{ply_ss}" --sparse "{sp_dir}" --target-frame ydown
     if ply_ss.exists():
         ply = ply_ss
 prev = Path('/content/oda_3dgs_out/onizleme_gercek_vs_3dgs.jpg')
