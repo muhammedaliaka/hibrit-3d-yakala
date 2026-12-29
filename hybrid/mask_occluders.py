@@ -72,7 +72,9 @@ def build_per_frame_mask(bgr: np.ndarray, bottom_band_px: int, skin_blur_guard: 
     # Measured on real 3000K LED corridors: real skin has Cr>=146 & R-G>=28 & Y<=198,
     # whereas warm cream/yellow painted walls sit at Cr=141-145, R-G=19-24, Y=200+.
     if skin_blur_guard:
-        y0 = int(h * 0.62)
+        # Extended upward to 0.50 so upper fingertips of close 0.6x intrusions (e.g. p_0008.jpg) are masked cleanly
+        # while still strictly requiring touches_bottom + Cr>=146 + R-G>=28 + Y<=198 + blurry grad<22!
+        y0 = int(h * 0.50)
         roi = bgr[y0:, :]
         ycrcb = cv2.cvtColor(roi, cv2.COLOR_BGR2YCrCb)
         skin_ycrcb = cv2.inRange(ycrcb, np.array([65, 146, 82]), np.array([198, 175, 122]))

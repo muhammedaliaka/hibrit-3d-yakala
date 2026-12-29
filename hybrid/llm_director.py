@@ -133,15 +133,16 @@ def probe_memory() -> dict[str, float]:
 
 
 def select_local_4bit_tier(vram_free_gb: float, ram_free_gb: float, prefer_vision: bool = True) -> dict[str, Any]:
-    """Choose the best 4-bit quantized model that fits safely inside the Colab/PC memory budget."""
+    """Choose the best 4-bit quantized model that fits safely inside the 18 GB VRAM / Colab L4 budget."""
     if vram_free_gb >= 14.0 and ram_free_gb >= 24.0:
         return {
-            "tier": "colab_l4_7b_4bit",
-            "model_id": "Qwen/Qwen2.5-VL-7B-Instruct" if prefer_vision else "Qwen/Qwen2.5-7B-Instruct",
-            "fallback_text_model": "Qwen/Qwen2.5-7B-Instruct",
-            "est_vram_gb": 6.2 if prefer_vision else 5.2,
-            "gpu_cap_gb": 14,
-            "cpu_offload_gb": min(28, max(8, int(ram_free_gb * 0.55))),
+            "tier": "colab_l4_14b_4bit",
+            "model_id": "OpenGVLab/InternVL3_5-14B-HF" if prefer_vision else "Qwen/Qwen3-14B",
+            "fallback_text_model": "Qwen/Qwen3-14B",
+            "loader": "internvl_hf" if prefer_vision else "causal_lm",
+            "est_vram_gb": 10.5 if prefer_vision else 9.0,
+            "gpu_cap_gb": min(17, max(12, int(vram_free_gb - 1.5))),
+            "cpu_offload_gb": min(32, max(12, int(ram_free_gb * 0.60))),
             "quant": "4bit-nf4",
             "vision": prefer_vision,
         }
@@ -150,6 +151,7 @@ def select_local_4bit_tier(vram_free_gb: float, ram_free_gb: float, prefer_visio
             "tier": "balanced_3b_4bit",
             "model_id": "Qwen/Qwen2.5-3B-Instruct",
             "fallback_text_model": "Qwen/Qwen2.5-3B-Instruct",
+            "loader": "causal_lm",
             "est_vram_gb": 2.6,
             "gpu_cap_gb": max(4, int(vram_free_gb - 1.5)),
             "cpu_offload_gb": min(16, max(4, int(ram_free_gb * 0.45))),
@@ -160,12 +162,32 @@ def select_local_4bit_tier(vram_free_gb: float, ram_free_gb: float, prefer_visio
         "tier": "rules_zero_vram",
         "model_id": None,
         "fallback_text_model": None,
+        "loader": "rules",
         "est_vram_gb": 0.0,
         "gpu_cap_gb": 0,
         "cpu_offload_gb": 0,
         "quant": "none",
         "vision": False,
     }
+
+
+def ensure_hf_cache_dir() -> Path:
+    """Prefer persistent Colab Google Drive cache so 14B HF weights aren't re-downloaded every session."""
+    env_hf = os.environ.get("HF_HOME", "").strip()
+    if env_hf:
+        p = Path(env_hf)
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+    drive_root = Path("/content/drive/MyDrive")
+    if drive_root.is_dir():
+        p = drive_root / "hf_cache"
+    elif Path("/content").is_dir():
+        p = Path("/content/hf_cache")
+    else:
+        p = Path.home() / ".cache" / "huggingface"
+    p.mkdir(parents=True, exist_ok=True)
+    os.environ["HF_HOME"] = str(p)
+    return p
 
 
 def _extract_json_object(text: str) -> dict[str, Any] | None:
@@ -330,6 +352,50 @@ def validate_director_plan(raw_plan: dict[str, Any], ctx: dict[str, Any]) -> dic
     return out
 
 
+def validate_critic_output(raw_critic: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+    """Strictly clamp LLM critic verdict & retry_patch so a hallucinating LLM can never break training."""
+    base_c = rule_based_critic(ctx)
+    rc = raw_critic if isinstance(raw_critic, dict) else {}
+    verdict = str(rc.get("verdict") or base_c["verdict"]).upper()
+    if verdict not in ("PASS", "RETRY", "RESHOOT"):
+        verdict = base_c["verdict"]
+    try:
+        q_score = max(0, min(100, int(round(float(rc.get("quality_score_est", base_c["quality_score_est"]))))))
+    except Exception:
+        q_score = int(base_c["quality_score_est"])
+
+    raw_patch = rc.get("retry_patch") if isinstance(rc.get("retry_patch"), dict) else {}
+    clean_patch: dict[str, Any] = {}
+    bounds_int = {"steps": (8000, 32000), "sh_degree": (1, 3)}
+    bounds_flt = {"normal_reg": (0.0, 0.04), "flat_wall_reg": (0.0, 0.04), "aniso_cap": (4.0, 12.0)}
+    bool_keys = {"pose_opt", "bilagrid", "use_seed_densify"}
+    for k, (lo, hi) in bounds_int.items():
+        if k in raw_patch:
+            try:
+                clean_patch[k] = max(lo, min(hi, int(round(float(raw_patch[k])))))
+            except Exception:
+                pass
+    for k, (lo, hi) in bounds_flt.items():
+        if k in raw_patch:
+            try:
+                v = float(raw_patch[k])
+                if v == v:
+                    clean_patch[k] = round(max(lo, min(hi, v)), 4)
+            except Exception:
+                pass
+    for k in bool_keys:
+        if k in raw_patch:
+            clean_patch[k] = bool(raw_patch[k])
+
+    return {
+        "verdict": verdict,
+        "quality_score_est": q_score,
+        "defects_tr": [str(x)[:180] for x in (rc.get("defects_tr") or base_c["defects_tr"])[:6]],
+        "actions_tr": [str(x)[:180] for x in (rc.get("actions_tr") or base_c["actions_tr"])[:5]],
+        "retry_patch": clean_patch if verdict == "RETRY" else {},
+    }
+
+
 def rule_based_critic(ctx: dict[str, Any]) -> dict[str, Any]:
     """Deterministic post-training auditor reading real PSNR, luma, repair & audit metrics."""
     pt = ctx.get("post_training") or {}
@@ -461,6 +527,10 @@ class Local4BitDirector:
         if not self.tier.get("model_id"):
             raise RuntimeError(f"Yetersiz bellek (VRAM={mem['vram_free_gb']}GB, RAM={mem['ram_free_gb']}GB)")
 
+        cache_dir = ensure_hf_cache_dir()
+        offload_dir = cache_dir / "offload_tmp"
+        offload_dir.mkdir(parents=True, exist_ok=True)
+
         import torch
         from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
 
@@ -472,26 +542,38 @@ class Local4BitDirector:
         )
         max_mem = {0: f"{self.tier['gpu_cap_gb']}GiB", "cpu": f"{self.tier['cpu_offload_gb']}GiB"}
         mid = self.tier["model_id"]
-        if self.tier["vision"]:
+        if self.tier["vision"] and self.tier.get("loader") == "internvl_hf":
             try:
-                from transformers import AutoProcessor, Qwen2_5_VLForConditionalGeneration
+                from transformers import AutoModelForImageTextToText, AutoProcessor
 
-                self.processor = AutoProcessor.from_pretrained(mid)
-                self.model = Qwen2_5_VLForConditionalGeneration.from_pretrained(
-                    mid, quantization_config=qcfg, device_map="auto", max_memory=max_mem, low_cpu_mem_usage=True
-                )
+                self.processor = AutoProcessor.from_pretrained(mid, trust_remote_code=True)
+                self.model = AutoModelForImageTextToText.from_pretrained(
+                    mid,
+                    quantization_config=qcfg,
+                    device_map="auto",
+                    max_memory=max_mem,
+                    offload_folder=str(offload_dir),
+                    low_cpu_mem_usage=True,
+                    trust_remote_code=True,
+                ).eval()
                 self.is_vision = True
-                return {"loaded": mid, "vision": True, "mem_after": probe_memory()}
+                return {"loaded": mid, "vision": True, "hf_cache": str(cache_dir), "mem_after": probe_memory()}
             except Exception as exc:
-                print(f"[llm-4bit] VLM yuklenemedi ({exc}), 4-bit metin modeline geciliyor...")
+                print(f"[llm-4bit] InternVL3.5-14B-HF yuklenemedi ({exc}), Qwen3-14B 4-bit metin modeline geciliyor...")
                 mid = self.tier["fallback_text_model"]
 
-        self.tokenizer = AutoTokenizer.from_pretrained(mid)
+        self.tokenizer = AutoTokenizer.from_pretrained(mid, trust_remote_code=True)
         self.model = AutoModelForCausalLM.from_pretrained(
-            mid, quantization_config=qcfg, device_map="auto", max_memory=max_mem, low_cpu_mem_usage=True
-        )
+            mid,
+            quantization_config=qcfg,
+            device_map="auto",
+            max_memory=max_mem,
+            offload_folder=str(offload_dir),
+            low_cpu_mem_usage=True,
+            trust_remote_code=True,
+        ).eval()
         self.is_vision = False
-        return {"loaded": mid, "vision": False, "mem_after": probe_memory()}
+        return {"loaded": mid, "vision": False, "hf_cache": str(cache_dir), "mem_after": probe_memory()}
 
     def generate_json(self, system_prompt: str, user_text: str, image_path: Path | None = None) -> dict[str, Any]:
         import torch
@@ -502,23 +584,26 @@ class Local4BitDirector:
             from PIL import Image
 
             content: list[dict[str, Any]] = []
-            imgs = []
             if image_path is not None and image_path.is_file():
                 im = Image.open(image_path).convert("RGB")
                 im.thumbnail((768, 768))
-                imgs.append(im)
                 content.append({"type": "image", "image": im})
             content.append({"type": "text", "text": user_text})
             msgs = [{"role": "system", "content": system_prompt}, {"role": "user", "content": content}]
-            text = self.processor.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
-            inputs = self.processor(text=[text], images=imgs if imgs else None, return_tensors="pt").to(self.model.device)
+            # Native transformers >=4.52 InternVL3.5-HF single-call chat template API
+            inputs = self.processor.apply_chat_template(
+                msgs, add_generation_prompt=True, tokenize=True, return_dict=True, return_tensors="pt"
+            ).to(self.model.device)
             with torch.inference_mode():
                 out_ids = self.model.generate(**inputs, max_new_tokens=512, do_sample=False)
             gen = out_ids[0][inputs["input_ids"].shape[1] :]
             txt = self.processor.decode(gen, skip_special_tokens=True)
         else:
             msgs = [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_text}]
-            text = self.tokenizer.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
+            try:
+                text = self.tokenizer.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True, enable_thinking=False)
+            except TypeError:
+                text = self.tokenizer.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
             inputs = self.tokenizer([text], return_tensors="pt").to(self.model.device)
             with torch.inference_mode():
                 out_ids = self.model.generate(**inputs, max_new_tokens=512, do_sample=False)
@@ -600,17 +685,7 @@ def run_director(
     if phase == "plan":
         result = validate_director_plan(raw_out, ctx) if raw_out is not None else rule_based_plan(ctx)
     else:
-        if raw_out is not None and str(raw_out.get("verdict") or "").upper() in ("PASS", "RETRY", "RESHOOT"):
-            base_c = rule_based_critic(ctx)
-            result = {
-                "verdict": str(raw_out["verdict"]).upper(),
-                "quality_score_est": max(0, min(100, int(raw_out.get("quality_score_est", base_c["quality_score_est"])))),
-                "defects_tr": [str(x)[:180] for x in (raw_out.get("defects_tr") or base_c["defects_tr"])[:6]],
-                "actions_tr": [str(x)[:180] for x in (raw_out.get("actions_tr") or base_c["actions_tr"])[:5]],
-                "retry_patch": raw_out.get("retry_patch") if isinstance(raw_out.get("retry_patch"), dict) else {},
-            }
-        else:
-            result = rule_based_critic(ctx)
+        result = validate_critic_output(raw_out, ctx) if raw_out is not None else rule_based_critic(ctx)
 
     mem_after = probe_memory()
     return {

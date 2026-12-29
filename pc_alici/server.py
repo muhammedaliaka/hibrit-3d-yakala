@@ -636,6 +636,15 @@ def list_sessions() -> list[dict[str, Any]]:
                 gap_cards_count = len(json.loads(gap_rep.read_text(encoding="utf-8")).get("cards") or [])
             except Exception:
                 pass
+        director_summary = None
+        dp_file = recon_dir / "director_plan.json"
+        if dp_file.is_file():
+            try:
+                dp_obj = json.loads(dp_file.read_text(encoding="utf-8"))
+                dec = dp_obj.get("decision") or {}
+                director_summary = f"{int(dec.get('steps', 0)) // 1000}k/SH{dec.get('sh_degree', 3)}/{dp_obj.get('backend_used', 'rules').split(':')[0]}"
+            except Exception:
+                pass
         has_clean_ply = find_session_file(d, "ODA_3DGS_TEMIZ.ply") is not None
         has_metric_ply = find_session_file(d, "ODA_3DGS_METRIK.ply") is not None
         has_supersplat_ply = find_session_file(d, "ODA_3DGS_SUPERSPLAT.ply") is not None
@@ -668,6 +677,7 @@ def list_sessions() -> list[dict[str, Any]]:
             "has_sparse": has_sparse,
             "has_gap_cards": has_gap_cards,
             "gap_cards_count": gap_cards_count,
+            "director_summary": director_summary,
             "has_clean_ply": has_clean_ply,
             "has_metric_ply": has_metric_ply,
             "has_supersplat_ply": has_supersplat_ply,
@@ -1010,6 +1020,7 @@ async function loadSessions() {{
         ${{s.imu_samples_total > 0 ? `<span class="b ok">📡 ${{s.imu_samples_total}} IMU</span>` : ''}}
         ${{s.dome_cells != null ? `<span class="b ${{s.dome_cells >= 24 ? 'ok' : 'warn'}}">🌐 ${{s.dome_cells}}/36 kubbe</span>` : ''}}
         ${{s.loop_closed ? `<span class="b ok">🔁 Döngü Kapalı</span>` : ''}}
+        ${{s.director_summary ? `<span class="b ok">🧠 Plan: ${{esc(s.director_summary)}}</span>` : ''}}
         ${{s.ref_scale_m ? `<span class="b ok">📏 Ref: ${{s.ref_scale_m}} m</span>` : ''}}
         <span class="b ${{weak.length ? 'bad' : 'ok'}}">${{weak.length ? '⚠️ ' + weak.length + ' zayıf/kopuk uyarı' : '✅ Bağlantılar sağlam'}}</span>
       </div>
@@ -1372,6 +1383,7 @@ class YakalaHandler(BaseHTTPRequestHandler):
                 "ODA_3DGS_MODELI.ply", "room_points.ply", "ODA_COLMAP_GSPLAT_HAZIR.zip",
                 "ODA_COLMAP_GSPLAT_V2_HAZIR.zip", "ODA_COLMAP_GSPLAT_V3_HAZIR.zip", "ODA_V2_ULTRA_HAZIR.zip", "ODA_V2_ULTRA_MASKELI_HAZIR.zip", "ODA_V3_FUSED_HAZIR.zip",
                 "completeness_report.json", "report.json", "metric_scale_report.json", "occlusion_preview.jpg", "occlusion_report.json",
+                "scene_context.json", "director_plan.json", "director_critic.json", "unseen_portals.json", "repair_ply_report.json",
             }
             if fname not in allowed:
                 self._send_json(403, {"error": "Bu dosya paylaşıma kapalı"})

@@ -265,11 +265,14 @@ USE_2DGS = False #@param {type:"boolean"}
 USE_ABSGRAD = True #@param {type:"boolean"}
 USE_RANDOM_BG = True #@param {type:"boolean"}
 
-# AŞAMA A: Küme Bilgi Havuzu (scene_context.json) + Aşamalı 4-bit LLM / Kural Yönetmeni
-# LLM_MODE="local_4bit" -> L4'te 4-bit NF4 (~6 GB VRAM) planı üretir, zlib önbelleğe yazar,
-# SONRA GPU VRAM'i tamamen boşaltıp RAM'e/diska salar — train_3dgs.py TÜM 22 GB VRAM'i alır!
-if LLM_MODE == "local_4bit":
-    !pip install -q --no-warn-conflicts transformers bitsandbytes accelerate pillow
+# AŞAMA A: Küme Bilgi Havuzu (scene_context.json) + Aşamalı 14B 4-bit HF LLM/VLM (InternVL3_5-14B-HF -> Qwen3-14B -> rules)
+# LLM_MODE="local_4bit" -> L4'te (18 GB VRAM sınırı, ~10 GB 4-bit NF4) planı üretir, zlib önbelleğe yazar,
+# SONRA GPU VRAM'i tamamen boşaltır — train_3dgs.py TÜM 22 GB VRAM'i alır! (HF ağırlıkları Drive/hf_cache içinde saklanır.)
+if LLM_MODE == "local_4bit" or (LLM_MODE == "auto" and not LLM_API_BASE.strip()):
+    if Path('/content/drive/MyDrive').is_dir():
+        os.environ['HF_HOME'] = '/content/drive/MyDrive/hf_cache'
+        Path('/content/drive/MyDrive/hf_cache').mkdir(parents=True, exist_ok=True)
+    !pip install -q --no-warn-conflicts "transformers>=4.52.1" bitsandbytes accelerate timm pillow
 CTX_PATH = OUT_3DGS / 'scene_context.json'
 PLAN_PATH = OUT_3DGS / 'director_plan.json'
 _ctx_extra = ""
@@ -455,12 +458,20 @@ try:
 except Exception as exc:
     print(f"ℹ️ Eksiklik analizi atlandı: {exc}")
 
-# Dürüst Taranmamış Alan Portal Etiketleri (müzede asla sahte duvar/kapı uydurmaz!) + AŞAMA C: LLM/Kural Eleştirmen (Critic)
+# Dürüst Taranmamış Alan Portal Etiketleri (müzede asla sahte duvar/kapı uydurmaz!) + AŞAMA C: 14B VLM/Kural Eleştirmen (Critic)
 try:
     !python /content/hibrit/hybrid/portal_cap.py --recon-dir "{RECON_DIR}" --mode {PORTAL_MODE} --out "{OUT_3DGS}/unseen_portals.json"
     !python /content/hibrit/hybrid/scene_context.py --recon-dir "{RECON_DIR}" --session-dir "{RAW}" --out-3dgs "{OUT_3DGS}" --out "{OUT_3DGS}/scene_context_post.json"
-    _c_img = f' --preview-image "{prev}"' if (prev.exists() and LLM_MODE in ("local_4bit", "openai_compat")) else ""
+    _c_img = f' --preview-image "{prev}"' if (prev.exists() and LLM_MODE in ("auto", "local_4bit", "openai_compat")) else ""
     !python /content/hibrit/hybrid/llm_director.py critic --context "{OUT_3DGS}/scene_context_post.json" --backend {LLM_MODE} {_llm_api_args} {_c_img} --out "{OUT_3DGS}/director_critic.json"
+    if (OUT_3DGS / 'director_critic.json').is_file():
+        _cr = json.loads((OUT_3DGS / 'director_critic.json').read_text(encoding='utf-8'))
+        _cd = _cr.get('decision') or {}
+        print(f"🩺 DENETMEN SONUCU ({_cr.get('backend_used')}): {_cd.get('verdict')} | Tahmini Skor: {_cd.get('quality_score_est')}/100")
+        for _df in _cd.get('defects_tr') or []:
+            print(f"   • {_df}")
+        if _cd.get('retry_patch'):
+            print(f"   💡 Önerilen ek tur ayarı: {_cd['retry_patch']}")
 except Exception as exc:
     print(f"ℹ️ LLM denetmen (critic) atlandı: {exc}")
 

@@ -147,6 +147,11 @@
   {
     "check": "v63_scene_context_llm_director_mem_orchestrator",
     "ok": true,
-    "detail": "4-bit tiers L4/8G/low, zlib 1.72x, heritage guardrail locked, /v1 mock+fallback OK, critic RETRY/PASS, honest portals, APK v3.5.0 & PC UI"
+    "detail": "InternVL3.5-14B-HF/Qwen3-14B tiers (cap<=17GB), zlib 1.72x, heritage guardrail locked, /v1 mock+fallback OK, critic RETRY/PASS, honest portals, APK v3.5.0 & PC UI"
+  },
+  {
+    "check": "v64_internvl35_14b_hf_and_gap_fixes",
+    "ok": true,
+    "detail": "InternVL3_5-14B-HF (AutoModelForImageTextToText) + Qwen3-14B fallback, critic retry_patch clamped, true image-plane roll check, HF Drive cache, PC director badge"
   }
 ]

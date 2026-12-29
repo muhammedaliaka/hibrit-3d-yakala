@@ -113,6 +113,7 @@ def _extract_sparse_metrics(sparse_dir: Path) -> dict[str, Any]:
     errs = np.array([p.error for p in rec.points3D.values()], dtype=np.float64) if rec.num_points3D() else np.zeros((0,))
     centers = []
     ups = []
+    rights = []
     for iid in reg_ids:
         im = rec.image(iid)
         cfw = im.cam_from_world() if callable(im.cam_from_world) else im.cam_from_world
@@ -120,8 +121,10 @@ def _extract_sparse_metrics(sparse_dir: Path) -> dict[str, Any]:
         R, t = M[:3, :3], M[:3, 3]
         centers.append(-R.T @ t)
         ups.append(-R.T @ np.array([0.0, 1.0, 0.0]))
+        rights.append(R.T @ np.array([1.0, 0.0, 0.0]))
     centers_arr = np.asarray(centers, dtype=np.float64)
     ups_arr = np.asarray(ups, dtype=np.float64)
+    rights_arr = np.asarray(rights, dtype=np.float64)
     mean_up = ups_arr.mean(axis=0)
     up_norm = float(np.linalg.norm(mean_up))
     up_unit = (mean_up / up_norm) if up_norm > 1e-6 else np.array([0.0, -1.0, 0.0])
@@ -147,9 +150,9 @@ def _extract_sparse_metrics(sparse_dir: Path) -> dict[str, Any]:
     else:
         elongation = None
 
-    # Count roll-outlier shots (>45 deg sideways relative to dominant UP, e.g. p_0062.jpg!)
-    dots = np.clip(ups_arr @ up_unit, -1.0, 1.0)
-    roll_outliers = int((np.degrees(np.arccos(dots)) > 45.0).sum())
+    # Count TRUE sideways image-plane roll outliers (|dot(cam_right, up_unit)| > sin(45 deg)),
+    # NOT legitimate ceiling/floor pitch shots (p_0062.jpg is ~90 deg sideways!).
+    roll_outliers = int((np.abs(rights_arr @ up_unit) > math.sin(math.radians(45.0))).sum())
 
     return {
         "camera_model": model_name,

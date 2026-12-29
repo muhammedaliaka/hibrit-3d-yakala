@@ -855,11 +855,12 @@ def main() -> None:
         )
         from portal_cap import build_unseen_portals
 
-        # 1) Memory budget tiering across Colab L4 (22/53 GB), laptop 8/32 GB, and CPU-only 2/8 GB
+        # 1) Memory budget tiering across Colab L4 (22/53 GB, 18 GB LLM cap), laptop 8/32 GB, and CPU-only 2/8 GB
         t_l4 = select_local_4bit_tier(20.5, 48.0, prefer_vision=True)
         t_8g = select_local_4bit_tier(7.2, 24.0, prefer_vision=True)
         t_low = select_local_4bit_tier(2.0, 8.0, prefer_vision=True)
-        assert t_l4["tier"] == "colab_l4_7b_4bit" and t_l4["quant"] == "4bit-nf4"
+        assert t_l4["tier"] == "colab_l4_14b_4bit" and t_l4["model_id"] == "OpenGVLab/InternVL3_5-14B-HF"
+        assert t_l4["fallback_text_model"] == "Qwen/Qwen3-14B" and t_l4["gpu_cap_gb"] <= 17 and t_l4["quant"] == "4bit-nf4"
         assert t_8g["tier"] == "balanced_3b_4bit" and t_low["tier"] == "rules_zero_vram"
 
         # 2) Build synthetic recon folder + user Knowledge Pool + zlib compressed context cache
@@ -969,7 +970,20 @@ def main() -> None:
         assert "wallSpanInput" in idx_src and "heritageStrictChk" in idx_src and "sceneNotes:" in app_src
         assert "/api/scene_context/" in srv_src and "/api/director_plan/" in srv_src
         assert "LLM_MODE = \"auto\"" in nb_code and "llm_director.py" in nb_code and "portal_cap.py" in nb_code and "--aniso-cap" in t3_src
-        record("v63_scene_context_llm_director_mem_orchestrator", True, f"4-bit tiers L4/8G/low, zlib {zstat['ratio_x']}x, heritage guardrail locked, /v1 mock+fallback OK, critic RETRY/PASS, honest portals, APK v3.5.0 & PC UI")
+        record("v63_scene_context_llm_director_mem_orchestrator", True, f"InternVL3.5-14B-HF/Qwen3-14B tiers (cap<=17GB), zlib {zstat['ratio_x']}x, heritage guardrail locked, /v1 mock+fallback OK, critic RETRY/PASS, honest portals, APK v3.5.0 & PC UI")
+
+        # v6.4 Critic Patch Clamping, HF Cache, True Image-Plane Roll Math & Mask Upper-Finger Check
+        from llm_director import validate_critic_output as _vco
+        bad_cr = {"verdict": "RETRY", "quality_score_est": 999, "retry_patch": {"steps": 999999, "aniso_cap": 0.1, "normal_reg": 9.9, "sh_degree": 7, "evil_key": "rm -rf /"}}
+        clean_cr = _vco(bad_cr, ctx)
+        assert clean_cr["quality_score_est"] == 100 and clean_cr["retry_patch"]["steps"] == 32000
+        assert clean_cr["retry_patch"]["aniso_cap"] == 4.0 and clean_cr["retry_patch"]["normal_reg"] == 0.04 and clean_cr["retry_patch"]["sh_degree"] == 3
+        assert "evil_key" not in clean_cr["retry_patch"]
+        assert "AutoModelForImageTextToText" in (ROOT / "hybrid" / "llm_director.py").read_text(encoding="utf-8")
+        assert "rights_arr @ up_unit" in (ROOT / "hybrid" / "scene_context.py").read_text(encoding="utf-8")
+        assert "director_summary" in srv_src and "director_critic.json" in srv_src
+        assert "timm" in nb_code and "hf_cache" in nb_code
+        record("v64_internvl35_14b_hf_and_gap_fixes", True, "InternVL3_5-14B-HF (AutoModelForImageTextToText) + Qwen3-14B fallback, critic retry_patch clamped, true image-plane roll check, HF Drive cache, PC director badge")
 
     # 5) Collect real local artifacts summary if present
     artifact_rows = []
