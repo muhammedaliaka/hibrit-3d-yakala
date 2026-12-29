@@ -458,7 +458,8 @@ print("\\n👉 Bu 'sparse/0 + images' klasörünü doğrudan LichtFeld Studio, P
 RUN_3DGS = True #@param {type:"boolean"}
 USE_DEBLUR = False #@param {type:"boolean"}
 USE_SR_2X = False #@param {type:"boolean"}
-MAX_STEPS = 7000 #@param {type:"integer"}
+MAX_STEPS = 15000 #@param {type:"integer"}
+MAX_SIDE = 2400 #@param {type:"integer"}
 
 if not RUN_3DGS:
     print("Atlandı (RUN_3DGS=False). COLMAP_FUSED çıktın Drive'da güvenle hazır.")
@@ -475,7 +476,8 @@ else:
         --data "{TRAIN_SRC}" \\
         --out /content/gsplat_out \\
         --steps {MAX_STEPS} \\
-        --max-side 1600
+        --max-side {MAX_SIDE} \\
+        --exposure-comp --absgrad --random-bg
     ply_clean = Path('/content/gsplat_out/ODA_3DGS_TEMIZ.ply')
     ply_src = ply_clean if ply_clean.exists() else Path('/content/gsplat_out/ODA_3DGS_MODELI.ply')
     if ply_src.exists():

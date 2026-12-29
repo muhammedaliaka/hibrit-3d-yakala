@@ -101,13 +101,20 @@ def analyze_session(recon_dir: Path) -> dict:
     loop_gap = float(np.linalg.norm(centers[-1] - centers[0])) if len(centers) > 1 else 0.0
     loop_ratio = loop_gap / max(cam_spread, 1e-6)
 
-    # Dropped / unregistered frames
+    # Dropped / unregistered frames + brightness diagnostics (flags dark/blown shots!)
     dropped_names = sorted(set(all_imgs) - set(reg_names))
     img_sharpness = {}
+    dark_frames = []
+    bright_frames = []
     for nm in all_imgs:
         g = cv2.imread(str(img_dir / nm), cv2.IMREAD_GRAYSCALE)
         if g is not None:
             img_sharpness[nm] = round(float(cv2.Laplacian(g, cv2.CV_64F).var()), 1)
+            ml = float(g.mean())
+            if ml < 55.0:
+                dark_frames.append(nm)
+            elif ml > 225.0:
+                bright_frames.append(nm)
     sharp_vals = np.array(list(img_sharpness.values())) if img_sharpness else np.array([0.0])
     blurry_frames = [nm for nm, sv in img_sharpness.items() if sv < 10.0]
 
@@ -208,18 +215,44 @@ def analyze_session(recon_dir: Path) -> dict:
     geom_score = max(0.0, min(100.0, 100.0 - (reproj_mean - 0.5) * 35.0))
     total_score = round(0.35 * cov_score + 0.25 * reg_score + 0.20 * elev_score + 0.20 * geom_score, 1)
 
+    def _clock_pair(deg_s: int) -> str:
+        # Maps 0..360 deg sector to intuitive clock direction (12=forward/0, 3=right/90, 6=back/180, 9=left/270)
+        h1 = (int(round(deg_s / 30.0)) % 12) or 12
+        h2 = (int(round((deg_s + 30) / 30.0)) % 12) or 12
+        return f"saat {h1}-{h2}"
+
     actions = []
+    next_shot_guide = []
     if blind_sectors:
+        clocks = ", ".join(_clock_pair(s["deg_start"]) for s in sectors if s["status"] == "blind")
+        est_n = len(blind_sectors) * 4
         actions.append({
             "priority": "YÜKSEK",
-            "title": f"Kör noktalar: {', '.join(blind_sectors)}",
-            "detail": "Bu yönlerde 3D nokta sayısı çok düşük; modelde boşluk/sis oluşur. Telefonu bu yönlere çevirip 0.6x ultra-geniş lensle her sektörden 3–4 sabit fotoğraf ekle.",
+            "title": f"Kör noktalar ({clocks}): {', '.join(blind_sectors)}",
+            "detail": f"Bu yönlerde 3D nokta sayısı çok düşük; modelde boşluk/sis/kararma oluşur. Telefonu {clocks} yönüne çevirip 0.6x ile toplam ~{est_n} çapraz fotoğraf ekle.",
         })
+        next_shot_guide.append({"direction": clocks, "sectors": blind_sectors, "recommended_photos": est_n, "tip": "0.6x geniş açı, düz bakma; köşe/kapı/priz kadraja girsin."})
     if weak_sectors:
+        clocks_w = ", ".join(_clock_pair(s["deg_start"]) for s in sectors if s["status"] == "weak")
+        est_w = len(weak_sectors) * 2
         actions.append({
             "priority": "ORTA",
-            "title": f"Zayıf kapsanan yönler: {', '.join(weak_sectors)}",
-            "detail": "Mevcut açılar kısmen görüyor ama kenar keskinliği düşük. Biraz daha yaklaşıp 2'şer ara kare çekmek duvar dokularını belirginleştirir.",
+            "title": f"Zayıf kapsanan yönler ({clocks_w}): {', '.join(weak_sectors)}",
+            "detail": f"Mevcut açılar kısmen görüyor ama kenar keskinliği düşük. {clocks_w} yönünden 2'şer ara kare (~{est_w} foto) eklemek duvar dokularını netleştirir.",
+        })
+        next_shot_guide.append({"direction": clocks_w, "sectors": weak_sectors, "recommended_photos": est_w, "tip": "Önceki komşu kareyle en az %50 ortak açı bırak."})
+    if dark_frames:
+        actions.append({
+            "priority": "YÜKSEK" if len(dark_frames) >= 4 else "ORTA",
+            "title": f"{len(dark_frames)} karanlık/loş kare tespit edildi",
+            "detail": f"Örnek: {', '.join(dark_frames[:5])}. Bu bölgeler 3DGS'te karanlık/gürültülü görünür; ışığı açıp kilitli pozlamayla (🔒) yeniden çek.",
+        })
+        next_shot_guide.append({"direction": "Karanlık bölgeler", "sectors": [], "recommended_photos": len(dark_frames), "tip": "Işığı aç, AE/AWB kilidini (🔒) ortalama aydınlıkta kur."})
+    if bright_frames:
+        actions.append({
+            "priority": "ORTA",
+            "title": f"{len(bright_frames)} aşırı parlak/patlamış kare tespit edildi",
+            "detail": f"Örnek: {', '.join(bright_frames[:5])}. Pencere/LED yansımasına hafif çapraz açıdan yaklaş.",
         })
     if ceil_cnt < 250:
         actions.append({
@@ -252,7 +285,23 @@ def analyze_session(recon_dir: Path) -> dict:
             "detail": "Başlangıç ve bitiş kareleri birbirinden uzak kalmış. Çekimi bitirirken başladığın noktaya 2–3 sn geri dönmek kaymayı azaltır.",
         })
 
-    vid_meta = (manifest.get("videos") or [{}])[0]
+    # Filter stale videos from unrelated earlier sessions (>6 h apart from cluster photos!)
+    import datetime as _dt
+    def _parse_iso(ts_s):
+        if not ts_s:
+            return None
+        try:
+            return _dt.datetime.fromisoformat(str(ts_s).replace("Z", "+00:00")).timestamp()
+        except Exception:
+            return None
+    raw_vids = list(manifest.get("videos") or [])
+    p_times = [t for t in (_parse_iso(ph.get("ts")) for cl in (manifest.get("clusters") or []) for ph in (cl.get("photos") or [])) if t is not None]
+    if p_times:
+        p_min, p_max = min(p_times), max(p_times)
+        fresh_vids = [vm for vm in raw_vids if (_parse_iso(vm.get("ts")) is None) or (p_min - 21600 <= _parse_iso(vm.get("ts")) <= p_max + 21600)]
+    else:
+        fresh_vids = raw_vids
+    vid_meta = (fresh_vids or [{}])[0]
     if (vid_meta.get("maxSpeedDegS") or 0) > 100:
         actions.append({
             "priority": "YÜKSEK",
@@ -281,6 +330,8 @@ def analyze_session(recon_dir: Path) -> dict:
             "registered_frames": len(reg_names),
             "dropped_frames": dropped_names,
             "blurry_frames_lt_10": len(blurry_frames),
+            "dark_frames_count": len(dark_frames),
+            "bright_frames_count": len(bright_frames),
             "median_sharpness": round(float(np.median(sharp_vals)), 1),
             "max_video_gyro_deg_s": vid_meta.get("maxSpeedDegS"),
             "cam_spread_units": round(cam_spread, 3),
@@ -299,6 +350,8 @@ def analyze_session(recon_dir: Path) -> dict:
         "weak_sectors": weak_sectors,
         "sectors_12": sectors,
         "ply_audit": ply_audit,
+        "next_shot_guide": next_shot_guide,
+        "ideal_extra_photos_needed": int(sum(x["recommended_photos"] for x in next_shot_guide)),
         "actions": actions,
         "_viz": {"cams_2d": cam_2d_list, "pts_2d": pts_2d_list},
     }

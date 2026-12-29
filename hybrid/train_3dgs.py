@@ -221,7 +221,7 @@ def export_ply(params, path: Path) -> int:
         f_rest = params["shN"].detach().transpose(1, 2).reshape(n, -1).cpu().numpy()
         opac = params["opacities"].detach().reshape(n, 1).cpu().numpy()
         scales = params["scales"].detach().cpu().numpy()
-        quats = params["quats"].detach().cpu().numpy()
+        quats = torch.nn.functional.normalize(params["quats"].detach(), dim=-1).cpu().numpy()
 
     attrs = np.concatenate([means, normals, f_dc, f_rest, opac, scales, quats], axis=1).astype(np.float32)
     names = ["x", "y", "z", "nx", "ny", "nz"]
@@ -302,6 +302,23 @@ def metric_inv_depth_loss(pred_depth, gt_colmap_inv_depth, valid_mask):
     return F.smooth_l1_loss(pi / med, gi / med, beta=0.15)
 
 
+def _resolve_sync_dirs(args, data: Path, root: Path) -> tuple[Path | None, Path | None]:
+    """Never apply distorted OPENCV/FULL_OPENCV masks or depths onto undistorted PINHOLE images!"""
+    was_undistorted = (root.resolve() != data.resolve())
+    if args.mask_dir:
+        mask_dir: Path | None = Path(args.mask_dir).resolve()
+        if was_undistorted and mask_dir == (data / "masks").resolve():
+            print("[mask] UYARI: --mask-dir bozuk (distorted) ham kameraya ait; undistort goruntulere kaymamasi icin atlandi!")
+            mask_dir = None
+    else:
+        mask_dir = (data / "masks").resolve() if (not was_undistorted and (data / "masks").is_dir()) else None
+    depth_dir: Path | None = Path(args.depth_dir).resolve() if args.depth_dir else None
+    if was_undistorted and depth_dir is not None and depth_dir == (data / "depths").resolve():
+        print("[depth] UYARI: --depth-dir bozuk (distorted) ham kameraya ait; undistort goruntulere kaymamasi icin atlandi!")
+        depth_dir = None
+    return mask_dir, depth_dir
+
+
 def train(args) -> None:
     import inspect
     import torch
@@ -326,8 +343,7 @@ def train(args) -> None:
     out.mkdir(parents=True, exist_ok=True)
 
     root = undistort_to_pinhole(data, out)
-    mask_dir = Path(args.mask_dir).resolve() if args.mask_dir else (data / "masks" if (data / "masks").is_dir() else None)
-    depth_dir = Path(args.depth_dir).resolve() if args.depth_dir else None
+    mask_dir, depth_dir = _resolve_sync_dirs(args, data, root)
     images, masks, depths, viewmats, Ks, names, pts, cols, scene_scale = load_scene(root, args.max_side, mask_dir, depth_dir)
     n_img = len(images)
     n_masked = sum(1 for m in masks if m is not None)
@@ -391,7 +407,9 @@ def train(args) -> None:
         dist = torch.cat(d_all).clamp_min(1e-7)
     scales = torch.log(dist * args.init_scale)[:, None].repeat(1, 3)
     N = means.shape[0]
-    quats = torch.rand((N, 4), device=device)
+    # Clean unit identity quaternions (avoids biased unnormalized positive torch.rand ellipsoids!)
+    quats = torch.zeros((N, 4), device=device)
+    quats[:, 0] = 1.0
     opacities = torch.logit(torch.full((N,), args.init_opacity, device=device))
     C0 = 0.28209479177387814
     sh0 = ((torch.from_numpy(cols).float().to(device) - 0.5) / C0)[:, None, :]
@@ -432,7 +450,11 @@ def train(args) -> None:
     if use_2dgs and "key_for_gradient" in strat_sig:
         strat_kwargs["key_for_gradient"] = "gradient_2dgs"
     strategy = DefaultStrategy(**strat_kwargs)
-    strategy.refine_stop_iter = min(strategy.refine_stop_iter, int(args.steps * 0.75))
+    strategy.refine_stop_iter = min(strategy.refine_stop_iter, int(args.steps * 0.72))
+    # Prevent late opacity reset right before training ends (causes dim/transparent dark walls!)
+    if hasattr(strategy, "reset_every"):
+        safe_reset = max(1500, int(args.steps * 0.42)) if args.steps <= 8500 else 3000
+        strategy.reset_every = safe_reset
     strategy.check_sanity(params, optimizers)
     state = strategy.initialize_state(scene_scale=scene_scale)
 
@@ -474,9 +496,10 @@ def train(args) -> None:
         need_ed = use_depth or (args.flat_wall_reg > 0) or use_2dgs
 
         colors = torch.cat([params["sh0"], params["shN"]], 1)
+        bg_t = torch.rand((1, 3), device=device) if args.random_bg else None
         render_normals = surf_normals = render_distort = None
         if use_2dgs and raster_2dgs is not None:
-            renders, alphas, render_normals, surf_normals, render_distort, _med, info = raster_2dgs(
+            r2_kw = dict(
                 means=params["means"],
                 quats=params["quats"],
                 scales=torch.exp(params["scales"]),
@@ -494,8 +517,11 @@ def train(args) -> None:
                 render_mode="RGB+ED",
                 distloss=(step >= 1000),
             )
+            if bg_t is not None and "backgrounds" in inspect.signature(raster_2dgs).parameters:
+                r2_kw["backgrounds"] = bg_t
+            renders, alphas, render_normals, surf_normals, render_distort, _med, info = raster_2dgs(**r2_kw)
         else:
-            renders, alphas, info = rasterization(
+            r_kw = dict(
                 means=params["means"],
                 quats=params["quats"],
                 scales=torch.exp(params["scales"]),
@@ -512,12 +538,18 @@ def train(args) -> None:
                 far_plane=1e10,
                 render_mode="RGB+ED" if need_ed else "RGB",
             )
+            if bg_t is not None:
+                r_kw["backgrounds"] = bg_t
+            renders, alphas, info = rasterization(**r_kw)
         strategy.step_pre_backward(params, optimizers, state, step, info)
 
         pred = renders[..., :3]
         if exp_opt is not None:
-            g = 1.0 + 0.25 * torch.tanh(exp_gain[idx]).view(1, 1, 1, 3)
-            b = 0.10 * torch.tanh(exp_bias[idx]).view(1, 1, 1, 3)
+            # Zero-mean lock across all cameras -> levels flicker WITHOUT ever darkening exported PLY!
+            g_c = exp_gain - exp_gain.mean(dim=0, keepdim=True)
+            b_c = exp_bias - exp_bias.mean(dim=0, keepdim=True)
+            g = 1.0 + 0.18 * torch.tanh(g_c[idx]).view(1, 1, 1, 3)
+            b = 0.05 * torch.tanh(b_c[idx]).view(1, 1, 1, 3)
             pred_cmp = (pred * g + b).clamp(0.0, 1.0)
         else:
             pred_cmp = pred
@@ -526,7 +558,9 @@ def train(args) -> None:
         if m_t is not None:
             mf = m_t.float()[None, ..., None]
             l1 = (torch.abs(pred_cmp - gt) * mf).sum() / (mf.sum() * 3.0).clamp_min(1.0)
-            ssim_v = ssim((pred_cmp * mf).permute(0, 3, 1, 2), (gt * mf).permute(0, 3, 1, 2))
+            # Fill masked pixels with GT so SSIM never sees a black cliff edge bleeding dark halos onto walls!
+            pred_ssim = torch.where(mf > 0.5, pred_cmp, gt.detach())
+            ssim_v = ssim(pred_ssim.permute(0, 3, 1, 2), gt.permute(0, 3, 1, 2))
         else:
             l1 = torch.abs(pred_cmp - gt).mean()
             ssim_v = ssim(pred_cmp.permute(0, 3, 1, 2), gt.permute(0, 3, 1, 2))
@@ -624,8 +658,9 @@ def train(args) -> None:
         except Exception as exc:
             print(f"[prune] atlandi: {exc}")
 
-    # Quick honest eval: separates train PSNR vs strictly held-out TEST PSNR/SSIM!
+    # Quick honest eval: separates train PSNR vs strictly held-out TEST PSNR/SSIM + brightness ratio!
     train_psnrs, test_psnrs, test_ssims, clean_psnrs = [], [], [], []
+    gt_lumas, pred_lumas = [], []
     eval_set = set(eval_idx)
     with torch.no_grad():
         colors = torch.cat([params["sh0"], params["shN"]], 1)
@@ -642,6 +677,8 @@ def train(args) -> None:
                 width=gt.shape[2], height=gt.shape[1], sh_degree=args.sh_degree, packed=False,
             )
             p_rgb = r[..., :3].clamp(0, 1)
+            gt_lumas.append(float(gt.mean().item()))
+            pred_lumas.append(float(p_rgb.mean().item()))
             pv = -10 * math.log10(max(float(torch.mean((p_rgb - gt) ** 2)), 1e-10))
             if i in eval_set:
                 test_psnrs.append(pv)
@@ -661,6 +698,9 @@ def train(args) -> None:
                 side = np.concatenate([images[i], prev], axis=1)
                 cv2.imwrite(str(out / "onizleme_gercek_vs_3dgs.jpg"), cv2.cvtColor(side, cv2.COLOR_RGB2BGR))
 
+    gt_luma_m = float(np.mean(gt_lumas)) if gt_lumas else 0.0
+    pred_luma_m = float(np.mean(pred_lumas)) if pred_lumas else 0.0
+    luma_ratio = round(pred_luma_m / max(gt_luma_m, 1e-4), 3) if gt_luma_m > 0 else None
     report = {
         "frames": n_img,
         "train_frames": len(train_idx),
@@ -669,6 +709,10 @@ def train(args) -> None:
         "depth_frames": n_depth,
         "exposure_comp": bool(args.exposure_comp),
         "absgrad": bool(args.absgrad),
+        "random_bg": bool(args.random_bg),
+        "gt_mean_luma": round(gt_luma_m, 3),
+        "pred_mean_luma": round(pred_luma_m, 3),
+        "luma_ratio": luma_ratio,
         "resolution": [W, H],
         "steps": args.steps,
         "init_points": int(len(pts)),
@@ -712,8 +756,9 @@ def main() -> None:
     ap.add_argument("--mask-dir", default="", help="Opsiyonel ikili maske klasoru (255=oda, 0=el/parmak engeli)")
     ap.add_argument("--depth-dir", default="", help="Opsiyonel Depth Anything V2 ters-derinlik prior (.npy) klasoru")
     ap.add_argument("--depth-weight", type=float, default=0.05, help="Olcek-bagimsiz derinlik korelasyon kayip agirligi")
-    ap.add_argument("--exposure-comp", action="store_true", help="Kare bazli pozlama/parlaklik dengeleme (PLY temiz kalir)")
+    ap.add_argument("--exposure-comp", action="store_true", help="Kare bazli pozlama/parlaklik dengeleme (sifir-ortalama kilitli, PLY kararmaz!)")
     ap.add_argument("--absgrad", action="store_true", help="Mutlak gradyan yogunlastirma (detayli kenarlar icin)")
+    ap.add_argument("--random-bg", action="store_true", help="Rastgele arka plan rengiyle egit (siyah bosluk/yarim-seffaf karanlik duvarlari onler!)")
     ap.add_argument("--init-scale", type=float, default=1.0)
     ap.add_argument("--init-opacity", type=float, default=0.1)
     ap.add_argument("--dry-run", action="store_true", help="Sadece veri/undistort kontrolu (GPU gerekmez)")
@@ -724,8 +769,7 @@ def main() -> None:
         out = Path(args.out).resolve()
         out.mkdir(parents=True, exist_ok=True)
         root = undistort_to_pinhole(data, out)
-        mask_dir = Path(args.mask_dir).resolve() if args.mask_dir else (data / "masks" if (data / "masks").is_dir() else None)
-        depth_dir = Path(args.depth_dir).resolve() if args.depth_dir else None
+        mask_dir, depth_dir = _resolve_sync_dirs(args, data, root)
         images, masks, depths, viewmats, Ks, names, pts, cols, scale = load_scene(root, args.max_side, mask_dir, depth_dir)
         print(json.dumps({
             "frames": len(images), "masked_frames": sum(1 for m in masks if m is not None),

@@ -607,6 +607,48 @@ def main() -> None:
         assert "axis_spans = np.percentile" in pr_src
         record("v57_corridor_pipeline_guards", True, f"50Hz antibanding, 160x120 chroma+dir-blur vision.js, Visual-Loop+8deg tri, halo-free enhance (flat std {flat_std_in:.1f}->{flat_std_out:.1f}), corridor TSDF & median-axis pruner")
 
+        # v5.8 Anti-Drift, Zero-Mean Brightness, Undistort-Sync Masks/Depths, Colab AST & Smart Coverage Advisor
+        t3_src = (ROOT / "hybrid" / "train_3dgs.py").read_text(encoding="utf-8")
+        assert "exp_gain - exp_gain.mean(dim=0, keepdim=True)" in t3_src, "Missing zero-mean exposure lock!"
+        assert "exp_bias - exp_bias.mean(dim=0, keepdim=True)" in t3_src
+        assert "torch.nn.functional.normalize(params[\"quats\"].detach(), dim=-1)" in t3_src
+        assert "quats[:, 0] = 1.0" in t3_src
+        assert "torch.where(mf > 0.5, pred_cmp, gt.detach())" in t3_src
+        assert "--random-bg" in t3_src and "luma_ratio" in t3_src and "safe_reset" in t3_src
+        assert "def _resolve_sync_dirs(" in t3_src and "was_undistorted and mask_dir == (data / \"masks\").resolve()" in t3_src
+        assert "was_undistorted and depth_dir is not None and depth_dir == (data / \"depths\").resolve()" in t3_src
+        # Verify TEK_TIK_3DGS.ipynb is fully synced, zero duplicate SIMPLE_RADIAL cluster path, high-quality L4 defaults
+        import ast as _ast
+        nb_master = json.loads((ROOT / "colab" / "TEK_TIK_3DGS.ipynb").read_text(encoding="utf-8"))
+        nb_code = "\n".join("".join(c["source"]) for c in nb_master["cells"] if c["cell_type"] == "code")
+        assert "WAS_UNDISTORTED" in nb_code and "MAX_STEPS = 15000" in nb_code and "MAX_SIDE = 2400" in nb_code
+        assert "USE_ABSGRAD = True" in nb_code and "USE_RANDOM_BG = True" in nb_code
+        assert "--margin-ratio 0.62 --min-violations 4" in nb_code
+        assert "copts.camera_model = \"SIMPLE_RADIAL\"" not in nb_code, "Stale duplicate SIMPLE_RADIAL cluster snippet still in master notebook!"
+        # AST-parse every Python line of every notebook cell (skipping shell ! and magic %)
+        for nb_p in sorted((ROOT / "colab").glob("*.ipynb")):
+            nb_obj = json.loads(nb_p.read_text(encoding="utf-8"))
+            for ci, cell in enumerate(nb_obj["cells"]):
+                if cell["cell_type"] != "code":
+                    continue
+                cleaned_lines = []
+                in_sh = False
+                for raw_ln in cell["source"]:
+                    st = raw_ln.lstrip()
+                    if in_sh:
+                        cleaned_lines.append((" " * (len(raw_ln) - len(st))) + "pass\n" if not raw_ln.startswith((" ", "\t")) else "\n")
+                        in_sh = st.rstrip().endswith("\\")
+                        continue
+                    if st.startswith(("!", "%")):
+                        cleaned_lines.append((" " * (len(raw_ln) - len(st))) + "pass\n")
+                        in_sh = st.rstrip().endswith("\\")
+                    else:
+                        cleaned_lines.append(raw_ln)
+                _ast.parse("".join(cleaned_lines), filename=f"{nb_p.name}#cell{ci}")
+        ac_src = (ROOT / "hybrid" / "analyze_completeness.py").read_text(encoding="utf-8")
+        assert "next_shot_guide" in ac_src and "ideal_extra_photos_needed" in ac_src and "_clock_pair" in ac_src and "fresh_vids" in ac_src
+        record("v58_drift_brightness_sync_guards", True, "Zero-mean exposure, unit quats, mask-safe SSIM, --random-bg, undistort-synced Colab (15k/2400/absgrad), 4/4 notebooks AST OK, clock-direction coverage advisor")
+
     # 5) Collect real local artifacts summary if present
     artifact_rows = []
     sess_root = ROOT / "gelen_oturumlar"

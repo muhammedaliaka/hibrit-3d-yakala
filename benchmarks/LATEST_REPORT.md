@@ -27,6 +27,7 @@
 | `v55_pano_depth_align` | ✅ | indoor8 seam/pole err 0.978->0.001 (6 ring + 12 pole edges) |
 | `v56_turkish_and_edge_guards` | ✅ | Turkish collation (booklet A-Z), trSlug+dedup IDs, Escape/campus reset, offline print parity, server 4MB+corrupt-JSON guards |
 | `v57_corridor_pipeline_guards` | ✅ | 50Hz antibanding, 160x120 chroma+dir-blur vision.js, Visual-Loop+8deg tri, halo-free enhance (flat std 0.0->0.0), corridor TSDF & median-axis pruner |
+| `v58_drift_brightness_sync_guards` | ✅ | Zero-mean exposure, unit quats, mask-safe SSIM, --random-bg, undistort-synced Colab (15k/2400/absgrad), 4/4 notebooks AST OK, clock-direction coverage advisor |
 
 ## Yerel Gerçek Veri Sonuçları
 
@@ -34,3 +35,4 @@
 |---|---:|---:|---:|
 | `recon_3d` | 75/96 | 1.0128 px | **89.6/100** |
 | `recon_3d_v2` | 78/96 | 0.9615 px | **90.8/100** |
+| `recon_res_1600` | 67/69 | 0.8512 px | **91.3/100** |

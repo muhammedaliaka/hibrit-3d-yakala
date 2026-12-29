@@ -123,5 +123,10 @@
     "check": "v57_corridor_pipeline_guards",
     "ok": true,
     "detail": "50Hz antibanding, 160x120 chroma+dir-blur vision.js, Visual-Loop+8deg tri, halo-free enhance (flat std 0.0->0.0), corridor TSDF & median-axis pruner"
+  },
+  {
+    "check": "v58_drift_brightness_sync_guards",
+    "ok": true,
+    "detail": "Zero-mean exposure, unit quats, mask-safe SSIM, --random-bg, undistort-synced Colab (15k/2400/absgrad), 4/4 notebooks AST OK, clock-direction coverage advisor"
   }
 ]

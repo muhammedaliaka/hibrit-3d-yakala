@@ -153,14 +153,14 @@ else:
     ),
     code(
         """#@title 4) 3DGS Eğitimi, Işın Oyması, TSDF Katı Mesh & Kat Planı SVG
-MAX_STEPS = 7000 #@param {type:"integer"}
-MAX_SIDE = 1280 #@param {type:"integer"}
+MAX_STEPS = 12000 #@param {type:"integer"}
+MAX_SIDE = 1600 #@param {type:"integer"}
 
 if not (RECON_DIR / 'sparse' / '0' / 'cameras.bin').is_file():
     raise FileNotFoundError("Önce Hücre 3 ile sparse/0 üretilmeli!")
 
 OUT_3DGS = WORK / '3dgs_out'
-!python -u /content/hibrit/hybrid/train_3dgs.py --data "{RECON_DIR}" --out "{OUT_3DGS}" --steps {MAX_STEPS} --max-side {MAX_SIDE} --exposure-comp
+!python -u /content/hibrit/hybrid/train_3dgs.py --data "{RECON_DIR}" --out "{OUT_3DGS}" --steps {MAX_STEPS} --max-side {MAX_SIDE} --exposure-comp --absgrad --random-bg
 ply = (OUT_3DGS / 'ODA_3DGS_TEMIZ.ply') if (OUT_3DGS / 'ODA_3DGS_TEMIZ.ply').is_file() else (OUT_3DGS / 'ODA_3DGS_MODELI.ply')
 if ply.is_file():
     !python /content/hibrit/hybrid/compress_splat.py "{ply}" "{OUT_3DGS}/ODA_3DGS_KOMPAKT.splat" --min-opacity 0.08 --max-gaussians 440000

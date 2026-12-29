@@ -89,14 +89,15 @@ else:
     print("ℹ️ AI netleştirme atlandı; orijinal kareler kullanılacak.")"""
     ),
     code(
-        """#@title 4) 3D Gaussian Splatting Eğit (Kendi temiz motorumuz, L4 ~2-4 dk)
-MAX_STEPS = 7000 #@param {type:"integer"}
-MAX_SIDE = 1600 #@param {type:"integer"}
+        """#@title 4) 3D Gaussian Splatting Eğit (En Yüksek Kalite Ayarları, L4 GPU)
+MAX_STEPS = 15000 #@param {type:"integer"}
+MAX_SIDE = 2400 #@param {type:"integer"}
 !python /content/hibrit/hybrid/train_3dgs.py \\
     --data {TRAIN_DATA} \\
     --out /content/oda_3dgs_out \\
     --steps {MAX_STEPS} \\
-    --max-side {MAX_SIDE}"""
+    --max-side {MAX_SIDE} \\
+    --exposure-comp --absgrad --random-bg"""
     ),
     code(
         """#@title 5) Sonuç ODA_3DGS_MODELI.ply ve Önizleme Görselini İndir

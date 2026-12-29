@@ -130,83 +130,12 @@ else:
         !python -u /content/hibrit/hybrid/reconstruct_video_local.py "{RAW}" --frames 96 --max-side 1600
         RECON_DIR = RAW / 'recon_3d'
     else:
-        # Fotoğraf kümeleri (clusters/) için otomatik hizalama
-        import numpy as np, pycolmap as pc
-        from lightglue import ALIKED, LightGlue
-        IMG_DIR = WORK / 'cluster_images'
-        if IMG_DIR.exists():
-            shutil.rmtree(IMG_DIR)
-        IMG_DIR.mkdir(parents=True, exist_ok=True)
-        srcs = sorted(p for p in (RAW / 'clusters').rglob('*') if p.suffix.lower() in {'.jpg', '.jpeg', '.png', '.webp'})
-        if len(srcs) < 4:
-            raise RuntimeError(f"En az 4 görsel gerekli, bulunan: {len(srcs)}")
-        for i, p in enumerate(srcs):
-            im = cv2.imread(str(p))
-            if im is None:
-                continue
-            h, w = im.shape[:2]
-            s = min(1.0, 1600 / max(h, w))
-            if s < 1.0:
-                im = cv2.resize(im, (int(w * s), int(h * s)), interpolation=cv2.INTER_AREA)
-            cv2.imwrite(str(IMG_DIR / f"img_{i:04d}.jpg"), im, [cv2.IMWRITE_JPEG_QUALITY, 94])
-
-        frames = sorted(IMG_DIR.glob('*.jpg'))
-        db_path = WORK / 'clusters.db'
-        if db_path.exists():
-            db_path.unlink()
-        pc.Database.open(str(db_path)).close()
-        copts = pc.ImageReaderOptions()
-        copts.camera_model = "SIMPLE_RADIAL"
-        pc.import_images(str(db_path), str(IMG_DIR), camera_mode=pc.CameraMode.SINGLE, options=copts)
-        db = pc.Database.open(str(db_path))
-        name_to_id = {im.name: im.image_id for im in db.read_all_images()}
-        dev = torch.device('cuda')
-        ext = ALIKED(max_num_keypoints=2048).eval().to(dev)
-        mat = LightGlue(features='aliked').eval().to(dev)
-        feats = {}
-        with torch.inference_mode():
-            for p in frames:
-                rgb = cv2.cvtColor(cv2.imread(str(p)), cv2.COLOR_BGR2RGB)
-                t = torch.from_numpy(rgb).permute(2, 0, 1).float().to(dev) / 255.0
-                f = ext.extract(t, resize=None)
-                feats[p.name] = f
-                db.write_keypoints(name_to_id[p.name], f['keypoints'][0].detach().cpu().numpy().astype(np.float32) + 0.5)
-        names = [p.name for p in frames]
-        N = len(names)
-        pairs = [(i, j) for i in range(N) for j in range(i + 1, N)] if N <= 100 else [(i, j) for i in range(N) for j in range(i + 1, min(N, i + 12))]
-        vlines = []
-        with torch.inference_mode():
-            for i, j in pairs:
-                ni, nj = names[i], names[j]
-                m = mat({'image0': feats[ni], 'image1': feats[nj]})['matches'][0].detach().cpu().numpy().astype(np.uint32)
-                if len(m) < 20:
-                    continue
-                k0 = feats[ni]['keypoints'][0].detach().cpu().numpy()[m[:, 0]]
-                k1 = feats[nj]['keypoints'][0].detach().cpu().numpy()[m[:, 1]]
-                _, inl = cv2.findFundamentalMat(k0, k1, cv2.FM_RANSAC, 2.0, 0.995)
-                if inl is None:
-                    continue
-                m_in = m[inl.ravel().astype(bool)]
-                if len(m_in) >= 15:
-                    db.write_matches(name_to_id[ni], name_to_id[nj], m_in)
-                    vlines.append(f"{ni} {nj}")
-        db.close()
-        if not vlines:
-            raise RuntimeError("Görseller eşleşmedi. Daha örtüşmeli çekim gerekli.")
-        pairs_txt = WORK / 'pairs.txt'
-        pairs_txt.write_text("\\n".join(vlines) + "\\n", encoding='utf-8')
-        pc.verify_matches(str(db_path), str(pairs_txt))
-        sraw = WORK / 'sparse_raw'
-        sraw.mkdir(parents=True, exist_ok=True)
-        maps = pc.incremental_mapping(str(db_path), str(IMG_DIR), str(sraw))
-        if not maps:
-            raise RuntimeError("COLMAP harita çıkaramadı.")
-        rec = maps[max(maps, key=lambda k: maps[k].num_reg_images())]
-        RECON_DIR = WORK / 'cluster_recon'
-        (RECON_DIR / 'sparse' / '0').mkdir(parents=True, exist_ok=True)
-        shutil.copytree(IMG_DIR, RECON_DIR / 'images', dirs_exist_ok=True)
-        rec.write(str(RECON_DIR / 'sparse' / '0'))
-        print(f"✅ Fotoğraf kümeleri hizalandı: {rec.num_reg_images()}/{N} kare | {rec.num_points3D()} nokta")"""
+        # Tek kaynak kuralı: Fotoğraf kümeleri de aynı Visual-Loop + FULL_OPENCV BIC + Sim3 + stale-guard hattını kullanır!
+        !python -u /content/hibrit/hybrid/reconstruct_video_local.py "{RAW}" --max-side 1600
+        RECON_DIR = RAW / 'recon_3d'
+        if not ((RECON_DIR / 'sparse' / '0' / 'cameras.bin').exists() or (RECON_DIR / 'sparse' / '0' / 'cameras.txt').exists()):
+            raise RuntimeError("COLMAP harita çıkaramadı. Daha örtüşmeli ve ışıklı çekim gerekli.")
+        print(f"✅ Fotoğraf kümeleri hizalandı (Visual-Loop + FULL_OPENCV BIC): {RECON_DIR}")"""
     ),
     code(
         """#@title 4) (Opsiyonel) Akıllı Netleştirme Motoru, El Maskeleme & Derinlik Prior
@@ -223,104 +152,94 @@ MASK_ARG = ""
 DEPTH_ARG = ""
 SEED_ARG = ""
 
-# ZIP içinde zaten masks/ varsa doğrudan kullan; yoksa ve AUTO_MASK_HAND açıksa otomatik üret!
-if (RECON_DIR / 'masks').is_dir() and any((RECON_DIR / 'masks').glob('*.png')):
+# ÖNCE undistort (PINHOLE) çalıştır ki maskeler, derinlik ve netleştirme piksel-piksel SENKRON olsun!
+# (OPENCV/FULL_OPENCV maskelerini undistorted kareye bindirmek 0.6x'te 50-120 px kayma ve delik yapar!)
+!python /content/hibrit/hybrid/train_3dgs.py --data "{RECON_DIR}" --out "{OUT_3DGS}" --dry-run
+UNDIST_DIR = OUT_3DGS / 'undistorted'
+WAS_UNDISTORTED = (UNDIST_DIR / 'images').is_dir() and (UNDIST_DIR / 'sparse').is_dir()
+SYNC_IMGS = (UNDIST_DIR / 'images') if WAS_UNDISTORTED else (RECON_DIR / 'images')
+SYNC_SPARSE = (UNDIST_DIR / 'sparse') if WAS_UNDISTORTED else (RECON_DIR / 'sparse' / '0')
+
+# ZIP içinde zaten masks/ varsa YALNIZCA kamera zaten PINHOLE ise kullan; aksi halde undistorted üzerinde taze üret!
+if (not WAS_UNDISTORTED) and (RECON_DIR / 'masks').is_dir() and any((RECON_DIR / 'masks').glob('*.png')):
     MASK_ARG = f'--mask-dir "{RECON_DIR}/masks"'
-    print(f"✅ ZIP içinde hazır el/parmak maskeleri bulundu ({len(list((RECON_DIR/'masks').glob('*.png')))} kare)!")
+    print(f"✅ PINHOLE hazır el/parmak maskeleri bulundu ({len(list((RECON_DIR/'masks').glob('*.png')))} kare)!")
 elif AUTO_MASK_HAND:
-    !python /content/hibrit/hybrid/train_3dgs.py --data "{RECON_DIR}" --out "{OUT_3DGS}" --dry-run
-    src_imgs = OUT_3DGS / 'undistorted' / 'images'
-    if not src_imgs.is_dir():
-        src_imgs = RECON_DIR / 'images'
-    !python /content/hibrit/hybrid/mask_occluders.py "{src_imgs}" /content/oda_masks
+    !rm -rf /content/oda_masks
+    !python /content/hibrit/hybrid/mask_occluders.py "{SYNC_IMGS}" /content/oda_masks
     MASK_ARG = '--mask-dir /content/oda_masks'
-    print("✅ Otomatik el/parmak maskeleri hazır (3DGS'te hayalet bulutlar engellenecek)!")
+    print("✅ Undistort-senkron el/parmak maskeleri hazır (sıfır duvar kayması, 3000K LED korumalı)!")
 
 ALREADY_ENHANCED = (RECON_DIR / 'v3_package_report.json').is_file() or (RECON_DIR / 'smart_enhance_report.json').is_file() or ('V3' in ZIP_PATH.name and (RECON_DIR / 'depths').is_dir())
 if USE_SMART_ENHANCE and ALREADY_ENHANCED and not USE_SR_2X:
     print("⏩ Görseller V3 paketinde zaten SmartEnhance + Çok-Açılı Tutarlılık işleminden geçmiş (çift keskinleştirme atlandı)!")
 elif USE_SMART_ENHANCE:
-    !python /content/hibrit/hybrid/train_3dgs.py --data "{RECON_DIR}" --out "{OUT_3DGS}" --dry-run
-    src_imgs = OUT_3DGS / 'undistorted' / 'images'
-    src_sparse = OUT_3DGS / 'undistorted' / 'sparse'
-    if not src_imgs.is_dir():
-        src_imgs, src_sparse = RECON_DIR / 'images', RECON_DIR / 'sparse' / '0'
     se_flags = ("--sr2x " if USE_SR_2X else "") + ("" if (USE_DEBLUR or SELECTIVE_DEBLUR) else "--no-ai-deblur")
-    !python /content/hibrit/enhancers/smart_enhance.py "{src_imgs}" /content/oda_restored/images {se_flags} --preview /content/smart_enhance_preview.jpg
-    !rm -rf /content/oda_restored/sparse && cp -r "{src_sparse}" /content/oda_restored/sparse
+    !python /content/hibrit/enhancers/smart_enhance.py "{SYNC_IMGS}" /content/oda_restored/images {se_flags} --preview /content/smart_enhance_preview.jpg
+    !rm -rf /content/oda_restored/sparse && cp -r "{SYNC_SPARSE}" /content/oda_restored/sparse
     # Çok-açılı tutarlılık koruması: komşu karelerle >%2 çelişen AI/pozlama karelerini yumuşakça ham kareyle harmanlar
-    !python /content/hibrit/enhancers/multiview_check.py --sparse /content/oda_restored/sparse --before "{src_imgs}" --after /content/oda_restored/images --blend-out /content/oda_restored/images_mv --report /content/multiview_report.json
+    !python /content/hibrit/enhancers/multiview_check.py --sparse /content/oda_restored/sparse --before "{SYNC_IMGS}" --after /content/oda_restored/images --blend-out /content/oda_restored/images_mv --report /content/multiview_report.json
     if Path('/content/oda_restored/images_mv').is_dir():
         if Path('/content/oda_restored/images/frame_weights.json').is_file():
             shutil.copy2('/content/oda_restored/images/frame_weights.json', '/content/oda_restored/images_mv/frame_weights.json')
         shutil.rmtree('/content/oda_restored/images')
         Path('/content/oda_restored/images_mv').rename('/content/oda_restored/images')
     TRAIN_DATA = Path('/content/oda_restored')
-    print("✅ SmartEnhanceEngine + Çok-Açılı Tutarlılık Koruması hazır (boş tavanlar korundu, seçici Restormer +6.40 dB PSNR / 0.59 GiB VRAM)!")
+    print("✅ SmartEnhanceEngine + Çok-Açılı Tutarlılık Koruması hazır (boş tavanlar korundu, seçici Restormer)!")
 elif USE_DEBLUR or SELECTIVE_DEBLUR or USE_SR_2X:
-    !python /content/hibrit/hybrid/train_3dgs.py --data "{RECON_DIR}" --out "{OUT_3DGS}" --dry-run
-    src_imgs = OUT_3DGS / 'undistorted' / 'images'
-    src_sparse = OUT_3DGS / 'undistorted' / 'sparse'
-    if not src_imgs.is_dir():
-        src_imgs, src_sparse = RECON_DIR / 'images', RECON_DIR / 'sparse' / '0'
     blur_flag = ""
     if SELECTIVE_DEBLUR and not USE_DEBLUR:
         import numpy as np
-        _vals = [float(cv2.Laplacian(cv2.imread(str(_p), cv2.IMREAD_GRAYSCALE), cv2.CV_64F).var()) for _p in sorted(src_imgs.glob('*')) if _p.suffix.lower() in {'.jpg', '.jpeg', '.png'}]
+        _vals = [float(cv2.Laplacian(cv2.imread(str(_p), cv2.IMREAD_GRAYSCALE), cv2.CV_64F).var()) for _p in sorted(SYNC_IMGS.glob('*')) if _p.suffix.lower() in {'.jpg', '.jpeg', '.png'}]
         _thr = float(np.percentile(_vals, 25)) if _vals else 40.0
         blur_flag = f"--only-blurry-below {_thr:.1f} "
         print(f"🔎 Otomatik seçici eşik (p25): {_thr:.1f} (net kareler bit-exact kopyalanacak!)")
     flags = ("--deblur " if (USE_DEBLUR or SELECTIVE_DEBLUR) else "") + blur_flag + ("--sr2x" if USE_SR_2X else "")
-    !python /content/hibrit/enhancers/ai_restore.py "{src_imgs}" /content/oda_restored/images {flags}
-    !rm -rf /content/oda_restored/sparse && cp -r "{src_sparse}" /content/oda_restored/sparse
+    !python /content/hibrit/enhancers/ai_restore.py "{SYNC_IMGS}" /content/oda_restored/images {flags}
+    !rm -rf /content/oda_restored/sparse && cp -r "{SYNC_SPARSE}" /content/oda_restored/sparse
     TRAIN_DATA = Path('/content/oda_restored')
     print("✅ Netleştirilmiş kareler hazır!")
 else:
     print("ℹ️ Kareler hazır — doğrudan eğitime geçilebilir.")
 
 if USE_DEPTH_PRIOR:
-    # ZIP içinde önceden hesaplanmış depths/ varsa saniyeler içinde doğrudan kullan (HF indirme atlanır!)
-    if (RECON_DIR / 'depths').is_dir() and any((RECON_DIR / 'depths').glob('*.npy')):
+    # Derinlik haritaları YALNIZCA kamera zaten PINHOLE ise ZIP'ten alınır; undistorted kamerada taze üretilir (sıfır kayma!)
+    if (not WAS_UNDISTORTED) and (RECON_DIR / 'depths').is_dir() and any((RECON_DIR / 'depths').glob('*.npy')):
         !rm -rf /content/oda_depths && cp -r "{RECON_DIR}/depths" /content/oda_depths
         DEPTH_ARG = '--depth-dir /content/oda_depths --depth-weight 0.05'
-        print(f"✅ ZIP içinde hazır Depth Anything V2 haritaları bulundu ({len(list(Path('/content/oda_depths').glob('*.npy')))} kare)!")
+        print(f"✅ ZIP içinde hazır PINHOLE Depth Anything V2 haritaları bulundu ({len(list(Path('/content/oda_depths').glob('*.npy')))} kare)!")
     else:
-        print("🧠 Depth Anything V2 Small (Apache-2.0) kuruluyor ve derinlik haritaları üretiliyor...")
+        print("🧠 Depth Anything V2 Small (Apache-2.0) kuruluyor ve undistort-senkron derinlik haritaları üretiliyor...")
         !pip install -q --no-warn-conflicts transformers pillow
-        !python /content/hibrit/hybrid/train_3dgs.py --data "{TRAIN_DATA}" --out "{OUT_3DGS}" --dry-run
-        d_src = OUT_3DGS / 'undistorted' / 'images'
-        if not d_src.is_dir():
-            d_src = TRAIN_DATA / 'images'
-        !python /content/hibrit/hybrid/depth_priors.py "{d_src}" /content/oda_depths --preview /content/depth_preview.jpg
+        !rm -rf /content/oda_depths
+        !python /content/hibrit/hybrid/depth_priors.py "{SYNC_IMGS}" /content/oda_depths --preview /content/depth_preview.jpg
         DEPTH_ARG = '--depth-dir /content/oda_depths --depth-weight 0.05'
-    if (RECON_DIR / 'dense_seeds.ply').is_file():
+    if (not WAS_UNDISTORTED) and (RECON_DIR / 'dense_seeds.ply').is_file():
         shutil.copy2(RECON_DIR / 'dense_seeds.ply', '/content/dense_seeds.ply')
         SEED_ARG = '--seed-ply /content/dense_seeds.ply'
         print("✅ ZIP içinde hazır 65K yoğun duvar tohum bulutu (dense_seeds.ply) bulundu!")
     else:
-        d_src = OUT_3DGS / 'undistorted' / 'images'
-        if not d_src.is_dir():
-            d_src = TRAIN_DATA / 'images'
-        d_sp = OUT_3DGS / 'undistorted' / 'sparse'
-        if not (d_sp / 'cameras.bin').exists() and not (d_sp / 'cameras.txt').exists():
-            d_sp = (TRAIN_DATA / 'sparse' / '0') if (TRAIN_DATA / 'sparse' / '0').is_dir() else (TRAIN_DATA / 'sparse')
-        seed_mask_arg = '--masks /content/oda_masks' if MASK_ARG == '--mask-dir /content/oda_masks' else (f'--masks "{RECON_DIR}/masks"' if (RECON_DIR / 'masks').is_dir() else '')
+        d_src = (TRAIN_DATA / 'images') if (TRAIN_DATA / 'images').is_dir() else SYNC_IMGS
+        d_sp = SYNC_SPARSE
+        seed_mask_arg = '--masks /content/oda_masks' if MASK_ARG == '--mask-dir /content/oda_masks' else (f'--masks "{RECON_DIR}/masks"' if (not WAS_UNDISTORTED and (RECON_DIR / 'masks').is_dir()) else '')
         !python /content/hibrit/hybrid/seed_densify.py --sparse "{d_sp}" --images "{d_src}" --depths /content/oda_depths --out /content/dense_seeds.ply {seed_mask_arg}
         if Path('/content/dense_seeds.ply').is_file():
             SEED_ARG = '--seed-ply /content/dense_seeds.ply'
     print("✅ Derinlik priorları ve yoğun duvar/tavan tohum bulutu hazır!")"""
     ),
     code(
-        """#@title 5) Fotogerçekçi 3D Gaussian Splatting Eğit (~3 dk, L4 GPU)
-MAX_STEPS = 7000 #@param {type:"integer"}
-MAX_SIDE = 1600 #@param {type:"integer"}
+        """#@title 5) Fotogerçekçi 3D Gaussian Splatting Eğit (En Yüksek Kalite Ayarları, L4 GPU)
+MAX_STEPS = 15000 #@param {type:"integer"}
+MAX_SIDE = 2400 #@param {type:"integer"}
 USE_2DGS = False #@param {type:"boolean"}
 USE_EXPOSURE_COMP = True #@param {type:"boolean"}
-USE_ABSGRAD = False #@param {type:"boolean"}
+USE_ABSGRAD = True #@param {type:"boolean"}
+USE_RANDOM_BG = True #@param {type:"boolean"}
 
 MODE_ARG = "--mode 2dgs" if USE_2DGS else "--mode 3dgs"
 EXP_ARG = "--exposure-comp" if USE_EXPOSURE_COMP else ""
 ABS_ARG = "--absgrad" if USE_ABSGRAD else ""
+BG_ARG = "--random-bg" if USE_RANDOM_BG else ""
 W_JSON = TRAIN_DATA / 'images' / 'frame_weights.json'
 W_ARG = f'--weights-json "{W_JSON}"' if W_JSON.is_file() else ""
 !python -u /content/hibrit/hybrid/train_3dgs.py \\
@@ -329,7 +248,7 @@ W_ARG = f'--weights-json "{W_JSON}"' if W_JSON.is_file() else ""
     --steps {MAX_STEPS} \\
     --max-side {MAX_SIDE} \\
     --eval-every 8 \\
-    {MODE_ARG} {MASK_ARG} {DEPTH_ARG} {SEED_ARG} {EXP_ARG} {ABS_ARG} {W_ARG}"""
+    {MODE_ARG} {MASK_ARG} {DEPTH_ARG} {SEED_ARG} {EXP_ARG} {ABS_ARG} {BG_ARG} {W_ARG}"""
     ),
     code(
         """#@title 6) Metrik Ölçek, Eksiklik Analizi, Önizleme ve Temiz .ply İndir
@@ -351,7 +270,7 @@ if Path('/content/oda_depths').is_dir():
     if not (d_sp_sc / 'cameras.bin').exists() and not (d_sp_sc / 'cameras.txt').exists():
         d_sp_sc = (TRAIN_DATA / 'sparse' / '0') if (TRAIN_DATA / 'sparse' / '0').is_dir() else (TRAIN_DATA / 'sparse')
     carved_ply = OUT_3DGS / 'ODA_3DGS_HAVASIZ.ply'
-    !python /content/hibrit/hybrid/space_carve.py "{ply}" "{carved_ply}" --sparse "{d_sp_sc}" --depths /content/oda_depths --margin-ratio 0.72 --min-violations 3
+    !python /content/hibrit/hybrid/space_carve.py "{ply}" "{carved_ply}" --sparse "{d_sp_sc}" --depths /content/oda_depths --margin-ratio 0.62 --min-violations 4
     if carved_ply.exists():
         ply = carved_ply
         print("✅ Çok-açılı ışın oyması tamamlandı (oda içi boş havada duvar parçası bırakılmadı)!")
@@ -416,14 +335,24 @@ try:
         shutil.copy2(raw_ply, RECON_DIR / 'ODA_3DGS_MODELI.ply')
     comp = analyze_session(RECON_DIR)
     print(f"📊 TARAMA SKORU: {comp['overall_score']}/100 | Kör yön: {comp['blind_sectors']} | Zayıf yön: {comp['weak_sectors']}")
-    for a in comp['actions'][:5]:
+    if comp.get('next_shot_guide'):
+        print(f"📸 AKILLI EKSİK ÇEKİM REHBERİ (ideal tamamlayıcı: +{comp.get('ideal_extra_photos_needed', 0)} fotoğraf):")
+        for g in comp['next_shot_guide']:
+            print(f"   → {g['direction']}: +{g['recommended_photos']} foto — {g['tip']}")
+    for a in comp['actions'][:6]:
         print(f"  - [{a['priority']}] {a['title']}")
 except Exception as exc:
     print(f"ℹ️ Eksiklik analizi atlandı: {exc}")
 
 if rep.exists():
+    rep_obj = json.loads(rep.read_text(encoding='utf-8'))
+    lr = rep_obj.get('luma_ratio')
+    if lr is not None and (lr < 0.92 or lr > 1.08):
+        print(f"⚠️ PARLAKLIK UYARISI: 3DGS/Gerçek oran = {lr} (hedef 0.95–1.05). Kilitli pozlamayı veya karanlık kareleri kontrol et!")
+    else:
+        print(f"☀️ Parlaklık doğrulaması OK: 3DGS/Gerçek oran = {lr}")
     print("\\n=== EĞİTİM RAPORU ===")
-    print(rep.read_text(encoding='utf-8'))
+    print(json.dumps(rep_obj, indent=2, ensure_ascii=False))
 if prev.exists():
     print("Sol: Gerçek kare  |  Sağ: Üretilen 3DGS render")
     display(Image(str(prev)))
