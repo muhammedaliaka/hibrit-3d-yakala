@@ -327,6 +327,7 @@ def main() -> None:
     parser.add_argument("--fresh", action="store_true", help="Mevcut kareleri yoksay ve videodan yeniden cikar")
     parser.add_argument("--floor-to-ceiling-m", type=float, default=0.0, help="Gercek oda yuksekligi (m) ile otomatik metrik olcekleme")
     parser.add_argument("--no-auto-cam", action="store_true", help="Otomatik BIC kamera bozulma modeli secimini kapat")
+    parser.add_argument("--include-stale-videos", action="store_true", help="Fotograflardan >6 saat uzak videolarin da karistirilmasina izin ver")
     args = parser.parse_args()
 
     t_all = time.perf_counter()
@@ -339,7 +340,31 @@ def main() -> None:
     cluster_photos = sorted(
         p for p in (sdir / "clusters").rglob("*") if p.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"}
     ) if (sdir / "clusters").is_dir() else []
-    vid_meta = vids_meta[0] if vids_meta else {}
+
+    # Guard against stale gallery videos from earlier sessions leaking into a fresh photo session!
+    photo_meta_list = [ph for cl in (manifest.get("clusters") or []) for ph in (cl.get("photos") or [])]
+    if vids_meta and photo_meta_list and not args.include_stale_videos:
+        import datetime as _dt
+        def _parse_iso(ts_s: str | None) -> float | None:
+            if not ts_s:
+                return None
+            try:
+                return _dt.datetime.fromisoformat(str(ts_s).replace("Z", "+00:00")).timestamp()
+            except Exception:
+                return None
+        p_times = [t for t in (_parse_iso(pm.get("ts")) for pm in photo_meta_list) if t is not None]
+        if p_times:
+            p_min, p_max = min(p_times), max(p_times)
+            kept_vids = []
+            for vm in vids_meta:
+                vt = _parse_iso(vm.get("ts"))
+                if vt is not None and (vt < p_min - 21600 or vt > p_max + 21600):
+                    print(f"[stale-guard] Eski/farkli oturum videosu atlandi: {vm.get('path')} (ts={vm.get('ts')})")
+                    continue
+                kept_vids.append(vm)
+            vids_meta = kept_vids
+
+    vid_meta = vids_meta[0] if vids_meta else (photo_meta_list[0] if photo_meta_list else {})
     intr = vid_meta.get("intrinsics") or {}
 
     work = sdir / args.out_subdir
@@ -433,7 +458,7 @@ def main() -> None:
     cam_model_name = "SIMPLE_RADIAL" if multi_cam else "OPENCV"
 
     # Exact square-pixel focal length prior scaled to extracted keyframe size!
-    orig_max = max(vid_meta.get("width", W), vid_meta.get("height", H))
+    orig_max = max(vid_meta.get("width", intr.get("width", W)), vid_meta.get("height", intr.get("height", H)))
     f_prior = float(intr.get("fxPx") or 0.0)
     if not multi_cam and f_prior > 0 and orig_max > 0:
         f_init = f_prior * (max(W, H) / orig_max)

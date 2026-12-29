@@ -68,31 +68,36 @@ def build_per_frame_mask(bgr: np.ndarray, bottom_band_px: int, skin_blur_guard: 
     if bottom_band_px > 0:
         mask[h - bottom_band_px :, :] = 0
 
-    # Extra guard for transient huge close-to-lens arm intrusions (like frame_0038!):
-    # Must be simultaneously: in bottom 38% + skin-toned + OUT-OF-FOCUS (low local gradient) + large blob connected to bottom edge!
+    # Extra guard for transient close-to-lens finger/arm intrusions (bottom 38% edge):
+    # Measured on real 3000K LED corridors: real skin has Cr>=146 & R-G>=28 & Y<=198,
+    # whereas warm cream/yellow painted walls sit at Cr=141-145, R-G=19-24, Y=200+.
     if skin_blur_guard:
-        y0 = int(h * 0.58)
+        y0 = int(h * 0.62)
         roi = bgr[y0:, :]
         ycrcb = cv2.cvtColor(roi, cv2.COLOR_BGR2YCrCb)
-        # Catches both brightly lit (arm) AND shaded (finger near lens edge) warm skin hues;
-        # keeps sofa/floor untouched via strict blur (grad < 26) + bottom-edge connectivity + Cr>=133!
-        skin = cv2.inRange(ycrcb, np.array([90, 133, 77]), np.array([255, 175, 128]))
+        skin_ycrcb = cv2.inRange(ycrcb, np.array([65, 146, 82]), np.array([198, 175, 122]))
+        rb_diff = roi[:, :, 2].astype(np.int16) - roi[:, :, 0].astype(np.int16)
+        rg_diff = roi[:, :, 2].astype(np.int16) - roi[:, :, 1].astype(np.int16)
+        warm_sat = ((rb_diff >= 30) & (rg_diff >= 28)).astype(np.uint8) * 255
+        skin = cv2.bitwise_and(skin_ycrcb, warm_sat)
         gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
         gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
         gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
         grad = cv2.GaussianBlur(np.hypot(gx, gy), (25, 25), 0)
-        blurry = (grad < 26.0).astype(np.uint8) * 255
+        blurry = (grad < 22.0).astype(np.uint8) * 255
         cand = cv2.bitwise_and(skin, blurry)
-        # Keep only blobs touching the bottom edge and covering >= 4% of ROI
+        # Keep only compact finger/arm blobs touching bottom edge (reject giant full-width walls/floors!)
         cand = cv2.morphologyEx(cand, cv2.MORPH_CLOSE, np.ones((15, 15), np.uint8))
         n_lbl, labels, stats, _ = cv2.connectedComponentsWithStats(cand)
         roi_area = roi.shape[0] * roi.shape[1]
+        roi_w = roi.shape[1]
         for lbl in range(1, n_lbl):
             x, y, bw, bh, area = stats[lbl]
             touches_bottom = (y + bh) >= (roi.shape[0] - 4)
-            if touches_bottom and area >= roi_area * 0.04:
+            is_wall_slab = (bw >= roi_w * 0.80) and (area >= roi_area * 0.40)
+            if touches_bottom and not is_wall_slab and (roi_area * 0.03 <= area <= roi_area * 0.55):
                 arm = (labels == lbl).astype(np.uint8) * 255
-                arm = cv2.dilate(arm, np.ones((13, 13), np.uint8))
+                arm = cv2.dilate(arm, np.ones((11, 11), np.uint8))
                 mask[y0:, :][arm > 0] = 0
     return mask
 
