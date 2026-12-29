@@ -1,5 +1,5 @@
-const CACHE = 'yakala-3d-v18';
-const CORE = ['./', './index.html', './styles.css', './vision.js', './zip.js', './app.js', './manifest.webmanifest', './icon.svg'];
+const CACHE = 'yakala-3d-v19';
+const CORE = ['./', './index.html', './styles.css', './vision.js', './matcher.js', './capture_logic.js', './zip.js', './app.js', './manifest.webmanifest', './icon.svg'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(CORE)).then(() => self.skipWaiting()));

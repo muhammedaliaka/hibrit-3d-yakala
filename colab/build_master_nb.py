@@ -124,14 +124,15 @@ if HAS_SPARSE:
 else:
     print("🔧 Ham çekim algılandı: LightGlue kuruluyor ve GPU 3D hizalama başlıyor...")
     !pip install -q --no-warn-conflicts git+https://github.com/cvg/LightGlue.git
+    # Hizalama 1600 px'te en doğru; eğitim fotoğrafları 2400 px saklanır (Hücre 5'teki MAX_SIDE seçimi gerçekten işe yarasın)
     vids = sorted(p for p in (RAW / 'videos').iterdir() if p.suffix.lower() in {'.mp4', '.mov', '.webm', '.mkv'}) if (RAW / 'videos').exists() else []
     if vids:
         # Doğrudan kendi doğruladığımız reconstruct_video_local.py hattımız (video + varsa clusters/ fotoğraflarını birleştirir!)
-        !python -u /content/hibrit/hybrid/reconstruct_video_local.py "{RAW}" --frames 96 --max-side 1600
+        !python -u /content/hibrit/hybrid/reconstruct_video_local.py "{RAW}" --frames 96 --max-side 1600 --photo-side 2400
         RECON_DIR = RAW / 'recon_3d'
     else:
         # Tek kaynak kuralı: Fotoğraf kümeleri de aynı Visual-Loop + FULL_OPENCV BIC + Sim3 + stale-guard hattını kullanır!
-        !python -u /content/hibrit/hybrid/reconstruct_video_local.py "{RAW}" --max-side 1600
+        !python -u /content/hibrit/hybrid/reconstruct_video_local.py "{RAW}" --max-side 1600 --photo-side 2400
         RECON_DIR = RAW / 'recon_3d'
         if not ((RECON_DIR / 'sparse' / '0' / 'cameras.bin').exists() or (RECON_DIR / 'sparse' / '0' / 'cameras.txt').exists()):
             raise RuntimeError("COLMAP harita çıkaramadı. Daha örtüşmeli ve ışıklı çekim gerekli.")
@@ -196,7 +197,7 @@ if USE_SMART_ENHANCE and ALREADY_ENHANCED and not USE_SR_2X:
     print("⏩ Görseller V3 paketinde zaten SmartEnhance + Çok-Açılı Tutarlılık işleminden geçmiş (çift keskinleştirme atlandı)!")
 elif USE_SMART_ENHANCE:
     se_flags = ("--sr2x " if USE_SR_2X else "") + ("" if (USE_DEBLUR or SELECTIVE_DEBLUR) else "--no-ai-deblur")
-    !python /content/hibrit/enhancers/smart_enhance.py "{SYNC_IMGS}" /content/oda_restored/images {se_flags} --preview /content/smart_enhance_preview.jpg
+    !python /content/hibrit/enhancers/smart_enhance.py "{SYNC_IMGS}" /content/oda_restored/images {se_flags} --sparse "{SYNC_SPARSE}" --preview /content/smart_enhance_preview.jpg
     !rm -rf /content/oda_restored/sparse && cp -r "{SYNC_SPARSE}" /content/oda_restored/sparse
     # Çok-açılı tutarlılık koruması: komşu karelerle >%2 çelişen AI/pozlama karelerini yumuşakça ham kareyle harmanlar
     !python /content/hibrit/enhancers/multiview_check.py --sparse /content/oda_restored/sparse --before "{SYNC_IMGS}" --after /content/oda_restored/images --blend-out /content/oda_restored/images_mv --report /content/multiview_report.json
@@ -364,19 +365,28 @@ rep = OUT_3DGS / '3dgs_report.json'
 if not ply.exists():
     raise FileNotFoundError("PLY bulunamadı! Hücre 5 çıktısına bak.")
 
-# Çok-açılı derinlik ışın oyması (space_carve.py): yalnızca MEKAN modunda oda içi boş havadaki parçaları oyar!
+# Tüm temizlik adımları gerçek kamera açılarından ölçülür; fotoğrafa uyumu düşüren adım kabul edilmez.
+GATE_DATA = TRAIN_DATA if (TRAIN_DATA / 'images').is_dir() and (TRAIN_DATA != RECON_DIR or not WAS_UNDISTORTED) else UNDIST_DIR
+GATE_MASK = '--masks /content/oda_masks' if Path('/content/oda_masks').is_dir() else ''
+if (OUT_3DGS / 'refined_poses.json').is_file():
+    GATE_MASK += f' --poses "{OUT_3DGS}/refined_poses.json"'
+
+# Yalnızca kameraların hemen önündeki boşluk temizlenir (MEKAN). Derinlik tahminine dayalı ışın oyması gerçek duvarları sildiği için kapalı.
 if RESOLVED_SCENE == "space" and Path('/content/oda_depths').is_dir():
     d_sp_sc = OUT_3DGS / 'undistorted' / 'sparse'
     if not (d_sp_sc / 'cameras.bin').exists() and not (d_sp_sc / 'cameras.txt').exists():
         d_sp_sc = (TRAIN_DATA / 'sparse' / '0') if (TRAIN_DATA / 'sparse' / '0').is_dir() else (TRAIN_DATA / 'sparse')
     carved_ply = OUT_3DGS / 'ODA_3DGS_HAVASIZ.ply'
-    !python /content/hibrit/hybrid/space_carve.py "{ply}" "{carved_ply}" --sparse "{d_sp_sc}" --depths /content/oda_depths --margin-ratio 0.62 --min-violations 4
+    !python /content/hibrit/hybrid/space_carve.py "{ply}" "{carved_ply}" --sparse "{d_sp_sc}" --depths /content/oda_depths --margin-ratio 0
     if carved_ply.exists():
-        ply = carved_ply
-        print("✅ Çok-açılı ışın oyması tamamlandı (oda içi boş havada duvar parçası bırakılmadı)!")
+        # KALİTE KAPISI: temizlik gerçek duvarı da silerse (kamera açılarından ölçülür) sonuç otomatik geri alınır!
+        kapi_ply = OUT_3DGS / 'ODA_3DGS_KAPI.ply'
+        !python /content/hibrit/hybrid/splat_render.py gate "{ply}" "{carved_ply}" --data "{GATE_DATA}" {GATE_MASK} --out "{kapi_ply}" --report "{OUT_3DGS}/gate_space_carve.json" | head -1
+        if kapi_ply.exists():
+            ply = kapi_ply
 
 # Otomatik oda içi hava temizliği & floater denetimi (audit_3dgs.py)
-!python /content/hibrit/hybrid/audit_3dgs.py "{ply}" --preview /content/audit_preview.jpg --report "{OUT_3DGS}/audit_3dgs_report.json"
+!python /content/hibrit/hybrid/audit_3dgs.py "{ply}" --data "{GATE_DATA}" --preview /content/audit_preview.jpg --report "{OUT_3DGS}/audit_3dgs_report.json"
 if Path('/content/audit_preview.jpg').is_file():
     print("Oda İçi Hava Temizliği Kesit Kontrolü (Sol: Kuş Bakışı Orta Hava | Sağ: Yan Kesit)")
     display(Image('/content/audit_preview.jpg'))
@@ -403,18 +413,26 @@ if not (sp_dir / 'cameras.bin').exists() and not (sp_dir / 'cameras.txt').exists
     sp_dir = (OUT_3DGS / 'undistorted' / 'sparse')
 sp_rep_arg = f'--sparse "{sp_dir}"' if sp_dir.is_dir() else ''
 !python /content/hibrit/hybrid/repair_ply.py "{ply}" "{repaired_ply}" {sp_rep_arg} --target-frame ydown --floor-to-ceiling-m {scale_m} --report "{OUT_3DGS}/repair_ply_report.json"
-!python /content/hibrit/hybrid/repair_ply.py "{ply}" "{yup_ply}" {sp_rep_arg} --target-frame yup --floor-to-ceiling-m {scale_m}
+!python /content/hibrit/hybrid/repair_ply.py "{ply}" "{yup_ply}" {sp_rep_arg} --target-frame yup --floor-to-ceiling-m {scale_m} --report "{OUT_3DGS}/repair_yup_report.json"
 if repaired_ply.exists():
+    !python /content/hibrit/hybrid/splat_render.py gate "{ply}" "{repaired_ply}" --data "{GATE_DATA}" {GATE_MASK} --xform "{OUT_3DGS}/repair_ply_report.json" --preview /content/kapi_onizleme.jpg --report "{OUT_3DGS}/gate_repair.json" | head -1
+    if Path('/content/kapi_onizleme.jpg').is_file():
+        print("Üst: gerçek fotoğraf | Alt: indireceğin model (aynı kameradan)")
+        display(Image('/content/kapi_onizleme.jpg'))
     ply = repaired_ply
     print(f"✅ SuperSplat uyumlu (Z=180 ile tam düz, Y=0, sıfır negatif RGB) hazır: {ply.name}")
 export_src = yup_ply if yup_ply.exists() else ply
 if scale_m > 0 and sp_dir.is_dir():
     !python /content/hibrit/hybrid/metric_scale.py --sparse-in "{sp_dir}" --sparse-out "{OUT_3DGS}/sparse_metric" --floor-to-ceiling-m {scale_m} --yup --report "{OUT_3DGS}/metric_scale_report.json"
 
+# Eksik kartları ve dürüst "Taranmamış Alan" etiketleri müze/kitapçık/kat planından ÖNCE hazırlanır ki çıktılarda görünsün
+gap_mask_arg = '--masks /content/oda_masks' if MASK_ARG == '--mask-dir /content/oda_masks' else ''
+!python /content/hibrit/hybrid/visual_gap_cards.py --recon-dir "{RECON_DIR}" --scene-type {RESOLVED_SCENE} --max-cards 6 {gap_mask_arg}
+
 # Otomatik mobil <15MB .splat sıkıştırma + .glb üçgen mesh dışa aktarım (Y-up Three.js/PlayCanvas uyumlu!)
 kompakt_splat = OUT_3DGS / 'ODA_3DGS_KOMPAKT.splat'
 mesh_glb = OUT_3DGS / 'ODA_MESH.glb'
-!python /content/hibrit/hybrid/compress_splat.py "{export_src}" "{kompakt_splat}" --min-opacity 0.08 --max-gaussians 440000
+!python /content/hibrit/hybrid/compress_splat.py "{export_src}" "{kompakt_splat}" --min-opacity 0.02 --max-gaussians 440000
 !python /content/hibrit/hybrid/export_mesh.py "{export_src}" "{mesh_glb}" --min-opacity 0.25 --max-surfels 60000
 if Path('/content/oda_depths').is_dir():
     !pip install -q --no-warn-conflicts scikit-image
@@ -424,12 +442,15 @@ if Path('/content/oda_depths').is_dir():
     d_img_m = OUT_3DGS / 'undistorted' / 'images' if (OUT_3DGS / 'undistorted' / 'images').is_dir() else (TRAIN_DATA / 'images')
     tsdf_mask_arg = '--masks /content/oda_masks' if MASK_ARG == '--mask-dir /content/oda_masks' else (f'--masks "{RECON_DIR}/masks"' if (RECON_DIR / 'masks').is_dir() else '')
     !python /content/hibrit/hybrid/tsdf_mesh.py --sparse "{d_sp_m}" --images "{d_img_m}" --depths /content/oda_depths --out "{OUT_3DGS}/ODA_TSDF_MESH.glb" --floor-to-ceiling-m {scale_m if scale_m > 0 else 2.70} --voxel-res 148 --min-weight 2.0 {tsdf_mask_arg}
+    MUZE_H = scale_m if scale_m > 0 else 2.70
+    _p_glb = f'--glb "{OUT_3DGS}/ODA_TSDF_MESH.glb" --sparse "{d_sp_m}" --floor-to-ceiling-m {MUZE_H}' if (OUT_3DGS / 'ODA_TSDF_MESH.glb').is_file() else ''
+    !python /content/hibrit/hybrid/portal_cap.py --recon-dir "{RECON_DIR}" --mode {PORTAL_MODE} --out "{OUT_3DGS}/unseen_portals.json" {_p_glb}
     if (OUT_3DGS / 'ODA_TSDF_MESH.glb').is_file():
-        !python /content/hibrit/hybrid/floorplan_svg.py "{OUT_3DGS}/ODA_TSDF_MESH.glb" "{OUT_3DGS}/ODA_KAT_PLANI.svg"
+        !python /content/hibrit/hybrid/floorplan_svg.py "{OUT_3DGS}/ODA_TSDF_MESH.glb" "{OUT_3DGS}/ODA_KAT_PLANI.svg" --unseen "{OUT_3DGS}/unseen_portals.json" --floor-to-ceiling-m {MUZE_H}
         !python /content/hibrit/hybrid/museum_curator.py --propose-only --glb "{OUT_3DGS}/ODA_TSDF_MESH.glb" --sparse "{d_sp_m}" --images "{d_img_m}" --floor-to-ceiling-m {scale_m if scale_m > 0 else 2.70} --out "{OUT_3DGS}/museum_exhibits_auto.json"
         if (OUT_3DGS / 'museum_exhibits_auto.json').is_file():
-            !python /content/hibrit/hybrid/export_museum_html.py --exhibits "{OUT_3DGS}/museum_exhibits_auto.json" --glb "{OUT_3DGS}/ODA_TSDF_MESH.glb" --floor-to-ceiling-m {scale_m if scale_m > 0 else 2.70} --out "{OUT_3DGS}/SANAL_MUZE_CEVRIMDISI.html"
-            !python /content/hibrit/hybrid/export_museum_booklet.py --exhibits "{OUT_3DGS}/museum_exhibits_auto.json" --glb "{OUT_3DGS}/ODA_TSDF_MESH.glb" --floor-to-ceiling-m {scale_m if scale_m > 0 else 2.70} --out "{OUT_3DGS}/SANAL_MUZE_KITAPCIK.html"
+            !python /content/hibrit/hybrid/export_museum_html.py --exhibits "{OUT_3DGS}/museum_exhibits_auto.json" --glb "{OUT_3DGS}/ODA_TSDF_MESH.glb" --floor-to-ceiling-m {MUZE_H} --splat "{yup_ply}" --splat-report "{OUT_3DGS}/repair_yup_report.json" --sparse "{d_sp_m}" --images "{d_img_m}" --unseen "{OUT_3DGS}/unseen_portals.json" --out "{OUT_3DGS}/SANAL_MUZE_CEVRIMDISI.html"
+            !python /content/hibrit/hybrid/export_museum_booklet.py --exhibits "{OUT_3DGS}/museum_exhibits_auto.json" --glb "{OUT_3DGS}/ODA_TSDF_MESH.glb" --floor-to-ceiling-m {MUZE_H} --unseen "{OUT_3DGS}/unseen_portals.json" --out "{OUT_3DGS}/SANAL_MUZE_KITAPCIK.html"
             if DRIVE_OUT is not None and (OUT_3DGS / 'SANAL_MUZE_CEVRIMDISI.html').is_file():
                 shutil.copy2(OUT_3DGS / 'SANAL_MUZE_CEVRIMDISI.html', DRIVE_OUT / f"{SESSION_NAME}_SANAL_MUZE.html")
                 print(f"🏛️ Çevrimdışı Sanal Müze HTML (Akıllı Tahta ~1 MB): {DRIVE_OUT / (SESSION_NAME + '_SANAL_MUZE.html')}")
@@ -438,8 +459,6 @@ if Path('/content/oda_depths').is_dir():
 
 # Akıllı Görsel Eksik Kartları (siyah arka plan / beyaz Türkçe metin — hangi görselin hangi köşesi eksik!)
 try:
-    gap_mask_arg = '--masks /content/oda_masks' if MASK_ARG == '--mask-dir /content/oda_masks' else ''
-    !python /content/hibrit/hybrid/visual_gap_cards.py --recon-dir "{RECON_DIR}" --scene-type {RESOLVED_SCENE} --max-cards 6 {gap_mask_arg}
     gap_rep_p = RECON_DIR / 'visual_gap_cards' / 'gap_cards_report.json'
     if gap_rep_p.is_file():
         grep = json.loads(gap_rep_p.read_text(encoding='utf-8'))
@@ -471,9 +490,10 @@ try:
 except Exception as exc:
     print(f"ℹ️ Eksiklik analizi atlandı: {exc}")
 
-# Dürüst Taranmamış Alan Portal Etiketleri (müzede asla sahte duvar/kapı uydurmaz!) + AŞAMA C: 14B VLM/Kural Eleştirmen (Critic)
+# AŞAMA C: VLM/Kural Eleştirmen (Critic)
 try:
-    !python /content/hibrit/hybrid/portal_cap.py --recon-dir "{RECON_DIR}" --mode {PORTAL_MODE} --out "{OUT_3DGS}/unseen_portals.json"
+    if not (OUT_3DGS / 'unseen_portals.json').is_file():  # MODEL modunda mesh üretilmez
+        !python /content/hibrit/hybrid/portal_cap.py --recon-dir "{RECON_DIR}" --mode {PORTAL_MODE} --out "{OUT_3DGS}/unseen_portals.json"
     !python /content/hibrit/hybrid/scene_context.py --recon-dir "{RECON_DIR}" --session-dir "{RAW}" --out-3dgs "{OUT_3DGS}" --out "{OUT_3DGS}/scene_context_post.json"
     _c_img = f' --preview-image "{prev}"' if (prev.exists() and LLM_MODE in ("auto", "local_4bit", "openai_compat")) else ""
     !python /content/hibrit/hybrid/llm_director.py critic --context "{OUT_3DGS}/scene_context_post.json" --backend {LLM_MODE} {_llm_api_args} {_c_img} --out "{OUT_3DGS}/director_critic.json"

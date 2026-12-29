@@ -7,7 +7,9 @@ Metrics produced:
   - air_cleanliness_score (0..100): composite grade (100 = zero floaters/islands/needles)
   - near_camera_floaters (< 0.45 m or < 0.055 * scene_scale from any camera center)
   - detached_islands (10 cm voxel 26-connected components outside the main room shell)
-  - needles_gt35_pct (anisotropy ratio max_scale / min_scale > 35)
+  - needles_gt35_pct (longest / middle axis > 35; thin flat wall disks are not needles)
+  - photo match and wall holes seen from the real cameras (--data). Without it the score only says
+    "no floaters", NOT "good model": a wall that was deleted by mistake also has no floaters.
   - optional orthographic X-Z (chest height) + X-Y cross-section proof image (--preview)
 """
 
@@ -30,6 +32,7 @@ def audit_ply(
     cam_centers: np.ndarray | None = None,
     free_space_radius: float = 0.0,
     preview_path: Path | None = None,
+    render_eval: dict | None = None,
 ) -> dict:
     props, n_verts, arr = _read_ply_vertices(ply_path)
     idx = {p: i for i, p in enumerate(props)}
@@ -37,8 +40,7 @@ def audit_ply(
     op = 1.0 / (1.0 + np.exp(-np.clip(arr[:, idx["opacity"]].astype(np.float64), -25, 25)))
     sc = np.exp(np.clip(arr[:, [idx["scale_0"], idx["scale_1"], idx["scale_2"]]].astype(np.float64), -15, 8))
     max_sc = sc.max(axis=1)
-    min_sc = np.maximum(sc.min(axis=1), 1e-7)
-    aniso = max_sc / min_sc
+    aniso = max_sc / np.maximum(np.median(sc, axis=1), 1e-7)
 
     solid = np.all(np.isfinite(xyz), axis=1) & (op >= 0.15)
     xyz_s = xyz[solid]
@@ -69,6 +71,11 @@ def audit_ply(
     # Honest penalty score: 100 - near-camera floaters (heavy) - detached islands - needles
     score = 100.0 - min(45.0, near_cam_pct * 8.0) - min(25.0, isl_pct * 4.0) - min(30.0, needles_pct * 0.8)
     score = round(max(0.0, min(100.0, score)), 1)
+    fidelity = None
+    if render_eval is not None:
+        # 28 dB and no holes = 100; 16 dB or 20% holes = 0. The final grade is the weaker of the two.
+        fidelity = min((render_eval["psnr_db"] - 16.0) / 12.0, 1.0 - render_eval["hole_pct"] / 20.0)
+        fidelity = round(100.0 * max(0.0, min(1.0, fidelity)), 1)
 
     if preview_path is not None:
         import cv2
@@ -109,6 +116,11 @@ def audit_ply(
         "solid_gaussians": int(len(xyz_s)),
         "size_mb": round(ply_path.stat().st_size / 1048576, 2),
         "air_cleanliness_score": score,
+        "photo_fidelity_score": fidelity,
+        "overall_score": score if fidelity is None else min(score, fidelity),
+        "render_eval": render_eval,
+        "opacity_p50": round(float(np.median(op)), 3),
+        "solid_pct": round(100.0 * float((op >= 0.5).mean()), 1),
         "near_camera_floaters": near_cam,
         "near_camera_pct": near_cam_pct,
         "detached_islands": int(isl_info["islands_removed"]),
@@ -127,6 +139,7 @@ def main() -> None:
     ap.add_argument("--free-space-radius", type=float, default=0.0)
     ap.add_argument("--preview", type=Path, default=None)
     ap.add_argument("--report", type=Path, default=None)
+    ap.add_argument("--data", type=Path, default=None, help="images/ + sparse/0: gercek kameralardan foto uyumu ve delik olcumu")
     args = ap.parse_args()
 
     cam_c = None
@@ -135,7 +148,12 @@ def main() -> None:
         rec = pc.Reconstruction(str(args.sparse))
         cam_c = np.array([rec.image(i).projection_center() for i in sorted(rec.reg_image_ids())], dtype=np.float64)
 
-    rep = audit_ply(args.ply, cam_centers=cam_c, free_space_radius=args.free_space_radius, preview_path=args.preview)
+    r_ev = None
+    if args.data is not None:
+        from splat_render import evaluate, load_splat, load_views
+
+        r_ev = evaluate(load_splat(args.ply), load_views(args.data))
+    rep = audit_ply(args.ply, cam_centers=cam_c, free_space_radius=args.free_space_radius, preview_path=args.preview, render_eval=r_ev)
     txt = json.dumps(rep, indent=2, ensure_ascii=False)
     if args.report is not None:
         args.report.parent.mkdir(parents=True, exist_ok=True)

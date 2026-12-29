@@ -291,7 +291,7 @@ def build_scene_context(
         "post_training": {
             "train_report": {
                 k: train_rep.get(k)
-                for k in ("strategy", "steps", "resolution", "train_psnr_db", "test_psnr_db", "test_ssim", "luma_ratio", "pose_rot_max_deg", "final_gaussians", "bilagrid", "pose_opt")
+                for k in ("strategy", "steps", "resolution", "train_psnr_db", "test_psnr_db", "test_ssim", "clean_psnr_db", "clean_hole_pct", "opacity_p50", "luma_ratio", "pose_rot_max_deg", "final_gaussians", "bilagrid", "pose_opt")
                 if k in train_rep
             },
             "repair_report": {

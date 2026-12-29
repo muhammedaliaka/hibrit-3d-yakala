@@ -169,8 +169,8 @@ def analyze_session(recon_dir: Path) -> dict:
         g_op = 1.0 / (1.0 + np.exp(-np.clip(g_op_logit, -30, 30)))
         g_sc = np.exp(np.clip(g_sc_log, -20, 10))
         g_max_sc = g_sc.max(axis=1)
-        g_min_sc = g_sc.min(axis=1) + 1e-12
-        aniso = g_max_sc / g_min_sc
+        # needle = long in ONE direction; a thin flat wall disk (two long axes) is healthy
+        aniso = g_max_sc / (np.median(g_sc, axis=1) + 1e-12)
 
         # Ghost/dead floaters (nearly invisible, pure bloat!)
         ghost_02 = int(np.sum(g_op < 0.02))

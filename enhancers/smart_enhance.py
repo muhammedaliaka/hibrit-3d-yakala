@@ -19,8 +19,9 @@ individually and routes it to the exact optimal restoration pipeline:
      - Optional --sr2x -> tiled Real-ESRGAN x2 ONLY on textured hero frames (skips blank ceilings!)
 
   3. Cross-Frame Exposure & White-Balance Harmonizer (--harmonize):
-     - Smoothly levels LAB (L, a, b) drift between bright windows and dim corners so 3DGS
-       trains cleaner walls with fewer floaters.
+     - With --sparse: per-photo gain solved from shared 3D points (track_gains.py). Preferred: it lowers the
+       colour spread of the same wall point between photos, the LAB averages below were measured to raise it.
+     - Without --sparse: old bounded LAB averages (only sensible when no 3D points exist).
 
 3D RULE: Always run COLMAP / FUSED alignment on ORIGINAL frames first!
 Run this engine strictly AFTER sparse/0 is solved (before 3DGS training).
@@ -166,6 +167,7 @@ def run_smart_enhance(
     tile: int = 384,
     limit: int = 0,
     preview_path: Path | None = None,
+    sparse_dir: Path | None = None,
 ) -> dict:
     if input_dir.resolve() == output_dir.resolve():
         raise ValueError("input_dir ve output_dir ayni klasor olamaz (ham gorsellerin uzerine yazilmasini onler).")
@@ -177,6 +179,14 @@ def run_smart_enhance(
 
     output_dir.mkdir(parents=True, exist_ok=True)
     t0 = time.perf_counter()
+    gains, gain_rep = None, None
+    if sparse_dir is not None and harmonize:
+        import pycolmap as pc
+        from track_gains import apply_gain, solve_track_gains
+
+        gains, gain_rep = solve_track_gains(pc.Reconstruction(str(sparse_dir)), input_dir)
+        harmonize = False
+        print(f"[isik] ortak 3B noktalarla esitleme: {gain_rep}")
 
     # Pass 1: Fast forensic profiling of all frames (computes adaptive dataset percentiles!)
     profiles: list[tuple[Path, dict[str, float]]] = []
@@ -285,7 +295,7 @@ def run_smart_enhance(
         dst_p = output_dir / p.name
 
         # Fast-path bit-exact copy if no modification AND no harmonization AND no SR requested
-        if route in ("BLANK_LOW_TEX", "CLEAN_SHARP") and not harmonize and not (use_sr2x and not is_blank):
+        if route in ("BLANK_LOW_TEX", "CLEAN_SHARP") and not harmonize and gains is None and not (use_sr2x and not is_blank):
             shutil.copy2(p, dst_p)
             route_counts[route] += 1
             sharp_after.append(m["sharpness"])
@@ -310,6 +320,8 @@ def run_smart_enhance(
         elif route == "SOFT_DEFOCUS":
             out = halo_clamped_unsharp(out, strength=0.72, sigma=1.15)
 
+        if gains is not None and p.name in gains:
+            out = apply_gain(out, gains[p.name])
         if harmonize and not is_blank:
             out = recover_shadows_highlights(out)
             out = harmonize_lab(out, target_l, target_a, target_b)
@@ -357,6 +369,7 @@ def run_smart_enhance(
             "noise_sigma_thresh": round(noise_thresh, 2),
         },
         "harmonize": bool(harmonize),
+        "track_gains": gain_rep,
         "sr2x": bool(use_sr2x),
         "sr_scale_factor": 2 if use_sr2x else 1,
         "sr_errors": sr_errors[:10],
@@ -386,6 +399,7 @@ def main() -> None:
     ap.add_argument("--no-ai-deblur", action="store_true", help="Restormer yerine yalnizca hizli halo-suz adaptive filtre kullan")
     ap.add_argument("--sr2x", action="store_true", help="Dokulu karelerde Real-ESRGAN x2 super-cozunurluk uygula")
     ap.add_argument("--no-harmonize", action="store_true", help="Kareler arasi LAB pozlama/beyaz dengesi esitlemeyi kapat")
+    ap.add_argument("--sparse", type=Path, default=None, help="COLMAP modeli: isik/beyaz dengesini ortak 3B noktalarla esitle (onerilen)")
     ap.add_argument("--tile", type=int, default=384)
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--preview", type=Path, default=None)
@@ -399,6 +413,7 @@ def main() -> None:
         tile=args.tile,
         limit=args.limit,
         preview_path=args.preview,
+        sparse_dir=args.sparse,
     )
     print(json.dumps(rep, indent=2, ensure_ascii=False))
 

@@ -1,0 +1,207 @@
+"""v6.8: post-processing may not damage the model. Small synthetic rooms, CPU only, no private data.
+
+  python benchmarks/test_quality_v68.py
+"""
+
+from __future__ import annotations
+
+import json
+import struct
+import sys
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace
+
+import cv2
+import numpy as np
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path[:0] = [str(ROOT / "hybrid"), str(ROOT / "enhancers")]
+
+PROPS = ["x", "y", "z", "nx", "ny", "nz", "f_dc_0", "f_dc_1", "f_dc_2", *[f"f_rest_{i}" for i in range(45)],
+         "opacity", "scale_0", "scale_1", "scale_2", "rot_0", "rot_1", "rot_2", "rot_3"]
+IX = {p: i for i, p in enumerate(PROPS)}
+
+
+def wall_scene(n: int = 24) -> np.ndarray:
+    """A checkered wall at z=3 made of large thin disks, plus 200 invisible specks behind it."""
+    g = np.linspace(-1.6, 1.6, n)
+    xx, yy = np.meshgrid(g, g)
+    a = np.zeros((n * n + 200, len(PROPS)), np.float32)
+    a[: n * n, 0], a[: n * n, 1], a[: n * n, 2] = xx.ravel(), yy.ravel(), 3.0
+    chk = ((np.arange(n)[:, None] // 3 + np.arange(n)[None] // 3) % 2).ravel()
+    a[: n * n, 6:9] = np.where(chk[:, None], 1.2, -0.9)
+    a[:, IX["opacity"]] = 3.0
+    a[:, IX["scale_0"] : IX["scale_1"] + 1] = np.log(0.09)
+    a[:, IX["scale_2"]] = np.log(0.002)
+    a[:, IX["rot_0"]] = 1.0
+    r = np.random.default_rng(0)
+    a[n * n :, :3] = np.c_[r.uniform(-1, 1, (200, 2)), r.uniform(3.5, 4, 200)]
+    a[n * n :, IX["scale_0"] : IX["scale_2"] + 1] = np.log(0.01)
+    return a
+
+
+def make_views(ply: Path):
+    from splat_render import SplatRenderer, load_splat
+
+    rr = SplatRenderer(load_splat(ply), force_torch=True)
+    K, vs = np.array([[90.0, 0, 48], [0, 90.0, 48], [0, 0, 1]]), []
+    for i, tx in enumerate((-0.4, 0.0, 0.4)):
+        V = np.c_[np.eye(3), [tx, 0.0, 0.0]]
+        rgb, _ = rr.render(K, V, 96, 96)
+        # a real photo never matches its model exactly: sensor noise puts the starting point near 30 dB
+        rgb = np.clip(rgb + np.random.default_rng(i).normal(0, 0.03, rgb.shape), 0, 1).astype(np.float32)
+        vs.append({"name": f"{i}", "gt": rgb, "mask": np.ones((96, 96), bool), "K": K, "w2c": V, "W": 96, "H": 96})
+    return vs
+
+
+def run(record, tp: Path) -> None:
+    from audit_3dgs import audit_ply
+    from lens_groups import group_frames_by_lens
+    from llm_director import purge_broken_safetensors, rule_based_critic, validate_critic_output
+    from metric_scale import _read_ply_vertices, _write_ply_vertices, scale_ply
+    from prune_ply import prune_ply
+    from repair_ply import repair_ply
+    from splat_render import evaluate, gate_decision, load_splat, rotate_sh_rest, sh_basis
+    from track_gains import apply_gain, solve_track_gains
+
+    # 1) Turning a scene must turn its view-dependent colour too
+    r = np.random.default_rng(1)
+    Q, _ = np.linalg.qr(r.normal(size=(3, 3)))
+    Q *= np.sign(np.linalg.det(Q))
+    rest, d = r.normal(size=(20, 45)).astype(np.float32), r.normal(size=(50, 3))
+    d /= np.linalg.norm(d, axis=1, keepdims=True)
+    col = lambda f, dd: np.einsum("dk,nck->ndc", sh_basis(dd)[:, 1:], f.reshape(20, 3, 15))  # noqa: E731
+    err = float(np.abs(col(rotate_sh_rest(rest, Q), d @ Q.T) - col(rest, d)).max())
+    bad = float(np.abs(col(rest, d @ Q.T) - col(rest, d)).max())
+    assert err < 1e-4 < 0.5 < bad, (err, bad)
+    arr = wall_scene()
+    arr[:, IX["f_rest_0"] : IX["f_rest_44"] + 1] = r.normal(0, 0.02, (len(arr), 45))
+    ply = tp / "wall.ply"
+    _write_ply_vertices(ply, PROPS, arr)
+    scale_ply(ply, tp / "turned.ply", 2.0, R=Q, shift=np.array([1.0, 2.0, 3.0]))
+    back, org = load_splat(tp / "turned.ply", {"R": Q, "s": 2.0, "t": [1.0, 2.0, 3.0]}), load_splat(ply)
+    assert max(float(np.abs(back[k] - org[k]).max()) for k in ("xyz", "scale", "rest")) < 1e-3
+    record("v68_sh_rotates_with_scene", True, f"renk hatasi {err:.1e} (dondurulmezse {bad:.2f})")
+
+    # 2) The gate accepts harmless clean-up and refuses a deleted wall
+    views = make_views(ply)
+    base = evaluate(load_splat(ply), views, force_torch=True)
+    n_wall = 24 * 24
+    _write_ply_vertices(tp / "nospeck.ply", PROPS, arr[:n_wall])
+    holes = arr[~((np.abs(arr[:, 0]) < 0.5) & (np.abs(arr[:, 1]) < 0.5) & (arr[:, 2] < 3.2))]
+    _write_ply_vertices(tp / "holes.ply", PROPS, holes)
+    ok = gate_decision(base, evaluate(load_splat(tp / "nospeck.ply"), views, force_torch=True))
+    no = gate_decision(base, evaluate(load_splat(tp / "holes.ply"), views, force_torch=True))
+    assert ok["accepted"] and not no["accepted"], (ok["reason"], no["reason"])
+    record("v68_quality_gate", True, f"zararsiz temizlik kabul, silinen duvar reddedildi ({no['reason']})")
+
+    # 3) Air score alone cannot call a broken model good
+    ev_bad = evaluate(load_splat(tp / "holes.ply"), views, force_torch=True)
+    au = audit_ply(tp / "holes.ply", render_eval=ev_bad)
+    assert au["needles_gt35"] == 0, "Ince duvar diski igne sayildi"
+    assert au["overall_score"] <= au["photo_fidelity_score"] < au["air_cleanliness_score"], au
+    record("v68_audit_sees_missing_walls", True, f"hava={au['air_cleanliness_score']} ama genel={au['overall_score']}")
+
+    # 4) Repair keeps the largest wall disks and reports an exact transform
+    big = arr[:n_wall].copy()
+    big[:6, IX["scale_0"] : IX["scale_1"] + 1] = np.log(0.6)
+    hair = arr[:1].copy()
+    hair[0, IX["scale_0"] : IX["scale_2"] + 1] = np.log([0.3, 0.001, 0.001])
+    _write_ply_vertices(tp / "big.ply", PROPS, np.r_[big, hair])
+    rep = repair_ply(tp / "big.ply", tp / "big_r.ply", yup=False)
+    s = np.exp(_read_ply_vertices(tp / "big_r.ply")[2][:, IX["scale_0"] : IX["scale_2"] + 1])
+    assert np.allclose(s[:6, 0], 0.6, atol=1e-3) and rep["bloated_scales_capped"] == 0, "Buyuk duvar splat'i kucultuldu"
+    assert rep["needle_spikes_tamed"] == 1 and s[-1].max() < 0.02, rep
+    record("v68_repair_keeps_walls", True, "6/6 buyuk duvar diski korundu, 1/1 gercek igne kisaltildi")
+
+    # 5) Pruning by visible weight keeps a faint but visible wall that an opacity limit would delete
+    faint = arr.copy()
+    faint[:n_wall, IX["opacity"]] = -3.0  # opacity 0.047
+    _write_ply_vertices(tp / "faint.ply", PROPS, faint)
+    w = np.r_[np.ones(n_wall), np.zeros(200)]
+    p_new = prune_ply(tp / "faint.ply", tp / "f1.ply", contribution=w)
+    p_old = prune_ply(tp / "faint.ply", tp / "f2.ply", min_opacity=0.05)
+    assert p_new["out_gaussians"] >= n_wall - 2 and p_old["out_gaussians"] <= 200, (p_new, p_old)
+    record("v68_prune_by_visible_weight", True, f"yeni: {p_new['out_gaussians']} splat (duvar durdu), opaklik esigi: {p_old['out_gaussians']}")
+
+    # 6) Exposure: recover known gains from shared points
+    img_dir = tp / "g"
+    img_dir.mkdir()
+    true, base_im = np.array([1.0, 1.25, 0.8, 1.0]), r.integers(60, 150, (12, 16, 3)).astype(np.float32)
+    base_im = cv2.resize(base_im, (320, 240), interpolation=cv2.INTER_NEAREST)
+    pts = [(x, y) for x in range(10, 320, 20) for y in range(10, 240, 20)]
+    ims = {}
+    for i, g in enumerate(true):
+        cv2.imwrite(str(img_dir / f"{i}.png"), np.clip(base_im * g, 0, 255).astype(np.uint8))
+        ims[i] = SimpleNamespace(name=f"{i}.png", camera_id=1, points2D=[SimpleNamespace(point3D_id=k, xy=p, has_point3D=lambda: True) for k, p in enumerate(pts)])
+    rec = SimpleNamespace(reg_image_ids=lambda: list(ims), image=lambda i: ims[i], camera=lambda _: SimpleNamespace(width=320, height=240))
+    gains, gr = solve_track_gains(rec, img_dir)
+    got = np.array([gains[f"{i}.png"].mean() for i in range(4)]) * true
+    assert gr["used"] and got.std() / got.mean() < 0.02, (gr, got)
+    assert apply_gain(np.full((2, 2, 3), 255, np.uint8), np.array([0.7, 0.8, 0.9])).min() == 255, "Lamba grilesti"
+    record("v68_track_gains", True, f"nokta renk farki %{gr['spread_before_pct']} -> %{gr['spread_after_pct']}")
+
+    # 7) Ultra and main lens photos with the same picture shape get separate cameras
+    meta = {"a": {"lens": "ultra", "focalMm": 1.65, "fxPx": 1467.5, "width": 3264, "height": 2448}, "b": {"lens": "main", "focalMm": 6.14, "fxPx": 2741, "width": 4080, "height": 3060}}
+    gs = group_frames_by_lens(["a", "b", "c"], {k: (1200, 1600) for k in "abc"}, meta)
+    f = {g["names"][0]: (round(g["f_init"]), g["has_prior"]) for g in gs.values()}
+    assert f == {"a": (719, True), "b": (1075, True), "c": (1360, False)}, f
+    record("v68_lens_groups", True, f"3 grup: {f}")
+
+    # 8) The critic may not pass a delivery that does not look like the photos, whatever a language model says
+    ctx = {"post_training": {"train_report": {"steps": 24000, "test_psnr_db": 22.35, "clean_psnr_db": 12.72, "luma_ratio": 1.012, "final_gaussians": 536000}, "audit_report": {"air_cleanliness_score": 100.0}}}
+    cr = rule_based_critic(ctx)
+    v = validate_critic_output({"verdict": "PASS", "quality_score_est": 95}, ctx)
+    assert cr["verdict"] == "RETRY" and v["verdict"] == "RETRY" and v["quality_score_est"] < 50, (cr, v)
+    record("v68_critic_rejects_v66_case", True, f"12.72 dB teslim -> {cr['verdict']} {cr['quality_score_est']}/100 (eskiden PASS 85)")
+
+    # Alignment at 1600 px, training photos finer: camera and measured points must grow by exactly the same factor
+    from lens_groups import upscale_solved_photos
+
+    hi, lo = tp / "hi", tp / "lo"
+    hi.mkdir(), lo.mkdir()
+    cv2.imwrite(str(hi / "x.jpg"), np.zeros((300, 400, 3), np.uint8))
+    cv2.imwrite(str(lo / "p.jpg"), np.zeros((120, 160, 3), np.uint8))
+    cam = SimpleNamespace(width=160, height=120)
+    cam.rescale = lambda w, h: cam.__dict__.update(width=w, height=h)
+    im = SimpleNamespace(name="p.jpg", camera_id=1, points2D=[SimpleNamespace(xy=np.array([80.0, 30.0]))])
+    fake = SimpleNamespace(reg_image_ids=lambda: [1], image=lambda _: im, camera=lambda _: cam)
+    assert upscale_solved_photos(fake, lo, {"p.jpg": hi / "x.jpg"}, 240) == 1
+    assert cv2.imread(str(lo / "p.jpg")).shape == (180, 240, 3) and (cam.width, cam.height) == (240, 180)
+    assert np.allclose(im.points2D[0].xy, [120, 45])
+    assert upscale_solved_photos(fake, lo, {}, 400) == 0, "Videodan kesilen kare buyutulmeye calisildi"
+    record("v68_finer_training_photos", True, "160x120 -> 240x180, kamera ve noktalar ayni oranda")
+
+    # A checkpoint trained with other settings, photos or camera poses is not continued
+    from train_3dgs import ckpt_recipe
+
+    ar, vm = SimpleNamespace(mode="3dgs", strategy="mcmc", opacity_reg=0.0015, aniso_mode="needle", sh_degree=3), [np.eye(4), np.eye(4) * 2]
+    same = ckpt_recipe(ar, ["a", "b"], vm)
+    moved = [np.eye(4) + 0.01, np.eye(4) * 2]
+    other = {ckpt_recipe(SimpleNamespace(**{**vars(ar), "opacity_reg": 0.01}), ["a", "b"], vm), ckpt_recipe(ar, ["a", "c"], vm), ckpt_recipe(ar, ["a", "b"], moved)}
+    assert same == ckpt_recipe(ar, ["a", "b"], [v.copy() for v in vm]) and same not in other and len(other) == 3
+    record("v68_old_checkpoint_not_resumed", True, "ayni tarif surer; eski opaklik ayari / baska foto / baska poz sifirdan baslar")
+
+    # 9) Only the half-written weight file is removed
+    snap = tp / "hf" / "hub" / "models--org--m" / "snapshots" / "x"
+    snap.mkdir(parents=True)
+    head = json.dumps({"t": {"dtype": "F32", "shape": [2], "data_offsets": [0, 8]}}).encode()
+    good = struct.pack("<Q", len(head)) + head + b"\0" * 8
+    (snap / "ok.safetensors").write_bytes(good)
+    (snap / "cut.safetensors").write_bytes(good[:-3])
+    (snap / "junk.safetensors").write_bytes(b"\xff" * 64)
+    gone = sorted(purge_broken_safetensors(tp / "hf", "org/m"))
+    assert gone == ["cut.safetensors", "junk.safetensors"] and (snap / "ok.safetensors").is_file(), gone
+    record("v68_broken_weights_purged", True, "2 bozuk silindi, 1 saglam korundu")
+
+
+if __name__ == "__main__":
+    out: list[dict] = []
+
+    def rec_(name: str, ok: bool, detail: str) -> None:
+        out.append({"check": name, "ok": ok, "detail": detail})
+        print(f"[{'PASS' if ok else 'FAIL'}] {name}: {detail}", flush=True)
+
+    with tempfile.TemporaryDirectory() as td:
+        run(rec_, Path(td))

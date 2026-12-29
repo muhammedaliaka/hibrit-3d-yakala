@@ -1,9 +1,9 @@
 """Multi-Room Virtual Museum Campus Packager (Topkapı-Style Connected Halls).
 
 Bundles multiple 3D scanned halls (`ODA_TSDF_MESH_LITE.glb` + exhibits + offline glossary +
-2D minimap + grounded quiz + matte doorway portals) into ONE self-contained offline HTML file
+2D minimap + grounded quiz + named links between halls) into ONE self-contained offline HTML file
 that runs smoothly on old classroom smartboards, phones, and PCs with zero VRAM leakage
-(old room GPU buffers are cleanly released whenever the visitor walks through a doorway portal).
+(old room GPU buffers are cleanly released whenever the visitor changes halls).
 """
 
 from __future__ import annotations
@@ -15,31 +15,12 @@ import json
 import sys
 from pathlib import Path
 
-import numpy as np
-
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from export_museum_html import _resolve_lite_glb  # noqa: E402
-from floorplan_svg import read_glb_verts_and_colors  # noqa: E402
+from export_museum_html import _resolve_lite_glb, load_unseen_json  # noqa: E402
+from floorplan_svg import scale_source_for  # noqa: E402
 from museum_curator import validate_and_enrich_exhibits  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
-
-
-def _pick_doorway_anchor(glb_path: Path | None, side: int = 0) -> list[float]:
-    """Pick a clean wall-edge doorway anchor point (1.15 m high) for connecting halls."""
-    if glb_path is None or not glb_path.is_file():
-        return [1.6 if side % 2 == 0 else -1.6, 1.15, 0.0]
-    v, _ = read_glb_verts_and_colors(glb_path)
-    if len(v) < 30:
-        return [1.4, 1.15, 0.0]
-    band = v[(v[:, 1] >= 0.95) & (v[:, 1] <= 1.45)]
-    pts = band if len(band) >= 20 else v
-    if side % 2 == 0:
-        idx = int(np.argmax(pts[:, 0]))
-    else:
-        idx = int(np.argmin(pts[:, 0]))
-    p = pts[idx]
-    return [round(float(p[0]), 3), round(float(np.clip(p[1], 1.0, 1.35)), 3), round(float(p[2]), 3)]
 
 
 def export_campus_html(
@@ -82,7 +63,8 @@ def export_campus_html(
         raw_ex = copy.deepcopy(spec.get("exhibits_data") or {"museum_title": spec["label"], "exhibits": []})
         raw_ex.setdefault("museum_title", spec["label"])
 
-        # Auto-link sequential rooms with matte doorway portals when not explicitly specified
+        # Auto-link sequential rooms by name only. Where the real doorway is was never measured, so no 3D
+        # position is invented; a curator can give a surveyed "anchor" in the room's own "portals" list.
         portals = list(raw_ex.get("portals") or [])
         if not portals and len(norm_specs) > 1:
             if idx + 1 < len(norm_specs):
@@ -92,7 +74,6 @@ def export_campus_html(
                     "label": f"Geçiş: {nxt['label']}",
                     "target_room_id": nxt["id"],
                     "summary": f"{nxt['label']} salonuna geç",
-                    "anchor": _pick_doorway_anchor(glb_path, side=0),
                 })
             if idx - 1 >= 0:
                 prv = norm_specs[idx - 1]
@@ -101,7 +82,6 @@ def export_campus_html(
                     "label": f"Dönüş: {prv['label']}",
                     "target_room_id": prv["id"],
                     "summary": f"{prv['label']} salonuna dön",
-                    "anchor": _pick_doorway_anchor(glb_path, side=1),
                 })
         raw_ex["portals"] = portals
 
@@ -132,6 +112,8 @@ def export_campus_html(
             sparse_dir=sparse_dir if include_thumbs else None,
             images_dir=images_dir if include_thumbs else None,
             floor_to_ceiling_m=real_h,
+            scale_source=scale_source_for(real_h),
+            unseen_data=load_unseen_json(Path(spec["unseen_json"]) if spec.get("unseen_json") else None, glb_path),
         )
 
         glb_b64 = ""
@@ -190,7 +172,7 @@ def export_campus_html(
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="Package multiple 3D museum halls into one offline Campus HTML")
-    ap.add_argument("--config", type=Path, required=True, help="JSON list of rooms: [{id,label,glb_path,exhibits_json}]")
+    ap.add_argument("--config", type=Path, required=True, help="JSON list of rooms: [{id,label,glb_path,exhibits_json,unseen_json}]")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--title", default="Sanal Müze Kampüsü — Çoklu Salon Turu")
     ap.add_argument("--target-tris", type=int, default=28000)

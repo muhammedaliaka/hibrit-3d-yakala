@@ -8,8 +8,11 @@ session artifacts (recon_3d vs recon_3d_v2) into benchmarks/LATEST_REPORT.md.
 
 from __future__ import annotations
 
+import atexit
 import json
 import math
+import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -30,10 +33,19 @@ def main() -> None:
         results.append({"check": name, "ok": ok, "detail": detail})
         print(f"[{'PASS' if ok else 'FAIL'}] {name}: {detail}")
 
+    # Independent parts run at the same time as separate programs; their lines are collected at the end
+    parts = {
+        p.stem: subprocess.Popen([PY, str(p)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+                                 errors="replace", env={**os.environ, "PYTHONUTF8": "1"})
+        for p in sorted((ROOT / "benchmarks").glob("test_*_v68.py"))
+    }
+
+    atexit.register(lambda: [p.kill() for p in parts.values() if p.poll() is None])  # nothing keeps running after a failed check
+
     # 1) Compile all Python files
     py_files = sorted([*ROOT.glob("hybrid/*.py"), *ROOT.glob("enhancers/*.py"), *ROOT.glob("pc_alici/*.py"), *ROOT.glob("colab/*.py"), *ROOT.glob("benchmarks/*.py")])
     for f in py_files:
-        subprocess.run([PY, "-m", "py_compile", str(f)], check=True)
+        compile(f.read_text(encoding="utf-8"), str(f), "exec")  # same check without starting 60+ interpreters
     record("py_compile", True, f"{len(py_files)} Python files")
 
     # 2) Notebooks validity
@@ -600,7 +612,7 @@ def main() -> None:
         pr_src = (ROOT / "hybrid" / "prune_ply.py").read_text(encoding="utf-8")
         nc_src = (ROOT / "android_apk" / "src" / "com" / "hibrit3d" / "yakala" / "NativeCamera2Controller.java").read_text(encoding="utf-8")
         assert "const W = 160;" in vis_src and "motionBlur" in vis_src and "ch: 5" in vis_src and "earlier.length / 16" in vis_src
-        assert "yakala-3d-v18" in sw_src
+        assert "yakala-3d-v19" in sw_src
         assert "CONTROL_AE_ANTIBANDING_MODE_50HZ" in nc_src
         assert "init_min_tri_angle = 8.0" in rvl_src and "Visual-Loop" in rvl_src
         assert "aspect > 2.2" in tsdf_src and "vox_size * 2.6" in tsdf_src
@@ -626,7 +638,8 @@ def main() -> None:
         assert "--save-every 2500" in nb_code and "--packed" in nb_code
         assert "USE_ABSGRAD = True" in nb_code and "USE_RANDOM_BG = True" in nb_code
         assert "STRATEGY = \"mcmc\"" in nb_code and "USE_POSE_OPT = True" in nb_code and "USE_BILAGRID = True" in nb_code
-        assert "--margin-ratio 0.62 --min-violations 4" in nb_code
+        assert "--margin-ratio 0 " in nb_code or "--margin-ratio 0\n" in nb_code  # v6.8: depth-guess ray carving deleted real walls (26.1 -> 13.7 dB)
+        assert "splat_render.py gate" in nb_code
         assert "copts.camera_model = \"SIMPLE_RADIAL\"" not in nb_code, "Stale duplicate SIMPLE_RADIAL cluster snippet still in master notebook!"
         # AST-parse every Python line of every notebook cell (skipping shell ! and magic %)
         for nb_p in sorted((ROOT / "colab").glob("*.ipynb")):
@@ -835,7 +848,7 @@ def main() -> None:
         _, _, a_n = _rpv(sp_out)
         sc_n = np.exp(a_n[:, [it["scale_0"], it["scale_1"], it["scale_2"]]])
         aniso_after = float((sc_n.max(1) / sc_n.min(1)).max())
-        assert aniso_after <= 8.01 and rr_n["needle_spikes_tamed"] >= 35, (aniso_after, rr_n)
+        assert aniso_after <= 8.01 and rr_n["thin_disks_thickened"] >= 35 and rr_n["needle_spikes_tamed"] == 0, (aniso_after, rr_n)  # 0.25/0.08/1.5e-5 is a wall disk, not a needle
         # Verify R_z(180) * R_z(180) = Identity (right-handed det=+1, floor Y=0 stays Y=0, ceiling -2.7 -> +2.7!)
         Rz180 = np.diag([-1.0, -1.0, 1.0])
         assert abs(float(np.linalg.det(Rz180)) - 1.0) < 1e-9
@@ -844,7 +857,7 @@ def main() -> None:
         assert abs((Rz180 @ pt_floor_ydown)[1] - 0.0) < 1e-9 and abs((Rz180 @ pt_ceil_ydown)[1] - 2.7) < 1e-9
         assert "--target-frame ydown" in nb_code and "--target-frame yup" in nb_code
         assert "min_sc_floor" in t3_src and "3e-4 * params[\"shN\"].pow(2).mean()" in t3_src
-        record("v62_supersplat_z180_convention_and_spikes", True, f"target_frame=ydown cancels SuperSplat Z=180° (det=+1, floor Y=0, ceil +2.7), needle spikes tamed ({rr_n['needle_spikes_tamed']}/40, max aniso={aniso_after:.2f}), SH_rest<=0.28, train_3dgs min_scale floor")
+        record("v62_supersplat_z180_convention_and_spikes", True, f"target_frame=ydown cancels SuperSplat Z=180° (det=+1, floor Y=0, ceil +2.7), razor-thin disks thickened ({rr_n['thin_disks_thickened']}/40, max aniso={aniso_after:.2f}), SH_rest<=0.28, train_3dgs min_scale floor")
 
         # v6.3 Scene Knowledge Pool + RAM/VRAM-aware LLM/VLM Director + Honest Portal Cap + OpenAI-compat /v1 mock test
         import threading as _thr
@@ -986,6 +999,16 @@ def main() -> None:
         assert "director_summary" in srv_src and "director_critic.json" in srv_src
         assert "timm" in nb_code and "hf_cache" in nb_code and "transformers>=4.55.0" in nb_code and "38 * (1024**3)" in nb_code
         record("v64_internvl35_14b_hf_and_gap_fixes", True, "InternVL3_5-14B-HF (AutoModelForImageTextToText) + Qwen3-14B fallback, critic retry_patch clamped, true image-plane roll check, HF Drive cache, PC director badge")
+
+    for name, proc in parts.items():
+        out, _ = proc.communicate(timeout=600)
+        lines = [m for m in map(re.compile(r"\[?(PASS|FAIL)\]? (.+)").fullmatch, out.splitlines()) if m]
+        for m in lines:
+            chk, _, detail = m[2].partition(": " if m[0][0] == "[" else " | ")
+            record(chk, m[1] == "PASS", detail[:180])
+        if proc.returncode != 0 or not lines:
+            print(out[-4000:])
+            record(name, False, f"exit code {proc.returncode}")
 
     # 5) Collect real local artifacts summary if present
     artifact_rows = []

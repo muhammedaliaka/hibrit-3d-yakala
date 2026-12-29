@@ -9,7 +9,7 @@
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="icon.svg" />
   <title>Hibrit 3D Yakala — Kamera, Kümeleme &amp; Aktarım</title>
-  <link rel="stylesheet" href="styles.css?v=10" />
+  <link rel="stylesheet" href="styles.css?v=11" />
 </head>
 <body>
   <!-- Üst Kontrol Çubuğu -->
@@ -69,7 +69,7 @@
     </div>
 
     <!-- Rehberli Oda Turu Çubuğu -->
-    <div class="tour-bar hidden" id="tourBar">1/4 Göz Hizası 360° (yavaş dön)</div>
+    <button type="button" class="tour-bar hidden" id="tourBar"></button>
 
     <!-- 360° 12×3 Kubbe Kapsama Radarı (Tavan / Göz / Zemin) -->
     <div class="ring-360 hidden" id="ring360">
@@ -92,7 +92,7 @@
       <button type="button" class="mini-tool scene-pill" id="sceneTypeBtn" title="Çekim Modu: Mekan (Oda/Koridor) veya Model (Tek Nesne/Şişe)">🏛 Mekan</button>
       <button type="button" class="mini-tool hidden" id="qualityToggleBtn" title="Video Kalitesi: 1080p H.264 20M / 4K HEVC 40M">HD</button>
       <button type="button" class="mini-tool hidden" id="lensToggleBtn" title="Ana (1x) / Ultra-Geniş (0.6x) Lens">1x</button>
-      <button type="button" class="mini-tool hidden" id="lockToggleBtn" title="Odak + Işık + Beyaz Dengesi Kilidi (3D için Sabit Lens)">🔓</button>
+      <button type="button" class="mini-tool hidden" id="lockToggleBtn" title="Işık ve renk kilidi (odak serbest kalır)">🔓</button>
       <button type="button" class="mini-tool active" id="ghostToggleBtn" title="Hayalet Hizalama (Önceki Kare)">👻</button>
       <button type="button" class="mini-tool" id="ringToggleBtn" title="360° Halka Rehberi">360°</button>
       <button type="button" class="mini-tool" id="tourToggleBtn" title="Adım Adım Rehberli Oda Turu">🧭</button>
@@ -106,6 +106,15 @@
     <div class="rec-indicator hidden" id="recIndicator">
       <span class="rec-dot"></span>
       <span id="recTimer">00:00</span>
+    </div>
+
+    <!-- İki kez reddedilen kare: tekrar çek ya da yine de sakla -->
+    <div class="retake-panel hidden" id="retakePanel" role="alertdialog" aria-labelledby="retakeMsg">
+      <div class="retake-msg" id="retakeMsg"></div>
+      <div class="retake-actions">
+        <button type="button" class="retake-main" id="retakeBtn">Tekrar çek</button>
+        <button type="button" class="retake-keep" id="retakeKeepBtn">Yine de sakla</button>
+      </div>
     </div>
 
     <!-- Son Çekim Anlık Toast -->
@@ -248,6 +257,8 @@
   <canvas id="captureCanvas" hidden></canvas>
 
   <script src="vision.js"></script>
+  <script src="matcher.js"></script>
+  <script src="capture_logic.js"></script>
   <script src="zip.js"></script>
   <script src="app.js"></script>
 </body>

@@ -6,7 +6,8 @@
 <title>Sanal Müze — Akıllı 3D &amp; Tarihçe Rehberi</title>
 <!-- OFFLINE_BUNDLE_SLOT -->
 <style>
-  /* Strictly matte, calm museum aesthetic: ZERO glow, ZERO pulse, ZERO blur, ZERO shadow */
+  /* Strictly matte, calm museum aesthetic: ZERO glow, ZERO pulse, ZERO blur, ZERO shadow.
+     Old smartboard browsers: spacing uses margins (no flex "gap"), no "inset", no CSS min(). */
   :root {
     --bg: #0b0f17;
     --panel: #111827;
@@ -17,13 +18,19 @@
     --brass: #d4b06a;
     --brass-ink: #0b0f17;
     --visited: #6ee7b7;
+    --sb: 1;
+    --top-h: 56px;
+    --bot-h: 44px;
   }
+  @media (max-width: 1700px) { :root { --sb: 0.84; } }
+  @media (max-width: 1300px) { :root { --sb: 0.74; } }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body {
     width: 100%; height: 100%; overflow: hidden;
     background: var(--bg); color: var(--text);
     font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   }
+  .hidden { display: none !important; }
   canvas#gl, canvas#plan2d { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
   canvas#gl:active, canvas#plan2d:active { cursor: grabbing; }
   canvas#plan2d { display: none; background: #0a0f18; cursor: pointer; }
@@ -33,19 +40,23 @@
   body.curating canvas#gl { cursor: crosshair; }
 
   /* Hotspot overlay — never blocks camera drag except directly on pins */
-  #pinsLayer { position: fixed; inset: 0; pointer-events: none; z-index: 8; overflow: hidden; }
+  #pinsLayer { position: fixed; top: 0; right: 0; bottom: 0; left: 0; pointer-events: none; z-index: 8; overflow: hidden; }
   .pin {
     position: absolute; top: 0; left: 0; pointer-events: auto;
-    display: inline-flex; align-items: center; gap: 6px;
+    display: inline-flex; align-items: center;
     background: #111827; color: #f5f2ea;
     border: 1.5px solid var(--brass); border-radius: 999px;
-    padding: 3px 9px 3px 4px; font-size: 12px; font-weight: 700;
+    padding: 3px 9px 3px 4px; font-size: 12.5px; font-weight: 700;
     cursor: pointer; white-space: nowrap;
     will-change: transform;
   }
+  .pin > * + * { margin-left: 6px; }
   .pin.visited { border-color: var(--visited); }
   .pin.portal { border-color: #7dd3fc; background: #0e1b2e; color: #e0f2fe; }
   .pin.portal .pin-num { border-color: #7dd3fc; color: #7dd3fc; background: #10253d; }
+  .pin.unseen { border: 2px dashed #fca5a5; background: #1c1216; color: #fecaca; border-radius: 10px; white-space: normal; }
+  .pin.unseen .pin-num { border-color: #fca5a5; color: #fecaca; background: #2a171c; }
+  .pin.unseen .pin-lbl { max-width: 210px; text-align: left; line-height: 1.25; }
   .pin-num {
     width: 22px; height: 22px; border-radius: 50%;
     background: #1f2937; color: var(--brass);
@@ -57,78 +68,91 @@
   .pin.active { background: var(--brass); color: var(--brass-ink); border-color: #f3dfb3; }
   .pin.active .pin-num { background: var(--brass-ink); color: var(--brass); border-color: var(--brass-ink); }
   .pin-lbl { max-width: 175px; overflow: hidden; text-overflow: ellipsis; }
-  .pin-dist { font-size: 10.5px; color: var(--muted); font-weight: 600; }
+  .pin-dist { font-size: 11px; color: var(--muted); font-weight: 600; }
   .pin.active .pin-dist { color: #2b2110; }
-  body.tier-mobile .pin { padding: 4px; gap: 0; min-width: 34px; min-height: 34px; justify-content: center; }
+  body.tier-mobile .pin { padding: 4px; min-width: 40px; min-height: 40px; justify-content: center; }
   body.tier-mobile .pin-lbl, body.tier-mobile .pin-dist { display: none; }
-  body.tier-smartboard .pin { padding: 4px 12px 4px 5px; font-size: 15px; border-width: 2px; }
-  body.tier-smartboard .pin-num { width: 28px; height: 28px; font-size: 15px; }
+  body.tier-smartboard .pin { padding: 5px 16px 5px 6px; font-size: calc(21px * var(--sb)); border-width: 2px; }
+  body.tier-smartboard .pin-num { width: calc(38px * var(--sb)); height: calc(38px * var(--sb)); font-size: calc(20px * var(--sb)); }
+  body.tier-smartboard .pin-lbl { max-width: 330px; }
+  body.tier-smartboard .pin-dist { font-size: calc(17px * var(--sb)); }
 
   /* Compact top HUD bar */
   .topbar {
     position: fixed; top: 10px; left: 10px; right: 10px; z-index: 15;
     display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between;
-    gap: 8px; pointer-events: none;
+    pointer-events: none;
   }
   .title-box, .tool-group {
     pointer-events: auto;
     background: rgba(17, 24, 39, 0.95); border: 1px solid var(--line);
-    border-radius: 10px; padding: 7px 11px;
+    border-radius: 10px; padding: 7px 11px; margin-bottom: 6px;
   }
-  .title-box { max-width: 280px; }
-  .title-box h1 { font-size: 13.5px; font-weight: 800; color: #f8f5ec; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .title-box .sub { font-size: 10.5px; color: var(--muted); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .demo-note { font-size: 10px; color: var(--brass); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .tool-group { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; padding: 5px; max-width: calc(100vw - 310px); justify-content: flex-end; }
-  body.tier-mobile .title-box { max-width: 100%; }
-  body.tier-mobile .tool-group { max-width: 100%; justify-content: flex-start; }
+  .title-box { max-width: 330px; }
+  .title-box h1 { font-size: 14px; font-weight: 800; color: #f8f5ec; line-height: 1.2; }
+  .title-box .sub { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+  /* The draft / sample-data warning is never cut off */
+  .demo-note { font-size: 12px; line-height: 1.35; font-weight: 700; color: #fde68a; margin-top: 4px; white-space: normal; }
+  .tool-group { display: flex; flex-wrap: wrap; align-items: center; padding: 3px; max-width: calc(100vw - 360px); justify-content: flex-end; }
+  .tool-group > * { margin: 2px; }
+  body.tier-mobile .title-box, body.tier-mobile .tool-group { max-width: 100%; }
+  body.tier-mobile .tool-group { justify-content: flex-start; }
+  body.tier-smartboard .title-box { max-width: 27vw; }
+  body.tier-smartboard .title-box h1 { font-size: calc(24px * var(--sb)); }
+  body.tier-smartboard .title-box .sub { font-size: calc(18px * var(--sb)); }
+  body.tier-smartboard .demo-note { font-size: calc(18px * var(--sb)); }
+  body.tier-smartboard .tool-group { max-width: 70vw; }
 
   button, a.btn {
     background: #1a2436; color: var(--text); border: 1px solid var(--line);
-    border-radius: 8px; padding: 5px 8px; font-size: 11.5px; font-weight: 700;
-    cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 4px;
+    border-radius: 8px; padding: 6px 9px; font-size: 12px; font-weight: 700;
+    cursor: pointer; text-decoration: none; display: inline-flex; align-items: center;
     font-family: inherit; white-space: nowrap;
   }
   button.active { background: var(--brass); color: var(--brass-ink); border-color: var(--brass); }
-  body.tier-smartboard button, body.tier-smartboard a.btn { padding: 7px 10px; font-size: 13px; }
+  body.tier-mobile button, body.tier-mobile a.btn { min-height: 36px; font-size: 13px; }
+  body.tier-smartboard button, body.tier-smartboard a.btn { padding: calc(10px * var(--sb)) calc(14px * var(--sb)); font-size: calc(21px * var(--sb)); min-height: calc(50px * var(--sb)); }
   .tier-select {
     background: #0e1522;
     color: var(--brass); border: 1px solid var(--brass);
-    border-radius: 8px; height: 27px; line-height: 25px; padding: 0 8px 0 9px; font-size: 11.5px; font-weight: 700; cursor: pointer;
+    border-radius: 8px; height: 29px; line-height: 27px; padding: 0 8px 0 9px; font-size: 12px; font-weight: 700; cursor: pointer;
     max-width: 240px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 0;
   }
-  body.tier-smartboard .tier-select { height: 32px; line-height: 30px; font-size: 13px; }
+  body.tier-mobile .tier-select { height: 36px; line-height: 34px; font-size: 13px; }
+  body.tier-smartboard .tier-select { height: calc(50px * var(--sb)); line-height: calc(48px * var(--sb)); font-size: calc(19px * var(--sb)); max-width: 330px; }
   #roomSelect { max-width: 215px; }
 
   /* Interactive 2D Room Mini-Map (bottom-left above tour strip) */
   .minimap-wrap {
-    position: fixed; bottom: 56px; left: 10px; z-index: 14;
+    position: fixed; bottom: calc(var(--bot-h) + 18px); left: 10px; z-index: 14;
     background: rgba(17, 24, 39, 0.95); border: 1px solid var(--line);
-    border-radius: 10px; padding: 6px; display: flex; flex-direction: column; gap: 4px;
+    border-radius: 10px; padding: 6px;
   }
-  .minimap-wrap.hidden { display: none; }
   .minimap-head {
     display: flex; justify-content: space-between; align-items: center;
-    font-size: 10.5px; color: var(--muted); font-weight: 700; padding: 0 2px;
+    font-size: 11px; color: var(--muted); font-weight: 700; padding: 0 2px; margin-bottom: 4px;
   }
+  .minimap-head > * + * { margin-left: 8px; }
   canvas#minimap { display: block; width: 176px; height: 140px; border-radius: 6px; background: #090d14; cursor: pointer; }
-  body.tier-smartboard canvas#minimap { width: 204px; height: 162px; }
-  body.tier-mobile .minimap-wrap { bottom: 58px; left: 8px; }
+  body.tier-smartboard canvas#minimap { width: calc(330px * var(--sb)); height: calc(262px * var(--sb)); }
+  body.tier-smartboard .minimap-head { font-size: calc(18px * var(--sb)); }
   body.tier-mobile canvas#minimap { width: 146px; height: 116px; }
 
   /* Bottom navigation & guided tour strip */
   .bottom-bar {
     position: fixed; bottom: 10px; left: 10px; z-index: 15;
-    display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+    display: flex; flex-wrap: wrap; align-items: center;
     background: rgba(17, 24, 39, 0.95); border: 1px solid var(--line);
-    border-radius: 10px; padding: 6px 9px; max-width: calc(100vw - 20px);
+    border-radius: 10px; padding: 3px 6px; max-width: calc(100vw - 20px);
   }
-  .stat-txt { font-size: 11.5px; color: var(--muted); padding: 0 4px; }
+  .bottom-bar > * { margin: 3px; }
+  .stat-txt { font-size: 12px; color: var(--muted); padding: 0 4px; }
   .prog-pill {
-    font-size: 11px; font-weight: 800; color: var(--visited);
+    font-size: 12px; font-weight: 800; color: var(--visited);
     background: #0d221c; border: 1px solid #1f5c48; border-radius: 999px; padding: 2px 8px;
   }
-  body.tier-smartboard .stat-txt { font-size: 13.5px; }
+  #btnUnseen { border: 1px dashed #fca5a5; color: #fecaca; background: #1c1216; }
+  body.tier-smartboard .stat-txt, body.tier-smartboard .prog-pill { font-size: calc(19px * var(--sb)); }
 
   /* Exhibit History Panel — Device-adaptive (never locks PC navigation!) */
   .exhibit-panel {
@@ -136,12 +160,11 @@
     background: var(--panel); border: 1px solid var(--brass);
     display: flex; flex-direction: column; overflow: hidden;
   }
-  .exhibit-panel.hidden { display: none; }
   body.tier-desktop .exhibit-panel {
-    top: 66px; right: 10px; bottom: 10px; width: min(425px, 39vw); border-radius: 12px;
+    top: calc(var(--top-h) + 14px); right: 10px; bottom: 10px; width: 39vw; max-width: 425px; border-radius: 12px;
   }
   body.tier-smartboard .exhibit-panel {
-    top: 74px; right: 10px; bottom: 10px; width: min(480px, 45vw); border-radius: 12px; border-width: 2px;
+    top: calc(var(--top-h) + 14px); right: 10px; bottom: 10px; width: 42vw; max-width: 760px; border-radius: 12px; border-width: 2px;
   }
   body.tier-mobile .exhibit-panel {
     left: 0; right: 0; bottom: 0; max-height: 60vh; border-radius: 14px 14px 0 0; border-left: none; border-right: none; border-bottom: none;
@@ -149,104 +172,137 @@
 
   .ep-head {
     padding: 12px 14px; border-bottom: 1px solid var(--line);
-    display: flex; justify-content: space-between; align-items: flex-start; gap: 10px;
+    display: flex; justify-content: space-between; align-items: flex-start;
     background: #0e1522;
   }
-  .ep-cat { font-size: 11px; color: var(--brass); font-weight: 800; letter-spacing: 0.03em; text-transform: uppercase; }
+  .ep-head > * + * { margin-left: 10px; }
+  .ep-cat { font-size: 11.5px; color: var(--brass); font-weight: 800; letter-spacing: 0.03em; text-transform: uppercase; }
   .ep-title { font-size: 18px; font-weight: 800; color: #f8f5ec; margin-top: 2px; line-height: 1.25; }
-  body.tier-smartboard .ep-title { font-size: 23px; }
-  .ep-head-tools { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
-  .ep-body { padding: 14px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; line-height: 1.55; font-size: calc(14px * var(--doc-scale, 1)); }
-  .ep-summary { font-size: calc(14px * var(--doc-scale, 1)); color: #f0f4f8; }
-  body.tier-smartboard .ep-summary { font-size: calc(18px * var(--doc-scale, 1)); line-height: 1.5; }
-  .ep-bullets { padding-left: 20px; display: flex; flex-direction: column; gap: 7px; font-size: calc(17px * var(--doc-scale, 1)); color: #f7f4eb; }
-  .ep-section h4 { font-size: calc(13px * var(--doc-scale, 1)); color: var(--brass); margin-bottom: 4px; font-weight: 800; }
-  .ep-section p { font-size: calc(13.5px * var(--doc-scale, 1)); color: #d5dde7; white-space: pre-line; }
-  .ep-facts { padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-size: calc(12.5px * var(--doc-scale, 1)); color: #d5dde7; }
-  .quiz-q { font-size: calc(15.5px * var(--doc-scale, 1)); font-weight: 700; color: #f8f5ec; line-height: 1.45; }
-  .quiz-opts { display: flex; flex-direction: column; gap: 7px; }
-  .quiz-opt { width: 100%; text-align: left; justify-content: flex-start; padding: 9px 11px; line-height: 1.4; background: var(--panel2); font-size: calc(13px * var(--doc-scale, 1)); }
-  .quiz-opt.ok { background: #0f3b2e; border-color: #34d399; color: #ecfdf5; }
-  .quiz-opt.bad { background: #451a24; border-color: #f87171; color: #fef2f2; }
-  .quiz-exp { font-size: calc(13px * var(--doc-scale, 1)); background: #090e17; border-left: 3px solid var(--brass); padding: 8px 10px; border-radius: 6px; color: #e2e8f0; }
-  .ep-meta { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+  body.tier-smartboard .ep-cat { font-size: calc(17px * var(--sb)); }
+  body.tier-smartboard .ep-title { font-size: calc(34px * var(--sb)); }
+  .ep-head-tools { display: flex; align-items: center; flex-shrink: 0; }
+  .ep-head-tools > * + * { margin-left: 4px; }
+  /* --fs is the panel's reading size: A-/A+ and the device tier scale every text in it together */
+  .ep-body { --fs: calc(14px * var(--doc-scale, 1)); padding: 14px; overflow-y: auto; -webkit-overflow-scrolling: touch; line-height: 1.55; font-size: var(--fs); flex: 1 1 auto; min-height: 0; }
+  body.tier-mobile .ep-body { --fs: calc(15px * var(--doc-scale, 1)); }
+  body.tier-smartboard .ep-body { --fs: calc(24px * var(--sb) * var(--doc-scale, 1)); line-height: 1.5; }
+  .ep-body > * + *, .mobile-details > * + * { margin-top: 12px; }
+  .ep-summary { font-size: var(--fs); color: #f0f4f8; }
+  .ep-bullets { padding-left: 1.2em; font-size: calc(var(--fs) * 1.08); color: #f7f4eb; }
+  .ep-bullets > li + li { margin-top: 7px; }
+  .ep-section h4 { font-size: calc(var(--fs) * 0.93); color: var(--brass); margin-bottom: 4px; font-weight: 800; }
+  .ep-section p { font-size: calc(var(--fs) * 0.96); color: #d5dde7; white-space: pre-line; }
+  .ep-facts { padding-left: 18px; font-size: calc(var(--fs) * 0.9); color: #d5dde7; }
+  .ep-facts > li + li { margin-top: 4px; }
+  .quiz-q { font-size: calc(var(--fs) * 1.1); font-weight: 700; color: #f8f5ec; line-height: 1.45; }
+  .quiz-opts > * + * { margin-top: 7px; }
+  .quiz-opts .quiz-opt { width: 100%; text-align: left; justify-content: flex-start; padding: 9px 11px; line-height: 1.4; background: var(--panel2); font-size: calc(var(--fs) * 0.93); white-space: normal; }
+  .quiz-opts .quiz-opt.ok { background: #0f3b2e; border-color: #34d399; color: #ecfdf5; }
+  .quiz-opts .quiz-opt.bad { background: #451a24; border-color: #f87171; color: #fef2f2; }
+  .quiz-exp { font-size: calc(var(--fs) * 0.93); background: #090e17; border-left: 3px solid var(--brass); padding: 8px 10px; border-radius: 6px; color: #e2e8f0; }
+  .ep-meta { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-gap: 7px; }
+  .ep-meta:empty { display: none; }
   .meta-cell { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; }
-  .meta-k { font-size: 10px; color: var(--muted); text-transform: uppercase; font-weight: 700; }
-  .meta-v { font-size: 12px; color: #eef2f6; font-weight: 600; margin-top: 2px; }
-  body.tier-smartboard .meta-v { font-size: 15px; }
+  .meta-k { font-size: calc(var(--fs) * 0.78); color: var(--muted); text-transform: uppercase; font-weight: 700; }
+  .meta-v { font-size: calc(var(--fs) * 0.88); color: #eef2f6; font-weight: 600; margin-top: 2px; }
 
   .ep-photo {
-    display: flex; gap: 10px; align-items: center;
+    display: flex; align-items: center;
     background: var(--panel2); border: 1px solid var(--line); border-radius: 9px; padding: 7px;
   }
+  .ep-photo > * + * { margin-left: 10px; }
   .ep-photo img { width: 78px; height: 78px; object-fit: cover; border-radius: 6px; border: 1px solid var(--line); flex-shrink: 0; }
-  .ep-photo-cap { font-size: 11.5px; color: var(--muted); line-height: 1.35; }
+  body.tier-smartboard .ep-photo img { width: 150px; height: 150px; }
+  .ep-photo-cap { font-size: calc(var(--fs) * 0.84); color: var(--muted); line-height: 1.35; }
 
-  .ep-src { font-size: 11px; color: var(--muted); border-top: 1px solid var(--line); padding-top: 8px; }
-  .ep-actions { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 14px; border-top: 1px solid var(--line); background: #0e1522; }
+  .ep-src { font-size: calc(var(--fs) * 0.8); color: var(--muted); border-top: 1px solid var(--line); padding-top: 8px; }
+  .ep-actions { display: flex; flex-wrap: wrap; padding: 7px 11px; border-top: 1px solid var(--line); background: #0e1522; flex-shrink: 0; }
+  .ep-actions > * { margin: 3px; }
 
   /* Offline Contextual Glossary (zero web searching!) */
-  .gloss-box { background: var(--panel2); border: 1px solid var(--line); border-radius: 9px; padding: 9px 10px; display: flex; flex-direction: column; gap: 7px; }
-  .gloss-chips { display: flex; flex-wrap: wrap; gap: 5px; }
-  .gloss-chip {
+  .gloss-box { background: var(--panel2); border: 1px solid var(--line); border-radius: 9px; padding: 9px 10px; }
+  .gloss-box > * + * { margin-top: 7px; }
+  .gloss-chips { display: flex; flex-wrap: wrap; margin: -2px; }
+  .gloss-chips .gloss-chip {
     background: #172031; color: #f3e5c3; border: 1px solid #485872; border-radius: 999px;
-    padding: 3px 9px; font-size: 11.5px; font-weight: 700; cursor: pointer;
+    padding: 3px 9px; font-size: calc(var(--fs) * 0.86); font-weight: 700; cursor: pointer; margin: 2px;
   }
-  .gloss-chip.active { background: var(--brass); color: var(--brass-ink); border-color: var(--brass); }
-  .gloss-def { font-size: 12.5px; color: #dbe3ed; background: #090e17; border-left: 2px solid var(--brass); padding: 6px 9px; border-radius: 4px; }
-  body.tier-smartboard .gloss-chip { font-size: 13.5px; padding: 4px 11px; }
-  body.tier-smartboard .gloss-def { font-size: 15.5px; }
+  .gloss-chips .gloss-chip.active { background: var(--brass); color: var(--brass-ink); border-color: var(--brass); }
+  .gloss-def { font-size: calc(var(--fs) * 0.9); color: #dbe3ed; background: #090e17; border-left: 2px solid var(--brass); padding: 6px 9px; border-radius: 4px; }
 
   /* Related exhibits jump links */
-  .rel-list { display: flex; flex-direction: column; gap: 5px; }
-  .rel-btn { width: 100%; justify-content: space-between; text-align: left; background: var(--panel2); padding: 7px 10px; }
-  .rel-reason { font-size: 11px; color: var(--muted); font-weight: 600; }
+  .rel-list > * + * { margin-top: 5px; }
+  .rel-list .rel-btn { width: 100%; justify-content: space-between; text-align: left; background: var(--panel2); padding: 7px 10px; font-size: calc(var(--fs) * 0.88); white-space: normal; }
+  .rel-btn > * + * { margin-left: 8px; }
+  .rel-reason { font-size: calc(var(--fs) * 0.8); color: var(--muted); font-weight: 600; }
 
   .mobile-details.collapsed { display: none; }
 
+  /* Honest "not scanned" list */
+  .unseen-box { background: #1c1216; border: 1px dashed #fca5a5; border-radius: 9px; padding: 9px 11px; }
+  .unseen-box h4 { font-size: calc(var(--fs) * 0.96); color: #fecaca; font-weight: 800; }
+  .unseen-box p { font-size: calc(var(--fs) * 0.86); color: #e7d3d3; margin-top: 4px; }
+  .unseen-box ul { padding-left: 18px; margin-top: 6px; font-size: calc(var(--fs) * 0.86); color: #f1e4e4; }
+  .unseen-box li + li { margin-top: 5px; }
+  .unseen-box small { font-size: calc(var(--fs) * 0.78); color: #c9b3b3; display: block; }
+
   /* Curator bar & form */
   .curator-bar {
-    position: fixed; top: 66px; left: 50%; transform: translateX(-50%); z-index: 25;
+    position: fixed; top: calc(var(--top-h) + 14px); left: 50%; transform: translateX(-50%); z-index: 25;
     background: #3d2e11; color: #fef3c7; border: 1px solid var(--brass);
-    border-radius: 8px; padding: 6px 12px; font-size: 12.5px; font-weight: 700;
-    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    border-radius: 8px; padding: 2px 8px; font-size: 12.5px; font-weight: 700;
+    display: flex; align-items: center; flex-wrap: wrap;
   }
-  .curator-bar.hidden { display: none; }
-  .form-field { display: flex; flex-direction: column; gap: 3px; }
-  .form-field label { font-size: 11px; color: var(--muted); font-weight: 700; }
+  .curator-bar > * { margin: 4px; }
+  .form-field label { display: block; font-size: 12px; color: var(--muted); font-weight: 700; margin-bottom: 3px; }
   .form-field input, .form-field textarea, .search-in {
     background: #090e18; color: var(--text); border: 1px solid var(--line);
     border-radius: 8px; padding: 7px 9px; font-size: 13px; font-family: inherit; width: 100%;
   }
+  body.tier-mobile .search-in, body.tier-mobile .form-field input, body.tier-mobile .form-field textarea { font-size: 16px; }
+  body.tier-smartboard .search-in { font-size: var(--fs); padding: 11px 13px; }
   .form-field textarea { min-height: 76px; resize: vertical; }
 
   .loading {
-    position: fixed; inset: 0; z-index: 40; background: rgba(11, 15, 23, 0.95);
-    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
-    font-size: 14px;
+    position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 40; background: rgba(11, 15, 23, 0.95);
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    font-size: 16px; text-align: center; padding: 20px;
   }
-  .loading.hidden { display: none; }
+  .loading > * + * { margin-top: 10px; }
+  body.tier-smartboard .loading { font-size: 26px; }
   .prog { width: 240px; height: 6px; background: #1e293b; border-radius: 999px; overflow: hidden; }
   .prog > div { width: 0%; height: 100%; background: var(--brass); }
-  .list-chip { display: flex; flex-direction: column; gap: 6px; }
-  .list-row {
-    width: 100%; text-align: left; justify-content: space-between; align-items: flex-start;
-    background: var(--panel2); padding: 8px 10px; border-radius: 8px; flex-direction: column; gap: 3px;
+  .toast {
+    position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(var(--bot-h) + 26px); z-index: 30;
+    max-width: 86vw; background: #0e1522; color: #f3e5c3; border: 1px solid var(--brass); border-radius: 9px;
+    padding: 9px 14px; font-size: 13.5px; font-weight: 700; text-align: center;
   }
-  .list-row-top { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-  .list-snip { font-size: 11.5px; color: var(--muted); font-weight: 400; line-height: 1.35; }
-  .sort-tabs { display: flex; gap: 5px; }
+  body.tier-smartboard .toast { font-size: calc(22px * var(--sb)); }
+  .list-chip > * + * { margin-top: 6px; }
+  .list-chip .list-row {
+    width: 100%; text-align: left; justify-content: space-between; align-items: flex-start;
+    background: var(--panel2); padding: 8px 10px; border-radius: 8px; flex-direction: column;
+    font-size: calc(var(--fs) * 0.92); white-space: normal;
+  }
+  .list-row > * + * { margin-top: 3px; }
+  .list-row-top { width: 100%; display: flex; justify-content: space-between; align-items: center; }
+  .list-row-top > * + * { margin-left: 8px; }
+  .list-era { font-size: calc(var(--fs) * 0.82); color: var(--brass); white-space: nowrap; }
+  .list-snip { font-size: calc(var(--fs) * 0.84); color: var(--muted); font-weight: 400; line-height: 1.35; }
+  .sort-tabs { display: flex; flex-wrap: wrap; margin-left: -2px; }
+  .sort-tabs > * { margin: 2px; }
   .timeline-strip {
-    display: flex; align-items: stretch; gap: 5px; overflow-x: auto; padding: 6px 0 4px 0;
+    display: flex; align-items: stretch; overflow-x: auto; padding: 6px 0 4px 0;
     border-top: 1px solid var(--line); border-bottom: 1px solid var(--line);
   }
-  .tl-node {
-    flex: 0 0 auto; max-width: 122px; flex-direction: column; align-items: flex-start; gap: 2px;
+  .timeline-strip > * + * { margin-left: 5px; }
+  .timeline-strip .tl-node {
+    flex: 0 0 auto; max-width: 13em; flex-direction: column; align-items: flex-start;
     background: var(--panel2); border: 1px solid var(--line); border-top: 2px solid var(--brass);
-    border-radius: 6px; padding: 5px 8px; text-align: left;
+    border-radius: 6px; padding: 5px 8px; text-align: left; font-size: calc(var(--fs) * 0.82);
   }
-  .tl-yr { font-size: 10.5px; color: var(--brass); font-weight: 800; white-space: nowrap; }
-  .tl-t { font-size: 11px; color: var(--text); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 106px; }
+  .tl-yr { font-size: calc(var(--fs) * 0.8); color: var(--brass); font-weight: 800; white-space: nowrap; }
+  .tl-t { font-size: calc(var(--fs) * 0.82); color: var(--text); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 11em; margin-top: 2px; }
 </style>
 </head>
 <body class="tier-desktop">
@@ -267,8 +323,8 @@
       <option value="smartboard">Akıllı Tahta (Ultra Hafif)</option>
       <option value="mobile">Telefon (Kısıtlı Özet)</option>
     </select>
-    <button id="btnMesh" class="active">Katı</button>
-    <button id="btnSplat">3DGS</button>
+    <button id="btnMesh" class="active" title="Üçgen yüzey modeli (hafif)">Katı</button>
+    <button id="btnSplat" title="3D Gaussian Splatting görünümü">Gerçekçi 3DGS</button>
     <button id="btnPlan2d" title="WebGL gerektirmeyen sıfır-kasma 2D kat planı">2D Plan</button>
     <button id="btnList">Eserler &amp; Ara</button>
     <button id="btnMap" class="active">Harita</button>
@@ -288,7 +344,7 @@
 <div class="minimap-wrap hidden" id="minimapWrap">
   <div class="minimap-head">
     <span>Kat Haritası</span>
-    <span id="minimapDims">—</span>
+    <span id="minimapDims" title="Tahmini ölçü">—</span>
   </div>
   <canvas id="minimap" width="176" height="140"></canvas>
 </div>
@@ -298,6 +354,7 @@
   <button id="btnNext">Sonraki ▶</button>
   <button id="btnTour">▶ Rehberli Tur</button>
   <button id="btnQuiz" style="display:none;">Kendini Sına</button>
+  <button id="btnUnseen" style="display:none;" title="Taranmamış Alan — Fotoğrafla Desteklenmedi"></button>
   <span class="prog-pill" id="progPill">0/0 gezildi</span>
   <span class="stat-txt" id="statTxt">Hazırlanıyor…</span>
 </div>
@@ -319,6 +376,8 @@
   <div class="ep-actions" id="epActions"></div>
 </aside>
 
+<div class="toast hidden" id="toast"></div>
+
 <div class="loading" id="loading">
   <div id="loadMsg">Sanal müze hazırlanıyor…</div>
   <div class="prog"><div id="loadBar"></div></div>
@@ -327,12 +386,14 @@
 
 <script>
 (() => {
+  window.__museumBoot = 1; // 1 = script running, 2 = room is on screen (read by the ES5 safety net below)
   const qs = new URLSearchParams(location.search);
+  const demoMode = qs.get('demo') === '1'; // the Topkapı sample opens only when asked for
   const offlineMode = Boolean(window.__OFFLINE_MODE__ && window.__OFFLINE_MUSEUM__);
   const sid = qs.get('sid') || decodeURIComponent(location.pathname.replace(/^\/museum\/?/, '').split('/')[0] || '');
 
   function trLower(s) {
-    return String(s ?? '').replace(/İ/g, 'i').replace(/I/g, 'ı').toLowerCase();
+    return String(s == null ? '' : s).replace(/İ/g, 'i').replace(/I/g, 'ı').toLowerCase();
   }
   function trSlug(s) {
     return trLower(s)
@@ -343,8 +404,16 @@
       .slice(0, 32);
   }
   function esc(s) {
-    return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
+
+  function softCut(t, n) {
+    t = String(t || '').trim();
+    if (t.length <= n) return t;
+    const c = t.slice(0, n - 1), i = c.lastIndexOf(' ');
+    return (i > 20 ? c.slice(0, i) : c).replace(/[\s,;:.-]+$/, '') + '…';
+  }
+  function numOr(v, d) { return typeof v === 'number' && Number.isFinite(v) ? v : d; }
 
   function detectInitialTier() {
     const forced = qs.get('tier');
@@ -363,7 +432,7 @@
   const campusObj = (window.__OFFLINE_CAMPUS__ && Array.isArray(window.__OFFLINE_CAMPUS__.rooms) && window.__OFFLINE_CAMPUS__.rooms.length)
     ? window.__OFFLINE_CAMPUS__ : null;
   let currentRoomId = campusObj ? campusObj.rooms[0].id : null;
-  let museum = { museum_title: 'Sanal Müze', museum_subtitle: '', demo_template: false, demo_note: '', room_center: [0, 1.35, 0], minimap: null, portals: [], exhibits: [], quiz: [] };
+  let museum = { museum_title: 'Sanal Müze', museum_subtitle: '', demo_template: false, demo_note: '', room_center: [0, 1.35, 0], minimap: null, portals: [], unseen_areas: [], exhibits: [], quiz: [] };
   let activeExhibitId = null;
   let activeGlossIdx = 0;
   let panelMode = null; // 'exhibit' | 'list' | 'curator' | 'quiz' | null
@@ -380,7 +449,8 @@
   let editingExhibitId = null;
   let tourRunning = false;
   let tourTimer = null;
-  let plan2dZoom = 1.0, plan2dPanX = 0, plan2dPanY = 0, plan2dHits = [];
+  let plan2dDpr = 1, plan2dZoom = 1.0, plan2dPanX = 0, plan2dPanY = 0, plan2dHits = [];
+  let pinEls = [], portalEls = [], unseenEls = [];
   let quizState = { idx: 0, score: 0, answered: null, wrongIds: [] };
 
   let docScale = 1.0;
@@ -422,7 +492,7 @@
   const canvas = document.getElementById('gl');
   const plan2dCanvas = document.getElementById('plan2d');
   const plan2dCtx = plan2dCanvas.getContext('2d');
-  const gl = canvas.getContext('webgl2', { antialias: tier === 'desktop', alpha: true, depth: true, premultipliedAlpha: true });
+  let gl = canvas.getContext('webgl2', { antialias: tier === 'desktop', alpha: true, depth: true, premultipliedAlpha: true });
   const pinsLayer = document.getElementById('pinsLayer');
   const panel = document.getElementById('exhibitPanel');
   const statTxt = document.getElementById('statTxt');
@@ -440,14 +510,40 @@
   }
   canvas.addEventListener('webglcontextlost', e => {
     e.preventDefault();
+    gl = null; // every 3D path checks gl, so the page carries on with the 2D plan
     setRenderMode('plan2d');
+    showToast('3D görünüm durdu; 2D plan ile devam ediliyor.');
   });
+
+  const UNSEEN_LABEL = 'Taranmamış Alan — Fotoğrafla Desteklenmedi';
+  function unseenAreas() { return Array.isArray(museum.unseen_areas) ? museum.unseen_areas : []; }
+  function anchoredPortals() { return (museum.portals || []).filter(p => Array.isArray(p.anchor) && p.anchor.length === 3); }
+
+  let toastTimer = null;
+  function showToast(txt) {
+    const t = document.getElementById('toast');
+    t.textContent = txt; t.classList.remove('hidden');
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => t.classList.add('hidden'), 6500);
+  }
+
+  // Panels start below the real bar heights, whatever the text size or number of wrapped rows
+  function measureBars() {
+    const st = document.documentElement.style;
+    st.setProperty('--top-h', document.querySelector('.topbar').offsetHeight + 'px');
+    st.setProperty('--bot-h', document.querySelector('.bottom-bar').offsetHeight + 'px');
+  }
 
   function updateProgressBadge() {
     const total = museum.exhibits.length;
     let done = 0;
     for (const ex of museum.exhibits) if (visitedIds.has(ex.id)) done++;
     progPill.textContent = `${done}/${total} gezildi`;
+  }
+
+  function roomSizeText() {
+    const mm = museum.minimap;
+    return mm ? `~${Number(mm.width_m).toFixed(2)} × ${Number(mm.depth_m).toFixed(2)} m (tahmini)` : '';
   }
 
   function updateMinimapVisibility() {
@@ -458,7 +554,7 @@
     document.getElementById('btnMap').classList.toggle('active', showMinimap && hasMap);
     document.getElementById('btnMap').style.display = hasMap ? 'inline-flex' : 'none';
     if (hasMap) {
-      document.getElementById('minimapDims').textContent = `${museum.minimap.width_m}×${museum.minimap.depth_m} m`;
+      document.getElementById('minimapDims').textContent = roomSizeText();
     }
     dirty = true;
   }
@@ -469,9 +565,14 @@
     tierSelect.value = tier;
     if (offlineMode) {
       document.getElementById('backPanelBtn').style.display = 'none';
-      document.getElementById('btnSplat').style.display = 'none';
       document.getElementById('btnAutoPropose').style.display = 'none';
     }
+    const lean = offlineMode && tier !== 'desktop';
+    document.getElementById('btnCurate').style.display = lean ? 'none' : '';
+    document.getElementById('btnGrid').style.display = lean ? 'none' : '';
+    const px = tier === 'smartboard' ? [330, 262] : (tier === 'mobile' ? [146, 116] : [176, 140]);
+    minimapCanvas.width = px[0] * 2; minimapCanvas.height = px[1] * 2;
+    for (const it of pinEls.concat(unseenEls)) it.w = 0;
     resize();
     if (panelMode === 'exhibit' && activeExhibitId) {
       const ex = museum.exhibits.find(e => e.id === activeExhibitId);
@@ -508,12 +609,19 @@
   let gridProg, gProj, gView, gAlpha, gPremult, gridVao, gridCount = 0;
   let splatProg, uProj, uView, uFocal, uViewport, uTex, splatVao, idxBuf, splatTex;
   let meshVao = null, meshBufs = [], meshIdxCount = 0, meshIdxType = 0, meshVertCount = 0, meshVertsCpu = null;
-  let splatCount = 0, splatPositions = null, splatLoaded = false;
+  let splatCount = 0, splatPositions = null, splatLoaded = false, splatSorted = false;
+  // The exporter embeds a compact splat; `aligned` is true only when it was proven to share the mesh's position
+  const offlineSplat = (offlineMode && !campusObj && window.__OFFLINE_SPLAT__ && window.__OFFLINE_SPLAT__.b64) ? window.__OFFLINE_SPLAT__ : null;
+  const splatAligned = Boolean(offlineSplat && offlineSplat.aligned);
+  let splatPose = offlineSplat && offlineSplat.cam ? offlineSplat.cam : null; // start view in the splat's own space
+  let otherSpacePose = null, last3d = 'mesh', splatChosenByUser = false, probeFrames = 0, slowFrames = [];
+  let planChosenByUser = false;
+  function inRoomFrame() { return renderMode !== 'splat' || splatAligned; }
   let sortWorker = null, workerBusy = false, pendingSortView = null, lastSortKey = '';
   let roomCenter = [0, 1.35, 0];
   const cam = { x: 0, y: 1.35, z: 0.4, yaw: 0, pitch: -0.05 };
 
-  if (gl) {
+  if (gl) try {
     meshProg = makeProg(
       `#version 300 es
        precision highp float; uniform mat4 u_proj, u_view;
@@ -608,11 +716,16 @@
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  } catch (e) {
+    gl = null; // old or broken graphics driver: the 2D plan needs no WebGL
+    renderMode = 'plan2d';
+    document.body.classList.add('mode-plan2d');
   }
 
   function resize() {
-    plan2dCanvas.width = Math.max(1, Math.round(innerWidth));
-    plan2dCanvas.height = Math.max(1, Math.round(innerHeight));
+    plan2dDpr = Math.min(window.devicePixelRatio || 1, 2);
+    plan2dCanvas.width = Math.max(1, Math.round(innerWidth * plan2dDpr));
+    plan2dCanvas.height = Math.max(1, Math.round(innerHeight * plan2dDpr));
     if (gl) {
       const cap = tier === 'smartboard' ? 1.0 : (tier === 'mobile' ? 1.25 : 1.5);
       const dpr = Math.min(window.devicePixelRatio || 1, cap);
@@ -620,6 +733,7 @@
       canvas.height = Math.max(1, Math.round(innerHeight * dpr));
       gl.viewport(0, 0, canvas.width, canvas.height);
     }
+    measureBars();
     dirty = true;
   }
   addEventListener('resize', resize);
@@ -724,7 +838,7 @@
     meshVertCount = pa.count;
     meshVertsCpu = pos;
     meshQuality = (meshIdxCount / 3 <= 45000) ? 'lite' : 'full';
-    if (renderMode !== 'plan2d') renderMode = 'mesh';
+    if (renderMode !== 'plan2d') setRenderMode('mesh');
     updateModeBtns();
     dirty = true;
   }
@@ -749,9 +863,11 @@
       const workerUrl = URL.createObjectURL(new Blob([code], { type: 'application/javascript' }));
       sortWorker = new Worker(workerUrl);
       URL.revokeObjectURL(workerUrl);
+      sortWorker.onerror = () => { sortWorker = null; if (renderMode === 'splat') setRenderMode('mesh'); };
       sortWorker.onmessage = e => {
         const sorted = new Int32Array(e.data);
-        if (sorted.length === splatCount) {
+        if (gl && sorted.length === splatCount) {
+          if (!splatSorted) { splatSorted = true; probeFrames = 18; }
           gl.bindBuffer(gl.ARRAY_BUFFER, idxBuf);
           gl.bufferData(gl.ARRAY_BUFFER, sorted, gl.DYNAMIC_DRAW);
           dirty = true;
@@ -765,6 +881,10 @@
       gl.bindBuffer(gl.ARRAY_BUFFER, idxBuf); gl.bufferData(gl.ARRAY_BUFFER, id, gl.DYNAMIC_DRAW);
     } catch (_) { sortWorker = null; }
   }
+  function sendSortIfMoved(v) {
+    const sk = `${cam.x.toFixed(2)},${cam.y.toFixed(2)},${cam.z.toFixed(2)},${cam.yaw.toFixed(2)},${cam.pitch.toFixed(2)}`;
+    if (sk !== lastSortKey) { lastSortKey = sk; sendSort(v); }
+  }
   function sendSort(v) {
     if (!sortWorker) return;
     if (workerBusy) { pendingSortView = v; return; }
@@ -772,49 +892,89 @@
     sortWorker.postMessage({ t: 's', v2: v[2], v6: v[6], v10: v[10], v14: v[14] });
   }
 
+  // Fills the splat texture. read(i, o) writes [x,y,z, sx,sy,sz, qw,qx,qy,qz] and returns the packed RGBA word.
+  function uploadSplat(n, read) {
+    const texW = 2048, texH = Math.ceil((2 * n) / texW);
+    const td = new Uint32Array(texW * texH * 4), tf = new Float32Array(td.buffer), o = new Float64Array(10);
+    splatPositions = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) {
+      td[8*i+3] = read(i, o);
+      splatPositions[3*i] = tf[8*i] = o[0]; splatPositions[3*i+1] = tf[8*i+1] = o[1]; splatPositions[3*i+2] = tf[8*i+2] = o[2];
+      const sx = o[3], sy = o[4], sz = o[5], ql = Math.hypot(o[6], o[7], o[8], o[9]) || 1;
+      const qw = o[6]/ql, qx = o[7]/ql, qy = o[8]/ql, qz = o[9]/ql;
+      const m0=(1-2*(qy*qy+qz*qz))*sx, m1=2*(qx*qy+qw*qz)*sx, m2=2*(qx*qz-qw*qy)*sx;
+      const m3=2*(qx*qy-qw*qz)*sy, m4=(1-2*(qx*qx+qz*qz))*sy, m5=2*(qy*qz+qw*qx)*sy;
+      const m6=2*(qx*qz+qw*qy)*sz, m7=2*(qy*qz-qw*qx)*sz, m8=(1-2*(qx*qx+qy*qy))*sz;
+      td[8*i+4]=packH2(m0*m0+m3*m3+m6*m6, m0*m1+m3*m4+m6*m7);
+      td[8*i+5]=packH2(m0*m2+m3*m5+m6*m8, m1*m1+m4*m4+m7*m7);
+      td[8*i+6]=packH2(m1*m2+m4*m5+m7*m8, m2*m2+m5*m5+m8*m8);
+    }
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, splatTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32UI, texW, texH, 0, gl.RGBA_INTEGER, gl.UNSIGNED_INT, td);
+    splatCount = n;
+  }
+
+  // 17 bytes per Gaussian: u32 rotation (smallest three), u32 RGBA, 3 x u16 position, 3 x u8 log-scale
+  function readPackedSplat(sp) {
+    const buf = b64ToBuffer(sp.b64), N = sp.n;
+    const rot = new Uint32Array(buf, 0, N), col = new Uint32Array(buf, N * 4, N);
+    const pos = new Uint16Array(buf, N * 8, N * 3), sc = new Uint8Array(buf, N * 14, N * 3);
+    const kS = (sp.smax - sp.smin) / 255, kQ = Math.SQRT1_2 / 511;
+    return (i, o) => {
+      for (let k = 0; k < 3; k++) {
+        o[k] = sp.min[k] + pos[3*i+k] / 65535 * sp.ext[k];
+        o[3+k] = Math.exp(sp.smin + sc[3*i+k] * kS);
+      }
+      const w = rot[i], big = w >>> 30;
+      let sum = 0, sh = 20;
+      for (let k = 0; k < 4; k++) {
+        if (k === big) continue;
+        const v = (((w >>> sh) & 1023) - 511) * kQ;
+        o[6+k] = v; sum += v * v; sh -= 10;
+      }
+      o[6+big] = Math.sqrt(Math.max(0, 1 - sum));
+      return col[i];
+    };
+  }
+
+  function read32ByteSplat(buf) {
+    const fB = new Float32Array(buf), uB = new Uint8Array(buf);
+    return (i, o) => {
+      for (let k = 0; k < 6; k++) o[k] = fB[8*i+k];
+      for (let k = 0; k < 4; k++) o[6+k] = (uB[32*i+28+k] - 128) / 128;
+      return uB[32*i+24] | (uB[32*i+25]<<8) | (uB[32*i+26]<<16) | (uB[32*i+27]<<24);
+    };
+  }
+
   let splatReqMode = 'auto';
   async function ensureSplatLoaded(explicit = false) {
-    if (offlineMode || !gl) return false;
-    if (explicit) splatReqMode = 'splat';
+    if (!gl || (offlineMode && !offlineSplat)) return false;
+    if (explicit) { splatReqMode = 'splat'; splatChosenByUser = true; }
     if (splatLoaded) { setRenderMode('splat'); return true; }
     const load = document.getElementById('loading'), msg = document.getElementById('loadMsg'), bar = document.getElementById('loadBar');
-    if (explicit) { load.classList.remove('hidden'); bar.style.width = '10%'; msg.textContent = '3DGS modeli indiriliyor…'; }
+    if (explicit) { load.classList.remove('hidden'); bar.style.width = '10%'; msg.textContent = '3DGS modeli açılıyor…'; }
     try {
-      const r = await fetch(`/api/recon_file/${encodeURIComponent(sid)}/ODA_3DGS_HAVASIZ_KOMPAKT.splat`);
-      if (!r.ok) throw new Error('HTTP ' + r.status);
-      const buf = await r.arrayBuffer();
-      const rawN = Math.floor(buf.byteLength / 32);
-      const capN = tier === 'smartboard' ? 100000 : (tier === 'mobile' ? 180000 : rawN);
-      const n = Math.min(rawN, capN);
-      const fB = new Float32Array(buf), uB = new Uint8Array(buf);
-      const texW = 2048, texH = Math.ceil((2 * n) / texW);
-      const td = new Uint32Array(texW * texH * 4), tf = new Float32Array(td.buffer);
-      splatPositions = new Float32Array(n * 3);
-      for (let i = 0; i < n; i++) {
-        const px = fB[8*i], py = fB[8*i+1], pz = fB[8*i+2];
-        splatPositions[3*i] = px; splatPositions[3*i+1] = py; splatPositions[3*i+2] = pz;
-        tf[8*i] = px; tf[8*i+1] = py; tf[8*i+2] = pz;
-        td[8*i+3] = uB[32*i+24] | (uB[32*i+25]<<8) | (uB[32*i+26]<<16) | (uB[32*i+27]<<24);
-        const sx = fB[8*i+3], sy = fB[8*i+4], sz = fB[8*i+5];
-        let qw=(uB[32*i+28]-128)/128, qx=(uB[32*i+29]-128)/128, qy=(uB[32*i+30]-128)/128, qz=(uB[32*i+31]-128)/128;
-        const ql = Math.hypot(qw,qx,qy,qz)||1; qw/=ql; qx/=ql; qy/=ql; qz/=ql;
-        const m0=(1-2*(qy*qy+qz*qz))*sx, m1=2*(qx*qy+qw*qz)*sx, m2=2*(qx*qz-qw*qy)*sx;
-        const m3=2*(qx*qy-qw*qz)*sy, m4=(1-2*(qx*qx+qz*qz))*sy, m5=2*(qy*qz+qw*qx)*sy;
-        const m6=2*(qx*qz+qw*qy)*sz, m7=2*(qy*qz-qw*qx)*sz, m8=(1-2*(qx*qx+qy*qy))*sz;
-        td[8*i+4]=packH2(m0*m0+m3*m3+m6*m6, m0*m1+m3*m4+m6*m7);
-        td[8*i+5]=packH2(m0*m2+m3*m5+m6*m8, m1*m1+m4*m4+m7*m7);
-        td[8*i+6]=packH2(m1*m2+m4*m5+m7*m8, m2*m2+m5*m5+m8*m8);
-      }
-      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, splatTex);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32UI, texW, texH, 0, gl.RGBA_INTEGER, gl.UNSIGNED_INT, td);
-      splatCount = n; splatLoaded = true;
-      initSortWorker();
-      // Never hijack user's screen if they switched to 2D Plan during background download!
-      if (explicit || (renderMode !== 'plan2d' && splatReqMode !== 'mesh')) {
-        setRenderMode('splat');
+      if (offlineSplat) {
+        await new Promise(r => setTimeout(r, 30)); // let the mesh or the message paint first
+        const weak = (navigator.hardwareConcurrency || 4) <= 2 || (navigator.deviceMemory || 8) <= 2;
+        // Gaussians are stored most important first, so a weak device simply takes a shorter prefix
+        uploadSplat(Math.min(offlineSplat.n, weak ? 60000 : offlineSplat.n), readPackedSplat(offlineSplat));
+        offlineSplat.b64 = '';
       } else {
-        updateModeBtns();
+        const r = await fetch(`/api/recon_file/${encodeURIComponent(sid)}/ODA_3DGS_HAVASIZ_KOMPAKT.splat`);
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        const buf = await r.arrayBuffer();
+        const rawN = Math.floor(buf.byteLength / 32);
+        const capN = tier === 'smartboard' ? 100000 : (tier === 'mobile' ? 180000 : rawN);
+        uploadSplat(Math.min(rawN, capN), read32ByteSplat(buf));
+        splatPose = splatStartPose();
       }
+      initSortWorker();
+      if (!sortWorker) throw new Error('tarayıcı sıralama iş parçacığını açamadı');
+      splatLoaded = true;
+      // Never hijack user's screen if they switched to 2D Plan during background download!
+      const auto = renderMode !== 'plan2d' && splatReqMode === 'auto' && (splatAligned || offlineMode || !meshIdxCount);
+      if (explicit || auto) setRenderMode('splat'); else updateModeBtns();
       if (explicit) { bar.style.width = '100%'; load.classList.add('hidden'); }
       dirty = true;
       return true;
@@ -823,15 +983,44 @@
         msg.textContent = '3DGS yüklenemedi: ' + e.message;
         document.getElementById('loadClose').classList.remove('hidden');
       }
+      updateModeBtns();
       return false;
     }
   }
 
+  function splatStartPose() {
+    const pick = k => {
+      const a = [], step = Math.max(1, Math.floor(splatCount / 4000));
+      for (let i = 0; i < splatCount; i += step) a.push(splatPositions[3*i+k]);
+      a.sort((p, q) => p - q);
+      return f => a[Math.min(a.length - 1, Math.floor(a.length * f))];
+    };
+    const y = pick(1);
+    return { x: pick(0)(0.5), y: y(0.03) + (y(0.97) - y(0.03)) * 0.52, z: pick(2)(0.5), yaw: 0, pitch: -0.05 };
+  }
+
   function setRenderMode(mode) {
     if (mode !== 'plan2d' && !gl) mode = 'plan2d';
+    if (mode === 'splat' && !splatLoaded) mode = 'mesh';
+    if (mode === 'mesh' && !meshIdxCount && splatLoaded) mode = 'splat';
+    const wasRoom = inRoomFrame();
     renderMode = mode;
+    if (mode !== 'plan2d') last3d = mode;
+    if (inRoomFrame() !== wasRoom) {
+      // Mesh and splat positions are not proven to match, so each keeps its own camera
+      glide = null;
+      const back = wasRoom ? (otherSpacePose || splatPose) : otherSpacePose;
+      otherSpacePose = { x: cam.x, y: cam.y, z: cam.z, yaw: cam.yaw, pitch: cam.pitch };
+      if (back) Object.assign(cam, { x: back.x, y: back.y, z: back.z, yaw: back.yaw, pitch: back.pitch });
+      if (wasRoom && museum.exhibits.length) showToast('Bu 3DGS görünümünün oda modeliyle aynı konumda olduğu doğrulanamadı. Noktalar yalnızca listede gösteriliyor.');
+    }
     document.body.classList.toggle('mode-plan2d', renderMode === 'plan2d');
+    pinsLayer.style.display = inRoomFrame() ? '' : 'none';
     updateModeBtns();
+    if (panelMode === 'exhibit' && activeExhibitId) {
+      const ex = museum.exhibits.find(e => e.id === activeExhibitId);
+      if (ex) renderExhibitPanel(ex);
+    }
     dirty = true;
   }
 
@@ -840,6 +1029,12 @@
     document.getElementById('btnSplat').classList.toggle('active', renderMode === 'splat');
     document.getElementById('btnPlan2d').classList.toggle('active', renderMode === 'plan2d');
     document.getElementById('btnGrid').classList.toggle('active', showGrid);
+    document.getElementById('btnMesh').style.display = gl && (meshIdxCount || !offlineMode) ? '' : 'none';
+    document.getElementById('btnSplat').style.display = gl && (offlineSplat || !offlineMode) ? '' : 'none';
+    for (const id of ['btnPrev', 'btnNext', 'btnTour']) document.getElementById(id).style.display = museum.exhibits.length ? '' : 'none';
+    const nU = unseenAreas().length, bU = document.getElementById('btnUnseen');
+    bU.style.display = nU ? '' : 'none';
+    bU.textContent = nU ? `? ${nU} taranmamış alan` : '';
     const hasQuiz = Array.isArray(museum.quiz) && museum.quiz.length > 0;
     document.getElementById('btnQuiz').style.display = hasQuiz ? 'inline-flex' : 'none';
     const tierLbl = tier === 'smartboard' ? 'Akıllı Tahta (Uyku Modlu)' : (tier === 'mobile' ? 'Telefon (Özet)' : 'Bilgisayar (Tam)');
@@ -849,84 +1044,129 @@
       : (renderMode === 'splat' && splatCount
         ? `${splatCount.toLocaleString('tr-TR')} Gaussian`
         : (meshIdxCount ? `${(meshIdxCount/3).toLocaleString('tr-TR')} üçgen${lodTag}` : 'Veri'));
-    statTxt.textContent = `${tierLbl} • ${geomLbl} • ${museum.exhibits.length} eser`;
+    const drafts = museum.exhibits.filter(e => e.auto_proposed).length;
+    const cntLbl = drafts && drafts === museum.exhibits.length ? `${drafts} taslak nokta` : `${museum.exhibits.length} eser`;
+    statTxt.textContent = `${tierLbl} • ${geomLbl} • ${cntLbl}`;
     updateProgressBadge();
+    measureBars();
   }
 
   // ---- Indestructible 2D Architectural Plan Mode (0% WebGL — runs at 60fps on 2012 smartboards!) ----
+  // Plan axes turn the drawing so walls run parallel to the screen, exactly like ODA_KAT_PLANI.svg
+  function planAxes(m) {
+    const mm = m.minimap, a = mm && mm.axis;
+    if (a) {
+      return {
+        u0: a.u[0], u1: a.u[1], w0: a.w[0], w1: a.w[1],
+        at: (x, z) => [(x - a.cx) * a.cos + (z - a.cz) * a.sin, -(x - a.cx) * a.sin + (z - a.cz) * a.cos],
+        dir: (dx, dz) => [dx * a.cos + dz * a.sin, -dx * a.sin + dz * a.cos],
+      };
+    }
+    let b = [-2.5, 2.5, -2.5, 2.5];
+    if (mm && Array.isArray(mm.bounds) && mm.bounds.length === 4) b = mm.bounds;
+    else if (m.exhibits.length) {
+      const xs = m.exhibits.map(e => e.anchor[0]), zs = m.exhibits.map(e => e.anchor[2]);
+      b = [Math.min(...xs) - 1, Math.max(...xs) + 1, Math.min(...zs) - 1, Math.max(...zs) + 1];
+    }
+    return { u0: b[0], u1: b[1], w0: b[2], w1: b[3], at: (x, z) => [x, z], dir: (dx, dz) => [dx, dz] };
+  }
+
+  // Walls as filled outlines (even-odd, so holes stay open); older files only carry wall points
+  function drawWalls(ctx, mm, P, fill, stroke, lw, dot) {
+    if (!mm) return;
+    if (Array.isArray(mm.outlines) && mm.outlines.length) {
+      ctx.beginPath();
+      for (const poly of mm.outlines) {
+        poly.forEach((pt, i) => { const q = P(pt[0], pt[1]); if (i) ctx.lineTo(q[0], q[1]); else ctx.moveTo(q[0], q[1]); });
+        ctx.closePath();
+      }
+      ctx.fillStyle = fill; ctx.fill('evenodd');
+      ctx.strokeStyle = stroke; ctx.lineWidth = lw; ctx.lineJoin = 'round'; ctx.stroke();
+    } else if (Array.isArray(mm.walls)) {
+      ctx.fillStyle = stroke;
+      for (const pt of mm.walls) { const q = P(pt[0], pt[1]); ctx.fillRect(q[0] - dot / 2, q[1] - dot / 2, dot, dot); }
+    }
+  }
+
+  function planFontPx() {
+    if (tier !== 'smartboard') return 13;
+    return innerWidth > 1700 ? 21 : (innerWidth > 1300 ? 18 : 16);
+  }
+
   function drawPlan2d() {
-    const W = plan2dCanvas.width, H = plan2dCanvas.height;
+    const W = plan2dCanvas.width / plan2dDpr, H = plan2dCanvas.height / plan2dDpr;
     const ctx = plan2dCtx;
+    const fs = planFontPx(), font = (wgt, k) => `${wgt} ${Math.round(fs * k)}px system-ui, 'Segoe UI', Roboto, sans-serif`;
+    ctx.setTransform(plan2dDpr, 0, 0, plan2dDpr, 0, 0);
     ctx.fillStyle = '#0a0f18';
     ctx.fillRect(0, 0, W, H);
 
-    const mm = museum.minimap;
-    let xmin = -2.5, xmax = 2.5, zmin = -2.5, zmax = 2.5;
-    if (mm && Array.isArray(mm.bounds) && mm.bounds.length === 4) {
-      [xmin, xmax, zmin, zmax] = mm.bounds;
-    } else if (museum.exhibits.length) {
-      const xs = museum.exhibits.map(e => e.anchor[0]), zs = museum.exhibits.map(e => e.anchor[2]);
-      xmin = Math.min(...xs) - 1; xmax = Math.max(...xs) + 1;
-      zmin = Math.min(...zs) - 1; zmax = Math.max(...zs) + 1;
-    }
-    const rightReserve = (!panel.classList.contains('hidden') && tier !== 'mobile') ? 440 : 0;
-    const availW = Math.max(240, W - rightReserve - 80), availH = Math.max(220, H - 170);
-    const spanX = Math.max(0.8, xmax - xmin), spanZ = Math.max(0.8, zmax - zmin);
+    const mm = museum.minimap, ax = planAxes(museum), unseen = unseenAreas();
+    const topH = document.querySelector('.topbar').offsetHeight + 24, botH = document.querySelector('.bottom-bar').offsetHeight + 24;
+    const panelOpen = !panel.classList.contains('hidden');
+    const rightReserve = (panelOpen && tier !== 'mobile') ? panel.offsetWidth + 20 : 0;
+    const legendH = fs * (unseen.length ? 4.6 : 3);
+    const availW = Math.max(200, W - rightReserve - fs * 6), availH = Math.max(160, H - topH - botH - legendH - fs * 3);
+    const spanX = Math.max(0.8, ax.u1 - ax.u0), spanZ = Math.max(0.8, ax.w1 - ax.w0);
     const sc = Math.min(availW / spanX, availH / spanZ) * plan2dZoom;
     const ox = (W - rightReserve - spanX * sc) * 0.5 + plan2dPanX;
-    const oy = (H - spanZ * sc) * 0.5 + 15 + plan2dPanY;
-    const toX = x => ox + (x - xmin) * sc;
-    const toY = z => oy + (z - zmin) * sc;
+    const oy = topH + fs * 1.5 + (availH - spanZ * sc) * 0.5 + plan2dPanY;
+    const P = (x, z) => { const q = ax.at(x, z); return [ox + (q[0] - ax.u0) * sc, oy + (q[1] - ax.w0) * sc]; };
 
     // 1-meter architectural grid
     ctx.strokeStyle = '#182235';
     ctx.lineWidth = 1;
-    for (let gx = Math.floor(xmin) - 1; gx <= Math.ceil(xmax) + 1; gx++) {
-      const sx = toX(gx);
-      ctx.beginPath(); ctx.moveTo(sx, 0); ctx.lineTo(sx, H); ctx.stroke();
-    }
-    for (let gz = Math.floor(zmin) - 1; gz <= Math.ceil(zmax) + 1; gz++) {
-      const sy = toY(gz);
-      ctx.beginPath(); ctx.moveTo(0, sy); ctx.lineTo(W, sy); ctx.stroke();
-    }
+    ctx.beginPath();
+    for (let x = ox - Math.ceil(ox / sc) * sc; x <= W; x += sc) { ctx.moveTo(x, 0); ctx.lineTo(x, H); }
+    for (let y = oy - Math.ceil(oy / sc) * sc; y <= H; y += sc) { ctx.moveTo(0, y); ctx.lineTo(W, y); }
+    ctx.stroke();
 
-    // Real room wall contour points
-    if (mm && Array.isArray(mm.walls)) {
-      ctx.fillStyle = '#7c8ea6';
-      for (const pt of mm.walls) {
-        ctx.fillRect(Math.round(toX(pt[0])) - 2, Math.round(toY(pt[1])) - 2, 5, 5);
+    drawWalls(ctx, mm, P, 'rgba(212, 176, 106, 0.30)', '#e6cf9b', tier === 'smartboard' ? 3 : 2, 5);
+
+    // Wall letters used by the pin names (no compass in the scan, so no north is claimed)
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    if (mm && Array.isArray(mm.wall_labels)) {
+      ctx.font = font(800, 1.15); ctx.fillStyle = '#f3e5c3';
+      const mid = [ox + spanX * sc * 0.5, oy + spanZ * sc * 0.5];
+      for (const wl of mm.wall_labels) {
+        const q = P(wl.x, wl.z), d = Math.hypot(q[0] - mid[0], q[1] - mid[1]) || 1;
+        ctx.fillText(wl.label, q[0] + (q[0] - mid[0]) / d * fs * 1.3, q[1] + (q[1] - mid[1]) / d * fs * 1.3);
       }
     }
 
-    // 1-meter scale bar bottom-right of canvas area
-    const barX = 24, barY = H - 72;
-    ctx.strokeStyle = '#d4b06a'; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.moveTo(barX, barY); ctx.lineTo(barX + sc, barY); ctx.stroke();
-    ctx.fillStyle = '#d4b06a'; ctx.font = 'bold 12px system-ui, sans-serif';
-    ctx.textAlign = 'left'; ctx.textBaseline = 'bottom';
-    ctx.fillText(`1.0 m ölçek • Oda: ${(xmax-xmin).toFixed(2)}×${(zmax-zmin).toFixed(2)} m`, barX, barY - 6);
-
-    // Matte doorway portals (auto-sized pill so labels never clip mid-word!)
+    // Links to other halls: only where a surveyed position exists (all of them are in "Eserler & Ara")
     plan2dHits = [];
-    for (const p of (museum.portals || [])) {
-      const px = toX(p.anchor[0]), py = toY(p.anchor[2]);
+    for (const p of anchoredPortals()) {
+      const [px, py] = P(p.anchor[0], p.anchor[2]);
       const pTxt = '→ ' + (p.label.length > 26 ? p.label.slice(0, 25) + '…' : p.label);
-      ctx.font = 'bold 11.5px system-ui, sans-serif';
-      const pw = Math.max(118, Math.ceil(ctx.measureText(pTxt).width) + 22);
+      ctx.font = font(700, 0.92);
+      const pw = Math.ceil(ctx.measureText(pTxt).width) + fs * 1.6, ph = fs * 2.1;
       plan2dHits.push({ kind: 'portal', target: p.target_room_id, x: px, y: py, r: Math.max(24, pw * 0.42) });
       ctx.fillStyle = '#0e1b2e'; ctx.strokeStyle = '#7dd3fc'; ctx.lineWidth = 2;
-      ctx.beginPath(); ctx.roundRect ? ctx.roundRect(px - pw * 0.5, py - 14, pw, 28, 14) : ctx.rect(px - pw * 0.5, py - 14, pw, 28);
-      ctx.fill(); ctx.stroke();
+      ctx.fillRect(px - pw * 0.5, py - ph * 0.5, pw, ph); ctx.strokeRect(px - pw * 0.5, py - ph * 0.5, pw, ph);
       ctx.fillStyle = '#e0f2fe';
-      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       ctx.fillText(pTxt, px, py);
     }
 
+    // Not-scanned areas whose position was verified on the mesh
+    const uR = fs * 0.95;
+    for (const u of unseen) {
+      if (!u.placed || !Array.isArray(u.anchor)) continue;
+      const [px, py] = P(u.anchor[0], u.anchor[2]);
+      plan2dHits.push({ kind: 'unseen', x: px, y: py, r: uR + 8 });
+      ctx.fillStyle = '#1c1216'; ctx.strokeStyle = '#fca5a5'; ctx.lineWidth = 2;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath(); ctx.arc(px, py, uR, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#fecaca'; ctx.font = font(800, 1.05);
+      ctx.fillText('?', px, py + 0.5);
+    }
+
     // Matte brass numbered exhibit pins (with vertical anti-overlap nudge for labels)
-    const pinR = tier === 'smartboard' ? 18 : 15;
+    const pinR = fs * (tier === 'smartboard' ? 1.0 : 1.15);
     const placedLbl = [];
     museum.exhibits.forEach((ex, i) => {
-      const px = toX(ex.anchor[0]), py = toY(ex.anchor[2]);
+      const [px, py] = P(ex.anchor[0], ex.anchor[2]);
       const isAct = ex.id === activeExhibitId && panelMode === 'exhibit';
       const isVis = visitedIds.has(ex.id);
       plan2dHits.push({ kind: 'exhibit', id: ex.id, x: px, y: py, r: pinR + 10 });
@@ -937,26 +1177,47 @@
       ctx.beginPath(); ctx.arc(px, py, pinR, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
 
       ctx.fillStyle = isAct ? '#0b0f17' : (isVis ? '#6ee7b7' : '#f5f2ea');
-      ctx.font = `800 ${tier === 'smartboard' ? 14 : 12}px system-ui, sans-serif`;
-      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillText(isVis && !isAct ? '✓' : String(ex.order || i + 1), px, py + 0.5);
+      ctx.font = font(800, 1);
+      ctx.fillText(String(ex.order || i + 1), px, py + 0.5);
 
       if (tier !== 'mobile') {
-        const lbl = ex.title.length > 26 ? ex.title.slice(0, 25) + '…' : ex.title;
-        ctx.font = `700 ${tier === 'smartboard' ? 13 : 11.5}px system-ui, sans-serif`;
-        const tw = ctx.measureText(lbl).width + 12;
+        const lbl = ex.title.length > 30 ? ex.title.slice(0, 29) + '…' : ex.title;
+        ctx.font = font(700, 0.95);
+        const tw = ctx.measureText(lbl).width + fs, th = fs * 1.6;
         let ly = py + pinR + 4;
         for (const q of placedLbl) {
-          if (Math.abs(px - q.x) < (tw + q.w) * 0.52 && Math.abs(ly - q.y) < 22) ly = q.y + 22;
+          if (Math.abs(px - q.x) < (tw + q.w) * 0.52 && Math.abs(ly - q.y) < th + 2) ly = q.y + th + 2;
         }
         placedLbl.push({ x: px, y: ly, w: tw });
         ctx.fillStyle = '#111827'; ctx.strokeStyle = '#2c3a4f'; ctx.lineWidth = 1;
-        ctx.fillRect(px - tw * 0.5, ly, tw, 20);
-        ctx.strokeRect(px - tw * 0.5, ly, tw, 20);
+        ctx.fillRect(px - tw * 0.5, ly, tw, th);
+        ctx.strokeRect(px - tw * 0.5, ly, tw, th);
         ctx.fillStyle = '#eef2f6';
-        ctx.fillText(lbl, px, ly + 10);
+        ctx.fillText(lbl, px, ly + th * 0.52);
       }
     });
+
+    // Legend above the bottom bar: scale bar, estimated size, scale source, not-scanned count
+    if (!(panelOpen && tier === 'mobile')) {
+      const x0 = 20;
+      let y = H - botH - legendH + fs * 0.4;
+      ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      ctx.font = font(700, 0.95);
+      const l1 = `Oda: ${roomSizeText() || 'ölçülemedi'}`;
+      const l2 = museum.scale && museum.scale.note_tr ? museum.scale.note_tr : 'Ölçüler tahminidir, metrik ölçüm değildir';
+      const l3 = unseen.length ? `? ${UNSEEN_LABEL} (${unseen.length} bölge, ${unseen.filter(u => u.placed).length} tanesi planda)` : '';
+      const wMax = W - 40;
+      ctx.fillStyle = 'rgba(10, 15, 24, 0.92)';
+      ctx.fillRect(10, y - fs, Math.min(wMax, Math.max(sc + fs * 5 + ctx.measureText(l1).width, ctx.measureText(l2).width * 0.95, ctx.measureText(l3).width) + 30), legendH);
+      ctx.strokeStyle = '#d4b06a'; ctx.lineWidth = 3;
+      const bar = Math.min(sc, wMax * 0.3), cm = Math.round(bar / sc * 100);
+      ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(x0 + bar, y); ctx.stroke();
+      ctx.fillStyle = '#f3e5c3';
+      ctx.fillText(`${cm >= 100 ? '1 m' : cm + ' cm'}   ${l1}`, x0 + bar + 10, y, wMax - bar - 10);
+      ctx.font = font(400, 0.9); ctx.fillStyle = '#cbd5e1';
+      ctx.fillText(l2, x0, y += fs * 1.55, wMax);
+      if (l3) { ctx.font = font(700, 0.95); ctx.fillStyle = '#fecaca'; ctx.fillText(l3, x0, y += fs * 1.6, wMax); }
+    }
   }
 
   const p2Ptrs = new Map();
@@ -1001,6 +1262,7 @@
       for (const h of plan2dHits) {
         if (Math.hypot(mx - h.x, my - h.y) <= h.r) {
           if (h.kind === 'portal') switchCampusRoom(h.target);
+          else if (h.kind === 'unseen') openUnseenPanel();
           else { stopTour(); openExhibit(h.id, false); }
           break;
         }
@@ -1018,66 +1280,66 @@
   let minimapHits = [];
   function drawMinimap() {
     if (!showMinimap || !museum.minimap || !museum.minimap.walls) return;
-    const mm = museum.minimap;
-    const [xmin, xmax, zmin, zmax] = mm.bounds;
-    const W = minimapCanvas.width, H = minimapCanvas.height, pad = 14;
-    const spanX = Math.max(0.5, xmax - xmin), spanZ = Math.max(0.5, zmax - zmin);
+    const mm = museum.minimap, ax = planAxes(museum), ctx = minimapCtx;
+    const W = minimapCanvas.width / 2, H = minimapCanvas.height / 2; // drawn at 2x for crisp numbers
+    const big = tier === 'smartboard' ? 1.7 : 1, pad = 14 * big;
+    ctx.setTransform(2, 0, 0, 2, 0, 0);
+    const spanX = Math.max(0.5, ax.u1 - ax.u0), spanZ = Math.max(0.5, ax.w1 - ax.w0);
     const sc = Math.min((W - 2 * pad) / spanX, (H - 2 * pad) / spanZ);
     const ox = (W - spanX * sc) * 0.5, oy = (H - spanZ * sc) * 0.5;
-    const toX = x => ox + (x - xmin) * sc;
-    const toY = z => oy + (z - zmin) * sc;
+    const P = (x, z) => { const q = ax.at(x, z); return [ox + (q[0] - ax.u0) * sc, oy + (q[1] - ax.w0) * sc]; };
 
-    minimapCtx.fillStyle = '#090d14';
-    minimapCtx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#090d14';
+    ctx.fillRect(0, 0, W, H);
+    drawWalls(ctx, mm, P, 'rgba(159, 176, 196, 0.28)', '#8fa1b8', 1.4, 3);
 
-    // Subtle wall outline dots
-    minimapCtx.fillStyle = '#475569';
-    for (const pt of mm.walls) {
-      minimapCtx.fillRect(Math.round(toX(pt[0])) - 1, Math.round(toY(pt[1])) - 1, 3, 3);
+    // Live visitor FOV wedge + position dot (hidden while the splat uses its own unproven position)
+    if (inRoomFrame()) {
+      const [cx, cy] = P(cam.x, cam.z);
+      const [fx, fz] = ax.dir(Math.sin(cam.yaw), -Math.cos(cam.yaw));
+      const ang = Math.atan2(fz, fx);
+      ctx.fillStyle = 'rgba(212, 176, 106, 0.22)';
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.arc(cx, cy, 24 * big, ang - 0.52, ang + 0.52);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#f8fafc';
+      ctx.beginPath();
+      ctx.arc(cx, cy, 3.5 * big, 0, Math.PI * 2);
+      ctx.fill();
     }
-
-    // Live visitor FOV wedge + position dot
-    const cx = toX(cam.x), cy = toY(cam.z);
-    const fx = Math.sin(cam.yaw), fz = -Math.cos(cam.yaw);
-    const ang = Math.atan2(fz, fx);
-    minimapCtx.fillStyle = 'rgba(212, 176, 106, 0.22)';
-    minimapCtx.beginPath();
-    minimapCtx.moveTo(cx, cy);
-    minimapCtx.arc(cx, cy, 24, ang - 0.52, ang + 0.52);
-    minimapCtx.closePath();
-    minimapCtx.fill();
-    minimapCtx.fillStyle = '#f8fafc';
-    minimapCtx.beginPath();
-    minimapCtx.arc(cx, cy, 3.5, 0, Math.PI * 2);
-    minimapCtx.fill();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `800 ${Math.round(11 * big)}px system-ui, sans-serif`;
+    ctx.fillStyle = '#fca5a5';
+    for (const u of unseenAreas()) if (u.placed && Array.isArray(u.anchor)) { const q = P(u.anchor[0], u.anchor[2]); ctx.fillText('?', q[0], q[1]); }
 
     // Numbered exhibit dots (matte brass = unvisited, sage = visited, bright brass = active)
     minimapHits = [];
-    minimapCtx.font = 'bold 9.5px system-ui, sans-serif';
-    minimapCtx.textAlign = 'center';
-    minimapCtx.textBaseline = 'middle';
+    ctx.font = `bold ${Math.round(10 * big)}px system-ui, sans-serif`;
     museum.exhibits.forEach((ex, i) => {
-      const px = toX(ex.anchor[0]), py = toY(ex.anchor[2]);
+      const [px, py] = P(ex.anchor[0], ex.anchor[2]);
       const isAct = ex.id === activeExhibitId && panelMode === 'exhibit';
       const isVis = visitedIds.has(ex.id);
       minimapHits.push({ id: ex.id, x: px, y: py });
-      minimapCtx.fillStyle = isAct ? '#d4b06a' : '#111827';
-      minimapCtx.strokeStyle = isAct ? '#f3dfb3' : (isVis ? '#6ee7b7' : '#d4b06a');
-      minimapCtx.lineWidth = isAct ? 2 : 1.5;
-      minimapCtx.beginPath();
-      minimapCtx.arc(px, py, isAct ? 8.5 : 7.5, 0, Math.PI * 2);
-      minimapCtx.fill();
-      minimapCtx.stroke();
-      minimapCtx.fillStyle = isAct ? '#0b0f17' : (isVis ? '#6ee7b7' : '#f5f2ea');
-      minimapCtx.fillText(String(ex.order || i + 1), px, py + 0.5);
+      ctx.fillStyle = isAct ? '#d4b06a' : '#111827';
+      ctx.strokeStyle = isAct ? '#f3dfb3' : (isVis ? '#6ee7b7' : '#d4b06a');
+      ctx.lineWidth = isAct ? 2 : 1.5;
+      ctx.beginPath();
+      ctx.arc(px, py, (isAct ? 8.5 : 7.5) * big, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = isAct ? '#0b0f17' : (isVis ? '#6ee7b7' : '#f5f2ea');
+      ctx.fillText(String(ex.order || i + 1), px, py + 0.5);
     });
   }
 
   minimapCanvas.addEventListener('click', e => {
     const r = minimapCanvas.getBoundingClientRect();
-    const mx = (e.clientX - r.left) * (minimapCanvas.width / Math.max(1, r.width));
-    const my = (e.clientY - r.top) * (minimapCanvas.height / Math.max(1, r.height));
-    let best = null, bestD = 18;
+    const mx = (e.clientX - r.left) * (minimapCanvas.width / 2 / Math.max(1, r.width));
+    const my = (e.clientY - r.top) * (minimapCanvas.height / 2 / Math.max(1, r.height));
+    let best = null, bestD = tier === 'smartboard' ? 30 : 18;
     for (const h of minimapHits) {
       const d = Math.hypot(mx - h.x, my - h.y);
       if (d < bestD) { bestD = d; best = h; }
@@ -1086,8 +1348,6 @@
   });
 
   // ---- Matte, non-glowing hotspot & doorway portal pins projected from 3D space ----
-  let pinEls = [];
-  let portalEls = [];
   function rebuildPinDom() {
     pinsLayer.innerHTML = '';
     pinEls = museum.exhibits.map((ex, i) => {
@@ -1101,7 +1361,7 @@
       pinsLayer.appendChild(btn);
       return { ex, num, el: btn, distEl: btn.querySelector('.pin-dist'), numEl: btn.querySelector('.pin-num') };
     });
-    portalEls = (museum.portals || []).map(p => {
+    portalEls = anchoredPortals().map(p => {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'pin portal';
@@ -1111,46 +1371,61 @@
       pinsLayer.appendChild(btn);
       return { p, el: btn };
     });
+    unseenEls = unseenAreas().filter(u => u.placed && Array.isArray(u.anchor)).map(u => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'pin unseen';
+      btn.innerHTML = `<span class="pin-num">?</span><span class="pin-lbl">${esc(UNSEEN_LABEL)}</span>`;
+      btn.title = UNSEEN_LABEL;
+      btn.onclick = ev => { ev.stopPropagation(); stopTour(); openUnseenPanel(); };
+      pinsLayer.appendChild(btn);
+      return { p: u, el: btn, w: 0 };
+    });
     updateModeBtns();
     dirty = true;
   }
 
+  function screenPos(proj, view, a) {
+    const c = mulMat4Vec4(proj, view, a[0], a[1], a[2]), w = c[3];
+    if (w <= 0.12) return null;
+    const nx = c[0] / w, ny = c[1] / w;
+    if (nx < -1.05 || nx > 1.05 || ny < -1.05 || ny > 1.05) return null;
+    return [(nx * 0.5 + 0.5) * innerWidth, (0.5 - ny * 0.5) * innerHeight];
+  }
+
   function projectPins(proj, view) {
-    const W = innerWidth, H = innerHeight;
+    if (!inRoomFrame()) return;
     const placed = [];
-    for (const item of pinEls) {
-      const [x, y, z] = item.ex.anchor;
-      const [cx, cy, cz, cw] = mulMat4Vec4(proj, view, x, y, z);
-      if (cw <= 0.12) { item.el.style.display = 'none'; continue; }
-      const ndcX = cx / cw, ndcY = cy / cw;
-      if (ndcX < -1.05 || ndcX > 1.05 || ndcY < -1.05 || ndcY > 1.05) { item.el.style.display = 'none'; continue; }
-      let sx = (ndcX * 0.5 + 0.5) * W;
-      let sy = (0.5 - ndcY * 0.5) * H;
+    // Exhibits first, then not-scanned labels; a label that would cover another moves above it
+    const put = (item, q) => {
+      item.el.style.display = 'inline-flex';
+      if (!item.w) { item.w = item.el.offsetWidth; item.h = item.el.offsetHeight; }
+      const x = q[0] - item.h / 2;
+      let y = q[1] - item.h / 2;
       for (const p of placed) {
-        if (Math.abs(sx - p.x) < 116 && Math.abs(sy - p.y) < 30) sy = p.y - 34;
+        if (x < p.x + p.w + 6 && x + item.w + 6 > p.x && y < p.y + p.h + 4 && y + item.h + 4 > p.y) y = p.y - item.h - 4;
       }
-      placed.push({ x: sx, y: sy });
-      const dist = Math.hypot(x - cam.x, y - cam.y, z - cam.z);
+      placed.push({ x, y, w: item.w, h: item.h });
+      item.el.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
+    };
+    for (const item of pinEls) {
+      const q = screenPos(proj, view, item.ex.anchor);
+      if (!q) { item.el.style.display = 'none'; continue; }
+      const a = item.ex.anchor, dist = Math.hypot(a[0] - cam.x, a[1] - cam.y, a[2] - cam.z);
       const isVis = visitedIds.has(item.ex.id);
       const isAct = item.ex.id === activeExhibitId && panelMode === 'exhibit';
-      item.el.style.display = 'inline-flex';
       item.el.style.opacity = dist > 4.8 && !isAct ? '0.80' : '1';
-      item.el.style.transform = `translate3d(${Math.round(sx - 14)}px, ${Math.round(sy - 14)}px, 0)`;
       item.el.classList.toggle('active', isAct);
       item.el.classList.toggle('visited', isVis);
       item.numEl.textContent = isVis && !isAct ? '✓' : String(item.num);
-      if (item.distEl) item.distEl.textContent = `${dist.toFixed(1)} m`;
-      item.el.title = `${item.ex.title} (${dist.toFixed(1)} m) — Tarihçeyi aç`;
+      if (item.distEl) item.distEl.textContent = `~${dist.toFixed(1)} m`;
+      item.el.title = `${item.ex.title} (~${dist.toFixed(1)} m) — Bilgisini aç`;
+      put(item, q);
     }
-    for (const item of portalEls) {
-      const [x, y, z] = item.p.anchor;
-      const [cx, cy, cz, cw] = mulMat4Vec4(proj, view, x, y, z);
-      if (cw <= 0.12) { item.el.style.display = 'none'; continue; }
-      const ndcX = cx / cw, ndcY = cy / cw;
-      if (ndcX < -1.05 || ndcX > 1.05 || ndcY < -1.05 || ndcY > 1.05) { item.el.style.display = 'none'; continue; }
-      const sx = (ndcX * 0.5 + 0.5) * W, sy = (0.5 - ndcY * 0.5) * H;
-      item.el.style.display = 'inline-flex';
-      item.el.style.transform = `translate3d(${Math.round(sx - 14)}px, ${Math.round(sy - 14)}px, 0)`;
+    for (const item of portalEls.concat(unseenEls)) {
+      const q = screenPos(proj, view, item.p.anchor);
+      if (!q) { item.el.style.display = 'none'; continue; }
+      put(item, q);
     }
   }
 
@@ -1183,7 +1458,9 @@
       for (const b of meshBufs) gl.deleteBuffer(b);
       meshBufs = []; meshIdxCount = 0; meshVertsCpu = null;
       if (target.glb_b64) {
-        parseGlbBuffer(b64ToBuffer(target.glb_b64));
+        try { parseGlbBuffer(b64ToBuffer(target.glb_b64)); }
+        catch (e) { setRenderMode('plan2d'); showToast('Bu salonun 3D modeli açılamadı; 2D plan gösteriliyor.'); }
+        if (meshIdxCount && renderMode === 'plan2d' && last3d === 'mesh' && !planChosenByUser) setRenderMode('mesh');
       } else {
         setRenderMode('plan2d');
       }
@@ -1301,7 +1578,7 @@
   }
 
   // ---- Turkish Offline Audio Guide + 1-Click Guided Auto-Tour ----
-  function stopSpeech() { try { window.speechSynthesis?.cancel(); } catch (_) {} }
+  function stopSpeech() { try { if (window.speechSynthesis) window.speechSynthesis.cancel(); } catch (_) {} }
   function speakExhibit(ex, onDone) {
     stopSpeech();
     if (!('speechSynthesis' in window)) {
@@ -1363,7 +1640,7 @@
     panelMode = 'exhibit';
     mobileExpanded = false;
     markVisited(ex.id);
-    if (moveCam && ex.cam_pose) moveToPose(ex.cam_pose);
+    if (moveCam && ex.cam_pose && inRoomFrame()) moveToPose(ex.cam_pose);
     renderExhibitPanel(ex);
     panel.classList.remove('hidden');
     updateMinimapVisibility();
@@ -1382,6 +1659,10 @@
         <img src="${esc(ex.photo_thumb)}" alt="${esc(ex.title)}" />
         <div class="ep-photo-cap"><b>Konum Fotoğrafı</b><br/>${esc(ex.photo_caption || 'Taranan kameradan kırpılmış görünüm')}</div>
       </div>` : '';
+
+    const spaceHtml = inRoomFrame() ? '' : `
+      <div class="unseen-box"><p>Bu noktanın yeri 3DGS görünümünde doğrulanamadı.</p>
+      ${meshIdxCount ? '<p><button type="button" id="showInMesh">Katı görünümde yerini göster</button></p>' : ''}</div>`;
 
     const metaHtml = `
       <div class="ep-meta">
@@ -1459,6 +1740,9 @@
         ${srcHtml}`;
     }
 
+    if (spaceHtml) body.insertAdjacentHTML('afterbegin', spaceHtml);
+    const sim = document.getElementById('showInMesh');
+    if (sim) sim.onclick = () => { splatReqMode = 'mesh'; setRenderMode('mesh'); openExhibit(ex.id, true); };
     body.querySelectorAll('[data-gidx]').forEach(b => {
       b.onclick = () => { activeGlossIdx = Number(b.dataset.gidx) || 0; renderExhibitPanel(ex); };
     });
@@ -1502,9 +1786,9 @@
     const qLow = trLower(listQuery.trim());
     let rows = museum.exhibits.slice();
     if (listSort === 'era') {
-      rows.sort((a, b) => (a.era_year ?? 9999) - (b.era_year ?? 9999));
+      rows.sort((a, b) => numOr(a.era_year, 9999) - numOr(b.era_year, 9999));
     } else {
-      rows.sort((a, b) => (a.order ?? 999) - (b.order ?? 999));
+      rows.sort((a, b) => numOr(a.order, 999) - numOr(b.order, 999));
     }
     if (qLow) {
       rows = rows.filter(ex => {
@@ -1519,6 +1803,10 @@
     }
     const listWrap = document.getElementById('exListRows');
     if (!listWrap) return;
+    if (!museum.exhibits.length) {
+      listWrap.innerHTML = '<div class="ep-summary">Bu odaya henüz eser eklenmedi.</div>';
+      return;
+    }
     if (!rows.length) {
       listWrap.innerHTML = `<div class="stat-txt">"${esc(listQuery)}" ile eşleşen eser bulunamadı.</div>`;
       return;
@@ -1529,7 +1817,7 @@
         <button type="button" class="list-row" data-eid="${esc(ex.id)}">
           <div class="list-row-top">
             <span><b>${visMark}${ex.order}.</b> ${esc(ex.title)}</span>
-            <span style="font-size:11px;color:#d4b06a;white-space:nowrap;">${esc(ex.era_short || ex.period || '')}</span>
+            <span class="list-era">${esc(ex.era_short || ex.period || '')}</span>
           </div>
           <div class="list-snip">${esc(findSnippet(ex, qLow))}</div>
         </button>`;
@@ -1538,22 +1826,31 @@
   }
 
   function buildOfflinePrintableHtml() {
-    const dated = museum.exhibits.slice().sort((a, b) => (a.order ?? 999) - (b.order ?? 999));
+    const dated = museum.exhibits.slice().sort((a, b) => numOr(a.order, 999) - numOr(b.order, 999));
     // Inline SVG 2D floorplan map matching export_museum_booklet.py
     let mapSvg = '';
     const mm = museum.minimap;
-    if (mm && Array.isArray(mm.walls) && mm.walls.length && Array.isArray(mm.bounds)) {
-      const [xmin, xmax, zmin, zmax] = mm.bounds;
-      const W = 640, H = 300, pad = 30;
-      const sc = Math.min((W - 2 * pad) / Math.max(0.5, xmax - xmin), (H - 2 * pad) / Math.max(0.5, zmax - zmin));
-      const ox = (W - (xmax - xmin) * sc) * 0.5, oy = (H - (zmax - zmin) * sc) * 0.5;
-      const wallRects = mm.walls.map(([wx, wz]) => `<rect x="${(ox + (wx - xmin) * sc - 2).toFixed(1)}" y="${(oy + (wz - zmin) * sc - 2).toFixed(1)}" width="4" height="4" fill="#475569"/>`).join('');
+    if (mm && Array.isArray(mm.bounds)) {
+      const ax = planAxes(museum), W = 640, H = 340, pad = 34;
+      const sc = Math.min((W - 2 * pad) / Math.max(0.5, ax.u1 - ax.u0), (H - 2 * pad - 30) / Math.max(0.5, ax.w1 - ax.w0));
+      const ox = (W - (ax.u1 - ax.u0) * sc) * 0.5, oy = 24;
+      const P = (x, z) => { const q = ax.at(x, z); return [(ox + (q[0] - ax.u0) * sc).toFixed(1), (oy + (q[1] - ax.w0) * sc).toFixed(1)]; };
+      const wallRects = Array.isArray(mm.outlines) && mm.outlines.length
+        ? `<path d="${mm.outlines.map(o => 'M' + o.map(pt => P(pt[0], pt[1]).join(' ')).join('L') + 'Z').join('')}" fill="#94a3b8" fill-opacity="0.45" fill-rule="evenodd" stroke="#334155" stroke-width="1.5"/>`
+        : (mm.walls || []).map(pt => { const q = P(pt[0], pt[1]); return `<rect x="${q[0]}" y="${q[1]}" width="4" height="4" fill="#475569"/>`; }).join('');
+      const marks = unseenAreas().filter(u => u.placed && Array.isArray(u.anchor)).map(u => {
+        const q = P(u.anchor[0], u.anchor[2]);
+        return `<circle cx="${q[0]}" cy="${q[1]}" r="10" fill="#fff" stroke="#b91c1c" stroke-width="1.5" stroke-dasharray="3 2"/><text x="${q[0]}" y="${(Number(q[1]) + 4).toFixed(1)}" text-anchor="middle" font-size="12" font-weight="700" fill="#b91c1c">?</text>`;
+      }).join('');
       const pinCircles = dated.filter(ex => Array.isArray(ex.anchor) && ex.anchor.length >= 3).map(ex => {
-        const px = (ox + (ex.anchor[0] - xmin) * sc).toFixed(1), py = (oy + (ex.anchor[2] - zmin) * sc).toFixed(1);
+        const [px, py] = P(ex.anchor[0], ex.anchor[2]);
         return `<circle cx="${px}" cy="${py}" r="11" fill="#1e293b" stroke="#926f34" stroke-width="2"/><text x="${px}" y="${(Number(py)+4).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="700" fill="#fef3c7" font-family="system-ui,sans-serif">${ex.order}</text>`;
       }).join('');
-      mapSvg = `<svg viewBox="0 0 ${W} ${H}" width="100%" style="max-height:240px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;margin-bottom:12px;" xmlns="http://www.w3.org/2000/svg">${wallRects}${pinCircles}<line x1="22" y1="${H-16}" x2="${(22+sc).toFixed(1)}" y2="${H-16}" stroke="#1e293b" stroke-width="2"/><text x="22" y="${H-22}" font-size="11" fill="#334155" font-family="system-ui,sans-serif">1.0 m • Oda: ${esc(mm.width_m)} × ${esc(mm.depth_m)} m</text></svg>`;
+      mapSvg = `<svg viewBox="0 0 ${W} ${H}" width="100%" style="max-height:280px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;margin-bottom:12px;" xmlns="http://www.w3.org/2000/svg">${wallRects}${marks}${pinCircles}<line x1="22" y1="${H-14}" x2="${(22+sc).toFixed(1)}" y2="${H-14}" stroke="#1e293b" stroke-width="2"/><text x="22" y="${H-20}" font-size="11" fill="#334155" font-family="system-ui,sans-serif">~1 m • Oda: ${esc(roomSizeText())}</text></svg>
+        <p style="font-size:11.5px;color:#475569;margin:-6px 0 12px 0;">${esc(museum.scale && museum.scale.note_tr ? museum.scale.note_tr : 'Ölçüler tahminidir, metrik ölçüm değildir')}</p>`;
     }
+    const un = unseenAreas();
+    const unseenDoc = un.length ? `<section style="border:1px dashed #b91c1c;border-radius:8px;padding:10px 14px;margin:0 0 14px 0;font-size:12.5px;break-inside:avoid;"><b style="color:#7f1d1d;">${esc(UNSEEN_LABEL)} (${un.length})</b><br/>Bu bölgelerin yeterli fotoğrafı yok. Buraya duvar, kapı veya eser eklenmedi.<ul style="margin:6px 0 0 18px;">${un.map(u => `<li>${u.photo_number ? `${esc(u.photo_number)}. fotoğrafın ` : ''}${esc(u.region_tr || 'bir')} bölgesi — ${u.placed ? 'planda ? ile işaretli' : 'odadaki yeri kesinleşmedi, plana çizilmedi'}</li>`).join('')}</ul></section>` : '';
     const tocHtml = dated.length ? `<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:8px 12px;margin:0 0 12px 0;font-size:12.5px;"><b>Tur Sırası:</b> ${dated.map(e => `${e.order}. ${esc(e.title)}`).join(' → ')}</div>` : '';
     const demoHtml = museum.demo_note ? `<div style="margin:6px 0 12px 0;font-size:12px;color:#78350f;background:#fffbeb;border:1px solid #fcd34d;border-radius:6px;padding:6px 10px;">${esc(museum.demo_note)}</div>` : '';
     const cards = dated.map(ex => {
@@ -1561,11 +1858,11 @@
       const facts = (ex.key_facts || []).map(f => `<li>${esc(f)}</li>`).join('');
       const secs = (ex.sections || []).map(s => `<div style="margin-top:6px;"><b style="font-size:12.5px;">${esc(s.heading)}:</b> <span style="font-size:12.5px;color:#334155;">${esc(s.text)}</span></div>`).join('');
       const srcs = (ex.sources || []).length ? `<div style="font-size:11px;color:#64748b;border-top:1px solid #e2e8f0;margin-top:8px;padding-top:5px;"><b>Kaynakça:</b> ${ex.sources.map(esc).join(' • ')}</div>` : '';
-      const img = ex.photo_thumb ? `<img src="${esc(ex.photo_thumb)}" style="width:92px;height:92px;object-fit:cover;border-radius:6px;border:1px solid #cbd5e1;flex-shrink:0;"/>` : '';
+      const img = ex.photo_thumb ? `<img src="${esc(ex.photo_thumb)}" style="width:92px;height:92px;object-fit:cover;border-radius:6px;border:1px solid #cbd5e1;flex-shrink:0;margin-right:10px;"/>` : '';
       return `<article style="border:1px solid #cbd5e1;border-radius:8px;padding:12px 14px;margin-bottom:14px;break-inside:avoid;">
         <div style="font-size:11px;color:#926f34;font-weight:800;text-transform:uppercase;">${ex.order}. ${esc(ex.category || 'Eser')}${ex.era_short ? ' • ' + esc(ex.era_short) : ''}</div>
         <h2 style="margin:2px 0 8px 0;font-size:18px;">${esc(ex.title)}</h2>
-        <div style="display:flex;gap:10px;align-items:flex-start;margin-bottom:8px;">${img}<div style="font-size:12.5px;"><b>Dönem:</b> ${esc(ex.period || '—')}<br/><b>Malzeme:</b> ${esc(ex.material || '—')}<br/><b>Ölçü:</b> ${esc(ex.dimensions || '—')}<br/><b>Köken:</b> ${esc(ex.origin || '—')}</div></div>
+        <div style="display:flex;align-items:flex-start;margin-bottom:8px;">${img}<div style="font-size:12.5px;"><b>Dönem:</b> ${esc(ex.period || '—')}<br/><b>Malzeme:</b> ${esc(ex.material || '—')}<br/><b>Ölçü:</b> ${esc(ex.dimensions || '—')}<br/><b>Köken:</b> ${esc(ex.origin || '—')}</div></div>
         ${bul ? `<ul style="font-size:12.5px;margin:6px 0 8px 18px;">${bul}</ul>` : ''}
         <p style="font-size:12.5px;white-space:pre-line;margin:6px 0;">${esc(ex.full_history || ex.summary || '')}</p>${secs}${facts ? `<div style="font-size:12px;margin-top:6px;"><b>Hızlı Bilgiler:</b><ul style="margin:3px 0 0 18px;">${facts}</ul></div>` : ''}${srcs}
       </article>`;
@@ -1573,7 +1870,7 @@
     // Deduplicated glossary
     const gMap = new Map();
     for (const ex of dated) for (const g of (ex.glossary_hits || [])) if (!gMap.has(g.term)) gMap.set(g.term, g.def);
-    const gHtml = gMap.size ? `<section style="page-break-before:always;"><h2 style="border-bottom:2px solid #926f34;padding-bottom:4px;">Kavram Sözlüğü (${gMap.size} Terim)</h2><div style="display:grid;grid-template-columns:1fr 1fr;gap:8px 16px;font-size:12.5px;">${[...gMap.entries()].sort((a,b)=>a[0].localeCompare(b[0],'tr')).map(([t,d])=>`<div><b>${esc(t)}:</b> ${esc(d)}</div>`).join('')}</div></section>` : '';
+    const gHtml = gMap.size ? `<section style="page-break-before:always;"><h2 style="border-bottom:2px solid #926f34;padding-bottom:4px;">Kavram Sözlüğü (${gMap.size} Terim)</h2><div style="display:grid;grid-template-columns:1fr 1fr;grid-gap:8px 16px;font-size:12.5px;">${[...gMap.entries()].sort((a,b)=>a[0].localeCompare(b[0],'tr')).map(([t,d])=>`<div><b>${esc(t)}:</b> ${esc(d)}</div>`).join('')}</div></section>` : '';
     // Quiz + answer key
     const qList = Array.isArray(museum.quiz) ? museum.quiz : [];
     const L = ['A','B','C','D'];
@@ -1582,7 +1879,35 @@
       <style>@page{size:A4;margin:14mm;}body{font-family:system-ui,sans-serif;color:#0f172a;margin:0;padding:16px;line-height:1.5;}@media print{.np{display:none;}}</style></head>
       <body><div class="np" style="margin-bottom:12px;background:#f1f5f9;padding:8px 12px;border-radius:6px;display:flex;justify-content:space-between;align-items:center;"><span>Yazdırılabilir Müze Kitapçığı (${dated.length} eser, ${gMap.size} terim)</span><button onclick="window.print()">Yazdır / PDF</button></div>
       <h1 style="border-bottom:2px solid #926f34;padding-bottom:6px;margin-top:0;">${esc(museum.museum_title || 'Sanal Müze')}</h1>
-      <p style="color:#475569;font-size:13px;">${esc(museum.museum_subtitle || '')}</p>${demoHtml}${mapSvg}${tocHtml}${cards}${gHtml}${qHtml}</body></html>`;
+      <p style="color:#475569;font-size:13px;">${esc(museum.museum_subtitle || '')}</p>${demoHtml}${mapSvg}${unseenDoc}${tocHtml}${cards}${gHtml}${qHtml}</body></html>`;
+  }
+
+  // ---- Links to other halls + honest "not scanned" list ----
+  function portalListHtml() {
+    const ps = museum.portals || [];
+    return ps.length ? `<div class="ep-section"><h4>Diğer Salonlar</h4><div class="rel-list">${ps.map(p => `
+      <button type="button" class="rel-btn" data-room="${esc(p.target_room_id)}"><span>→ ${esc(p.label)}</span></button>`).join('')}</div></div>` : '';
+  }
+  function bindPortalList(body) {
+    body.querySelectorAll('[data-room]').forEach(b => { b.onclick = () => switchCampusRoom(b.dataset.room); });
+  }
+  function unseenHtml() {
+    const list = unseenAreas();
+    if (!list.length) return '';
+    return `<div class="unseen-box"><h4>${esc(UNSEEN_LABEL)} (${list.length})</h4>
+      <p>Bu bölgelerin yeterli fotoğrafı yok. Buraya duvar, kapı veya eser eklenmedi.</p>
+      <ul>${list.map(u => `<li>${u.photo_number ? `${esc(u.photo_number)}. fotoğrafın ` : ''}${esc(u.region_tr || 'bir')} bölgesi${u.kind === 'dark_opening' ? ' (karanlık açıklık)' : ''}
+        <small>${u.placed ? 'Planda ? ile işaretli.' : 'Odadaki yeri kesinleşmedi, bu yüzden plana çizilmedi.'}</small></li>`).join('')}</ul></div>`;
+  }
+  function openUnseenPanel() {
+    stopTour(); panelMode = 'unseen';
+    document.getElementById('epCat').textContent = 'TARAMA DÜRÜSTLÜĞÜ';
+    document.getElementById('epTitle').textContent = 'Taranmamış Alanlar';
+    document.getElementById('epBody').innerHTML = unseenHtml();
+    document.getElementById('epActions').innerHTML = '<button type="button" id="unseenToList">Eser listesine dön</button>';
+    document.getElementById('unseenToList').onclick = openListPanel;
+    panel.classList.remove('hidden');
+    updateMinimapVisibility();
   }
 
   function openListPanel() {
@@ -1602,13 +1927,16 @@
       ? ` (${dated[0].era_short || dated[0].era_year}→${dated[dated.length - 1].era_short || dated[dated.length - 1].era_year})`
       : '';
     body.innerHTML = `
-      <input id="searchExInput" class="search-in" placeholder="Eserlerde ara (kaşık, şimşir, zümrüt, İznik, kemha…)" value="${esc(listQuery)}" />
+      <input id="searchExInput" class="search-in" placeholder="Eserlerde ara…" value="${esc(listQuery)}" />
       ${tlHtml}
       <div class="sort-tabs">
         <button type="button" id="sortTour" class="${listSort === 'tour' ? 'active' : ''}">Mekânsal Tur</button>
         <button type="button" id="sortEra" class="${listSort === 'era' ? 'active' : ''}">Kronolojik${esc(eraSpan)}</button>
       </div>
-      <div class="list-chip" id="exListRows"></div>`;
+      <div class="list-chip" id="exListRows"></div>
+      ${portalListHtml()}
+      ${unseenHtml()}`;
+    bindPortalList(body);
     const inp = document.getElementById('searchExInput');
     inp.oninput = () => { listQuery = inp.value; renderListResults(); };
     body.querySelectorAll('[data-tleid]').forEach(b => b.onclick = () => { stopTour(); openExhibit(b.dataset.tleid, true); });
@@ -1646,14 +1974,14 @@
     document.getElementById('epBody').innerHTML = `
       <div class="stat-txt">3D nokta: [${anchor.map(v => Number(v).toFixed(2)).join(', ')}] m</div>
       ${offlineMode ? `<div class="demo-note">Çevrimdışı mod: Bu ekleme mevcut oturumda görünür. Kalıcı saklamak için "Eserler &amp; Ara → JSON İndir" kullanın.</div>` : ''}
-      <div class="form-field"><label>Eser Başlığı *</label><input id="cfTitle" placeholder="ör. Gümüş Şamdan" value="${esc(existing?.title || '')}"/></div>
-      <div class="form-field"><label>Kategori</label><input id="cfCat" placeholder="ör. Hazine / Mutfak" value="${esc(existing?.category || '')}"/></div>
-      <div class="form-field"><label>Dönem / Tarih</label><input id="cfPeriod" placeholder="ör. 18. yüzyıl, Osmanlı" value="${esc(existing?.period || '')}"/></div>
-      <div class="form-field"><label>Malzeme</label><input id="cfMat" placeholder="ör. Gümüş, sedef, şimşir" value="${esc(existing?.material || '')}"/></div>
-      <div class="form-field"><label>Ölçüler</label><input id="cfDim" placeholder="ör. 24 cm" value="${esc(existing?.dimensions || '')}"/></div>
-      <div class="form-field"><label>Köken</label><input id="cfOrig" placeholder="ör. İstanbul" value="${esc(existing?.origin || '')}"/></div>
-      <div class="form-field"><label>Kısa Özet</label><textarea id="cfSum" placeholder="Telefon ve hızlı bakış için 1–2 cümle…">${esc(existing?.summary || '')}</textarea></div>
-      <div class="form-field"><label>Detaylı Tarihçe</label><textarea id="cfHist" style="min-height:110px;" placeholder="Eserin tüm tarihçesini buraya yazın…">${esc(existing?.full_history || '')}</textarea></div>`;
+      <div class="form-field"><label>Eser Başlığı *</label><input id="cfTitle" placeholder="ör. Gümüş Şamdan" value="${esc((existing && existing.title) || '')}"/></div>
+      <div class="form-field"><label>Kategori</label><input id="cfCat" placeholder="ör. Hazine / Mutfak" value="${esc((existing && existing.category) || '')}"/></div>
+      <div class="form-field"><label>Dönem / Tarih</label><input id="cfPeriod" placeholder="ör. 18. yüzyıl, Osmanlı" value="${esc((existing && existing.period) || '')}"/></div>
+      <div class="form-field"><label>Malzeme</label><input id="cfMat" placeholder="ör. Gümüş, sedef, şimşir" value="${esc((existing && existing.material) || '')}"/></div>
+      <div class="form-field"><label>Ölçüler</label><input id="cfDim" placeholder="ör. 24 cm" value="${esc((existing && existing.dimensions) || '')}"/></div>
+      <div class="form-field"><label>Köken</label><input id="cfOrig" placeholder="ör. İstanbul" value="${esc((existing && existing.origin) || '')}"/></div>
+      <div class="form-field"><label>Kısa Özet</label><textarea id="cfSum" placeholder="Telefon ve hızlı bakış için 1–2 cümle…">${esc((existing && existing.summary) || '')}</textarea></div>
+      <div class="form-field"><label>Detaylı Tarihçe</label><textarea id="cfHist" style="min-height:110px;" placeholder="Eserin tüm tarihçesini buraya yazın…">${esc((existing && existing.full_history) || '')}</textarea></div>`;
     document.getElementById('epActions').innerHTML = `<button type="button" id="cfSave" class="active">Kaydet ve Sabitle</button>`;
     document.getElementById('cfSave').onclick = async () => {
       const title = document.getElementById('cfTitle').value.trim();
@@ -1668,8 +1996,7 @@
         const baseId = newId; let seq = 2;
         while (usedIds.has(newId)) { newId = `${baseId}_${seq++}`; }
       }
-      const item = {
-        ...(existing || {}),
+      const item = Object.assign({}, existing || {}, {
         id: newId,
         order: existing ? existing.order : (museum.exhibits.length + 1),
         title,
@@ -1679,17 +2006,17 @@
         dimensions: document.getElementById('cfDim').value.trim(),
         origin: document.getElementById('cfOrig').value.trim(),
         summary: sumTxt,
-        mobile_summary: (sumTxt || histTxt).slice(0, 185),
+        mobile_summary: softCut(sumTxt || histTxt, 185),
         smartboard_bullets: [
           periodTxt ? ('Dönem: ' + periodTxt) : '',
           matTxt ? ('Malzeme: ' + matTxt) : '',
-          (sumTxt || histTxt).slice(0, 120),
+          softCut(sumTxt || histTxt, 120),
         ].filter(Boolean),
-        cam_pose: existing?.cam_pose || { x: cam.x, y: cam.y, z: cam.z, yaw: cam.yaw, pitch: cam.pitch },
+        cam_pose: (existing && existing.cam_pose) || { x: cam.x, y: cam.y, z: cam.z, yaw: cam.yaw, pitch: cam.pitch },
         full_history: histTxt,
         anchor: pendingAnchor,
         auto_proposed: false,
-      };
+      });
       if (editingExhibitId) {
         const idx = museum.exhibits.findIndex(e => e.id === editingExhibitId);
         if (idx >= 0) museum.exhibits[idx] = item; else museum.exhibits.push(item);
@@ -1711,6 +2038,7 @@
 
   async function saveExhibits() {
     if (offlineMode) return;
+    if (demoMode) { showToast('Örnek müze gerçek oturuma kaydedilmez.'); return; }
     try {
       const r = await fetch(`/api/exhibits/${encodeURIComponent(sid)}`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(museum)
@@ -1833,8 +2161,11 @@
 
   function toggleFullscreen() {
     try {
-      if (!document.fullscreenElement) document.documentElement.requestFullscreen?.();
-      else document.exitFullscreen?.();
+      const root = document.documentElement;
+      const go = root.requestFullscreen || root.webkitRequestFullscreen;
+      const out = document.exitFullscreen || document.webkitExitFullscreen;
+      if (!document.fullscreenElement && !document.webkitFullscreenElement) { if (go) go.call(root); }
+      else if (out) out.call(document);
     } catch (_) {}
   }
 
@@ -1844,17 +2175,22 @@
   document.getElementById('btnFontUp').onclick = () => applyDocScale(docScale + 0.1);
   document.getElementById('btnFull').onclick = toggleFullscreen;
   document.getElementById('epClose').onclick = () => { stopTour(); panel.classList.add('hidden'); panelMode = null; updateMinimapVisibility(); dirty = true; };
-  document.getElementById('btnMesh').onclick = () => { splatReqMode = 'mesh'; setRenderMode('mesh'); };
-  document.getElementById('btnSplat').onclick = () => { ensureSplatLoaded(true); };
-  document.getElementById('btnPlan2d').onclick = () => { const next = renderMode === 'plan2d' ? 'mesh' : 'plan2d'; splatReqMode = next; setRenderMode(next); };
+  document.getElementById('btnUnseen').onclick = openUnseenPanel;
+  document.getElementById('btnMesh').onclick = () => { planChosenByUser = false; splatReqMode = 'mesh'; setRenderMode('mesh'); };
+  document.getElementById('btnSplat').onclick = () => { planChosenByUser = false; ensureSplatLoaded(true); };
+  document.getElementById('btnPlan2d').onclick = () => { const next = renderMode === 'plan2d' ? last3d : 'plan2d'; planChosenByUser = next === 'plan2d'; splatReqMode = next; setRenderMode(next); };
   document.getElementById('btnQuiz').onclick = () => openQuizPanel(true);
   document.getElementById('btnGrid').onclick = () => { showGrid = !showGrid; updateModeBtns(); dirty = true; };
   document.getElementById('btnMap').onclick = () => { showMinimap = !showMinimap; updateMinimapVisibility(); };
   document.getElementById('btnList').onclick = openListPanel;
   document.getElementById('btnTour').onclick = toggleTour;
-  document.getElementById('btnCenter').onclick = () => { stopTour(); moveToPose({ x: roomCenter[0], y: 1.35, z: roomCenter[2], yaw: 0, pitch: -0.04 }); };
+  document.getElementById('btnCenter').onclick = () => {
+    stopTour();
+    moveToPose((inRoomFrame() && !splatAligned) || !splatPose ? { x: roomCenter[0], y: 1.35, z: roomCenter[2], yaw: 0, pitch: -0.04 } : splatPose);
+  };
   document.getElementById('btnCurate').onclick = () => {
     curating = !curating;
+    if (curating && !inRoomFrame()) setRenderMode('mesh'); // pins need the mesh surface
     document.body.classList.toggle('curating', curating);
     document.getElementById('btnCurate').classList.toggle('active', curating);
     document.getElementById('curatorBar').classList.toggle('hidden', !curating);
@@ -1889,13 +2225,27 @@
     const i = museum.exhibits.findIndex(e => e.id === activeExhibitId);
     openExhibit(museum.exhibits[(i + 1) % museum.exhibits.length].id, true);
   };
-  document.getElementById('loadClose').onclick = () => document.getElementById('loading').classList.add('hidden');
-
   // ---- Render Loop (IDLE-SLEEP on smartboards & whenever camera is still!) ----
-  let prevT = performance.now();
+  let prevT = performance.now(), drewSplat = false;
+
+  // A board that cannot keep up with the splat goes back to the light mesh, unless the user asked for the splat
+  function watchSplatSpeed(ms) {
+    if (!drewSplat || splatChosenByUser || !meshIdxCount || ms > 900 || document.visibilityState === 'hidden') { slowFrames = []; return; }
+    slowFrames.push(ms);
+    if (slowFrames.length < 14) return;
+    const med = slowFrames.sort((a, b) => a - b)[7];
+    slowFrames = [];
+    if (med > 130) {
+      splatReqMode = 'mesh'; setRenderMode('mesh');
+      showToast('Bu cihazda 3DGS yavaş çalıştı; hafif katı modele geçildi.');
+    }
+  }
+
   function drawFrame(now) {
     const dt = Math.min(0.05, (now - prevT) / 1000);
-    prevT = now;
+    watchSplatSpeed(now - prevT);
+    prevT = now; drewSplat = false;
+    if (probeFrames > 0 && renderMode === 'splat') { probeFrames--; dirty = true; }
 
     if (glide) {
       const t = Math.min(1, (now - glide.startT) / glide.dur);
@@ -1927,13 +2277,13 @@
       dirty = false;
       const view = getViewMatrix();
       const { m: proj, fx: flx, fy: fly } = getProjMatrix(canvas.width, canvas.height);
-      if (renderMode === 'splat' && splatCount > 0) {
+      if (renderMode === 'splat' && splatCount > 0) sendSortIfMoved(view);
+      if (renderMode === 'splat' && splatCount > 0 && splatSorted) {
+        drewSplat = true;
         gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
         gl.disable(gl.DEPTH_TEST); gl.enable(gl.BLEND);
         gl.blendFuncSeparate(gl.ONE_MINUS_DST_ALPHA, gl.ONE, gl.ONE_MINUS_DST_ALPHA, gl.ONE);
         if (showGrid) { gl.useProgram(gridProg); gl.uniformMatrix4fv(gProj,false,proj); gl.uniformMatrix4fv(gView,false,view); gl.uniform1f(gAlpha,0.35); gl.uniform1f(gPremult,1.0); gl.bindVertexArray(gridVao); gl.drawArrays(gl.LINES,0,gridCount); }
-        const sk = `${cam.x.toFixed(2)},${cam.y.toFixed(2)},${cam.z.toFixed(2)},${cam.yaw.toFixed(2)},${cam.pitch.toFixed(2)}`;
-        if (sk !== lastSortKey) { lastSortKey = sk; sendSort(view); }
         gl.useProgram(splatProg); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, splatTex);
         gl.bindVertexArray(splatVao); gl.uniformMatrix4fv(uProj,false,proj); gl.uniformMatrix4fv(uView,false,view);
         gl.uniform2f(uFocal, flx, fly); gl.uniform2f(uViewport, canvas.width, canvas.height);
@@ -1941,7 +2291,7 @@
       } else {
         gl.clearColor(0.043, 0.059, 0.090, 1.0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
         gl.disable(gl.BLEND); gl.enable(gl.DEPTH_TEST);
-        if (meshVao && meshIdxCount > 0) {
+        if (meshVao && meshIdxCount > 0 && inRoomFrame()) {
           gl.useProgram(meshProg); gl.uniformMatrix4fv(mProj,false,proj); gl.uniformMatrix4fv(mView,false,view);
           gl.bindVertexArray(meshVao); gl.drawElements(gl.TRIANGLES, meshIdxCount, meshIdxType, 0); gl.bindVertexArray(null);
         }
@@ -1968,14 +2318,18 @@
           loadBar.style.width = '50%'; loadMsg.textContent = 'Gömülü 3D oda açılıyor…';
           if (gl) {
             meshQuality = 'lite';
-            parseGlbBuffer(b64ToBuffer(window.__OFFLINE_GLB_B64__));
+            try { parseGlbBuffer(b64ToBuffer(window.__OFFLINE_GLB_B64__)); }
+            catch (e) { if (!offlineSplat) setRenderMode('plan2d'); showToast('Katı model açılamadı.'); }
+            window.__OFFLINE_GLB_B64__ = '';
           }
+        } else if (offlineSplat && gl) {
+          loadMsg.textContent = 'Gömülü 3DGS görünümü açılıyor…';
         } else if (museum.minimap) {
           setRenderMode('plan2d');
         }
       } else {
         loadBar.style.width = '20%'; loadMsg.textContent = 'Eser tarihçeleri ve sözlük yükleniyor…';
-        const er = await fetch(`/api/exhibits/${encodeURIComponent(sid)}`);
+        const er = await fetch(`/api/exhibits/${encodeURIComponent(sid)}${demoMode ? '?demo=1' : ''}`);
         if (er.ok) museum = await er.json();
         loadBar.style.width = '55%'; loadMsg.textContent = '3D oda modeli yükleniyor…';
         if (gl) {
@@ -2008,20 +2362,30 @@
     }
     loadVisitedForCurrentRoom();
     applyMuseumHeaderAndCamera();
+    if (splatAligned && splatPose) Object.assign(cam, splatPose); // open at a real photo's viewpoint
     loadBar.style.width = '100%';
-    document.getElementById('loading').classList.add('hidden');
-    if (tier === 'desktop' && !offlineMode && renderMode !== 'plan2d') ensureSplatLoaded(false);
-    dirty = true;
     requestAnimationFrame(drawFrame);
+    if (offlineSplat && gl) {
+      const weak = (navigator.hardwareConcurrency || 4) <= 2 || (navigator.deviceMemory || 8) <= 2;
+      if (!meshIdxCount) { if (!(await ensureSplatLoaded(false))) setRenderMode('plan2d'); }
+      else if (!weak) ensureSplatLoaded(false);
+    } else if (tier === 'desktop' && !offlineMode && renderMode !== 'plan2d') ensureSplatLoaded(false);
+    document.getElementById('loading').classList.add('hidden');
+    window.__museumBoot = 2;
+    dirty = true;
   }
 
   window.__museumQA = {
     openExhibit,
     openList: openListPanel,
+    openUnseen: openUnseenPanel,
+    loadSplat: () => ensureSplatLoaded(true),
+    printableHtml: buildOfflinePrintableHtml,
     openQuiz: () => openQuizPanel(true),
     search: q => { listQuery = q; openListPanel(); },
     setTier: t => { tier = t; applyTierClasses(); },
     setRenderMode,
+    setCam: p => { glide = null; Object.assign(cam, p); dirty = true; },
     switchRoom: switchCampusRoom,
     setDocScale: applyDocScale,
     toggleMinimap: () => { showMinimap = !showMinimap; updateMinimapVisibility(); },
@@ -2037,11 +2401,106 @@
       visited: visitedIds.size,
       activeExhibitId, panelMode, offlineMode,
       hasMinimap: Boolean(museum.minimap),
+      splatCount, splatLoaded, splatSorted, splatAligned, inRoomFrame: inRoomFrame(),
+      unseen: unseenAreas().length, unseenPlaced: unseenEls.length,
+      cam: { x: cam.x, y: cam.y, z: cam.z, yaw: cam.yaw, pitch: cam.pitch },
       statTxt: statTxt.textContent,
       tourRunning,
     }),
   };
-  boot();
+  window.__museumReady = 1;
+  boot().catch(() => { window.__museumReady = 0; if (window.__museumFail) window.__museumFail(); });
+})();
+</script>
+<script id="es5Fallback">
+/* Safety net for browsers that cannot parse or run the viewer above. ES5 only: no arrows, let/const, templates.
+   It turns the loading screen into a plain, scrollable page with the plan, every exhibit and the honest gaps. */
+(function () {
+  var shown = false;
+  function byId(id) { return document.getElementById(id); }
+  function h(v) {
+    return String(v === null || v === undefined ? '' : v)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+  function planSvg(m) {
+    var mm = m.minimap, a = mm && mm.axis, i, j, d = '', out = '', W = 640, H = 360, pad = 30;
+    if (!a || !mm.outlines || !mm.outlines.length) { return ''; }
+    var sc = Math.min((W - 2 * pad) / Math.max(0.5, a.u[1] - a.u[0]), (H - 2 * pad) / Math.max(0.5, a.w[1] - a.w[0]));
+    var ox = (W - (a.u[1] - a.u[0]) * sc) / 2, oy = (H - (a.w[1] - a.w[0]) * sc) / 2;
+    function pt(x, z) {
+      var dx = x - a.cx, dz = z - a.cz;
+      return [(ox + (dx * a.cos + dz * a.sin - a.u[0]) * sc).toFixed(1), (oy + (-dx * a.sin + dz * a.cos - a.w[0]) * sc).toFixed(1)];
+    }
+    for (i = 0; i < mm.outlines.length; i++) {
+      for (j = 0; j < mm.outlines[i].length; j++) { d += (j ? 'L' : 'M') + pt(mm.outlines[i][j][0], mm.outlines[i][j][1]).join(' '); }
+      d += 'Z';
+    }
+    for (i = 0; i < m.exhibits.length; i++) {
+      var q = pt(m.exhibits[i].anchor[0], m.exhibits[i].anchor[2]);
+      out += '<circle cx="' + q[0] + '" cy="' + q[1] + '" r="13" fill="#111827" stroke="#d4b06a" stroke-width="2"/>' +
+        '<text x="' + q[0] + '" y="' + (Number(q[1]) + 5) + '" text-anchor="middle" font-size="14" font-weight="700" fill="#f5f2ea">' + h(m.exhibits[i].order || i + 1) + '</text>';
+    }
+    return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + W + ' ' + H + '" style="width:100%;max-width:900px;background:#0c121e;border:1px solid #2c3a4f">' +
+      '<path d="' + d + '" fill="#d4b06a" fill-opacity="0.3" fill-rule="evenodd" stroke="#e6cf9b" stroke-width="2"/>' + out + '</svg>' +
+      '<p style="color:#cbd5e1">Oda: ~' + h(mm.width_m) + ' x ' + h(mm.depth_m) + ' m (tahmini)</p>';
+  }
+  function exhibitHtml(e, n) {
+    var t = '<div style="border:1px solid #2c3a4f;background:#111827;padding:16px 18px;margin:0 0 16px 0">' +
+      '<h2 style="color:#f8f5ec;font-size:26px;margin:0 0 6px 0">' + h(e.order || n) + '. ' + h(e.title) + '</h2>', i;
+    var meta = [e.period, e.material, e.dimensions, e.origin], m2 = [];
+    for (i = 0; i < meta.length; i++) { if (meta[i]) { m2.push(h(meta[i])); } }
+    if (m2.length) { t += '<p style="color:#d4b06a;margin:0 0 8px 0">' + m2.join(' &bull; ') + '</p>'; }
+    if (e.photo_thumb) { t += '<img alt="" src="' + h(e.photo_thumb) + '" style="width:150px;height:150px;margin:0 0 8px 0"/>'; }
+    t += '<p style="white-space:pre-line;margin:0">' + h(e.full_history || e.summary) + '</p>';
+    for (i = 0; e.sections && i < e.sections.length; i++) {
+      t += '<p style="margin:10px 0 0 0"><b style="color:#d4b06a">' + h(e.sections[i].heading) + ':</b> ' + h(e.sections[i].text) + '</p>';
+    }
+    if (e.sources && e.sources.length) { t += '<p style="color:#9fb0c4;font-size:15px;margin:10px 0 0 0">Kaynak&ccedil;a: ' + h(e.sources.join(' / ')) + '</p>'; }
+    return t + '</div>';
+  }
+  function roomHtml(m) {
+    var t = '<h1 style="font-size:32px;margin:0 0 6px 0">' + h(m.museum_title || 'Sanal M\u00fcze') + '</h1>', i, u;
+    if (m.demo_note) { t += '<p style="color:#fde68a;font-weight:700;margin:0 0 10px 0">' + h(m.demo_note) + '</p>'; }
+    t += planSvg(m);
+    if (m.unseen_areas && m.unseen_areas.length) {
+      t += '<div style="border:1px dashed #fca5a5;background:#1c1216;padding:12px 16px;margin:0 0 16px 0"><b style="color:#fecaca">Taranmam\u0131\u015f Alan \u2014 Foto\u011frafla Desteklenmedi (' + m.unseen_areas.length + ')</b><ul>';
+      for (i = 0; i < m.unseen_areas.length; i++) {
+        u = m.unseen_areas[i];
+        t += '<li>' + (u.photo_number ? h(u.photo_number) + '. foto\u011fraf\u0131n ' : '') + h(u.region_tr || 'bir') + ' b\u00f6lgesi</li>';
+      }
+      t += '</ul></div>';
+    }
+    for (i = 0; i < m.exhibits.length; i++) { t += exhibitHtml(m.exhibits[i], i + 1); }
+    return t;
+  }
+  function showPlainPage() {
+    var rooms = [], i, html, sid;
+    if (shown || window.__museumBoot === 2) { return; }
+    shown = true;
+    if (window.__OFFLINE_CAMPUS__ && window.__OFFLINE_CAMPUS__.rooms) {
+      for (i = 0; i < window.__OFFLINE_CAMPUS__.rooms.length; i++) { rooms.push(window.__OFFLINE_CAMPUS__.rooms[i].museum); }
+    } else if (window.__OFFLINE_MUSEUM__) { rooms.push(window.__OFFLINE_MUSEUM__); }
+    html = '<div style="max-width:1000px;margin:0 auto;padding:24px;font:20px/1.5 Segoe UI,Arial,sans-serif;color:#eef2f6">' +
+      '<p style="border:1px solid #d4b06a;padding:10px 14px;margin:0 0 18px 0;color:#f3e5c3">Bu taray\u0131c\u0131 3D g\u00f6r\u00fcn\u00fcm\u00fc a\u00e7amad\u0131. ' +
+      (rooms.length ? 'Plan ve t\u00fcm bilgiler a\u015fa\u011f\u0131da. ' : '') + '3D i\u00e7in g\u00fcncel Chrome, Edge veya Firefox kullan\u0131n.</p>';
+    for (i = 0; i < rooms.length; i++) { html += roomHtml(rooms[i]); }
+    if (!rooms.length) {
+      sid = window.location.pathname.replace(/^\/museum\/?/, '').split('/')[0];
+      if (sid) { html += '<p><a style="color:#d4b06a" href="/api/export_museum_booklet/' + h(sid) + '">M\u00fcze kitap\u00e7\u0131\u011f\u0131n\u0131 a\u00e7</a></p>'; }
+    }
+    document.documentElement.style.cssText = 'height:auto;overflow:auto';
+    document.body.style.cssText = 'height:auto;overflow:auto;background:#0b0f17';
+    document.body.innerHTML = html + '</div>';
+  }
+  window.__museumFail = showPlainPage;
+  if (byId('loadClose')) { byId('loadClose').onclick = function () { byId('loading').className = 'loading hidden'; }; }
+  if (!window.__museumReady) { showPlainPage(); return; }
+  window.onerror = function () { showPlainPage(); };
+  setTimeout(function () {
+    if (window.__museumBoot === 2 || shown || !byId('loadMsg')) { return; }
+    byId('loadMsg').innerHTML = 'A\u00e7\u0131l\u0131\u015f beklenenden uzun s\u00fcr\u00fcyor\u2026';
+    byId('loadClose').className = '';
+  }, 20000);
 })();
 </script>
 </body>

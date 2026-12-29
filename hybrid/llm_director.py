@@ -172,6 +172,39 @@ def select_local_4bit_tier(vram_free_gb: float, ram_free_gb: float, prefer_visio
     }
 
 
+def purge_broken_safetensors(cache_dir: Path, model_id: str) -> list[str]:
+    """Delete only half-written weight files of `model_id` so the next load downloads them again.
+
+    A Drive copy cut short gives "Error while deserializing header: header too large" forever, because the
+    broken file stays in the cache. The first 8 bytes hold the header length; header + tensors must fit the file.
+    """
+    import struct
+
+    removed: list[str] = []
+    for root in (Path(cache_dir) / "hub", Path(cache_dir)):
+        base = root / ("models--" + model_id.replace("/", "--"))
+        if not base.is_dir():
+            continue
+        for f in base.rglob("*.safetensors"):
+            real = f.resolve()
+            ok = False
+            try:
+                size = real.stat().st_size
+                with open(real, "rb") as fh:
+                    n = struct.unpack("<Q", fh.read(8))[0]
+                    if 2 <= n <= min(size - 8, 100_000_000):
+                        head = json.loads(fh.read(n))
+                        end = max((v["data_offsets"][1] for k, v in head.items() if k != "__metadata__"), default=0)
+                        ok = 8 + n + end == size
+            except Exception:
+                ok = False
+            if not ok:
+                for q in {f, real}:
+                    q.unlink(missing_ok=True)
+                removed.append(f.name)
+    return removed
+
+
 def ensure_hf_cache_dir() -> Path:
     """Prefer persistent Colab Google Drive cache so 14B HF weights aren't re-downloaded every session."""
     env_hf = os.environ.get("HF_HOME", "").strip()
@@ -384,6 +417,9 @@ def validate_critic_output(raw_critic: dict[str, Any], ctx: dict[str, Any]) -> d
         q_score = max(0, min(100, int(round(float(rc.get("quality_score_est", base_c["quality_score_est"]))))))
     except Exception:
         q_score = int(base_c["quality_score_est"])
+    if base_c["quality_score_est"] < 50:  # measured failure: a language model may not talk it into a PASS
+        verdict = base_c["verdict"] if verdict == "PASS" else verdict
+        q_score = min(q_score, int(base_c["quality_score_est"]))
 
     raw_patch = rc.get("retry_patch") if isinstance(rc.get("retry_patch"), dict) else {}
     clean_patch: dict[str, Any] = {}
@@ -446,10 +482,18 @@ def rule_based_critic(ctx: dict[str, Any]) -> dict[str, Any]:
         defects.append(f"Orta test PSNR: {psnr} dB (ek adım keskinlik kazandırır)")
         patch["steps"] = min(28000, int(tr.get("steps") or 18000) + 4000)
         score -= 7
+    # What was delivered matters, not what was trained: v6.6 shipped a 12.7 dB file and still got PASS 85/100
+    clean, hole = tr.get("clean_psnr_db"), tr.get("clean_hole_pct")
+    broken_delivery = (clean is not None and clean < 18.0) or (hole is not None and hole > 8.0)
+    if broken_delivery:
+        defects.append(f"Teslim edilen model fotograflara uymuyor: {clean} dB, delik %{hole}")
+        actions.append("Temizlik adimlarini geri al: ODA_3DGS_MODELI.ply (ham model) kullan.")
+        patch["steps"] = min(30000, int(tr.get("steps") or 18000) + 4000)
+        score -= 45
     air = au.get("air_cleanliness_score")
     if air is not None and air < 85.0:
         defects.append(f"Hava temizlik skoru düşük: {air}/100")
-        actions.append("space_carve --margin-ratio 0.62 ile yeniden oy.")
+        actions.append("PC panelindeki denetimli temizligi calistir; fotografa uyumu dusuren adim kendiliginden geri alinir.")
         score -= 10
     neg_c = int(rp.get("sh0_negative_clamped") or 0)
     tot_g = max(1, int(tr.get("final_gaussians") or 1))
@@ -565,6 +609,10 @@ class Local4BitDirector:
         )
         max_mem = {0: f"{self.tier['gpu_cap_gb']}GiB", "cpu": f"{self.tier['cpu_offload_gb']}GiB"}
         mid = self.tier["model_id"]
+        for m_chk in {mid, self.tier.get("fallback_text_model")} - {None}:
+            broken = purge_broken_safetensors(cache_dir, m_chk)
+            if broken:
+                print(f"[llm-4bit] {m_chk}: {len(broken)} yarim kalmis agirlik dosyasi silindi, yeniden indirilecek: {broken}")
         if self.tier["vision"] and self.tier.get("loader") == "internvl_hf":
             try:
                 from transformers import AutoModelForImageTextToText, AutoProcessor

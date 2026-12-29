@@ -570,6 +570,16 @@ def _resolve_sync_dirs(args, data: Path, root: Path) -> tuple[Path | None, Path 
     return mask_dir, depth_dir
 
 
+def ckpt_recipe(args, names: list[str], viewmats) -> str:
+    """Short fingerprint of what a checkpoint depends on: photos, camera poses and the settings that shape the model."""
+    import hashlib
+
+    poses = np.round(np.stack([np.asarray(v, dtype=np.float64) for v in viewmats]), 4) + 0.0
+    keys = ("mode", "strategy", "opacity_reg", "aniso_mode", "sh_degree")
+    head = json.dumps([{k: getattr(args, k, None) for k in keys}, list(names)], sort_keys=True)
+    return hashlib.sha1(head.encode() + poses.tobytes()).hexdigest()[:12]
+
+
 def train(args) -> None:
     import inspect
     import torch
@@ -795,30 +805,31 @@ def train(args) -> None:
 
         if scale_f >= 0.999:
             return gt_all, mask_all, depth_all, Ks_t
-        hs = max(64, int(round(H * scale_f)))
-        ws = max(64, int(round(W * scale_f)))
+        # Every photo keeps its own size: portrait + landscape or two lenses in one scan must not be squashed
+        szs = [(max(64, int(round(g.shape[0] * scale_f))), max(64, int(round(g.shape[1] * scale_f)))) for g in gt_all]
         g_s = [
-            F_st.interpolate(g.permute(2, 0, 1).float()[None], size=(hs, ws), mode="area")[0]
+            F_st.interpolate(g.permute(2, 0, 1).float()[None], size=sz, mode="area")[0]
             .permute(1, 2, 0)
             .clamp(0, 255)
             .to(torch.uint8)
-            for g in gt_all
+            for g, sz in zip(gt_all, szs)
         ]
         m_s = [
-            (F_st.interpolate(m.float()[None, None], size=(hs, ws), mode="nearest")[0, 0].to(torch.uint8) if m is not None else None)
-            for m in mask_all
+            (F_st.interpolate(m.float()[None, None], size=sz, mode="nearest")[0, 0].to(torch.uint8) if m is not None else None)
+            for m, sz in zip(mask_all, szs)
         ]
         d_s = [
             (
-                (F_st.interpolate(d[0][None, None], size=(hs, ws), mode="bilinear", align_corners=False)[0, 0], d[1])
+                (F_st.interpolate(d[0][None, None], size=sz, mode="bilinear", align_corners=False)[0, 0], d[1])
                 if d is not None
                 else None
             )
-            for d in depth_all
+            for d, sz in zip(depth_all, szs)
         ]
         k_s = Ks_t.clone()
-        k_s[:, 0, :] *= ws / float(W)
-        k_s[:, 1, :] *= hs / float(H)
+        for i, sz in enumerate(szs):
+            k_s[i, 0, :] *= sz[1] / float(gt_all[i].shape[1])
+            k_s[i, 1, :] *= sz[0] / float(gt_all[i].shape[0])
         return g_s, m_s, d_s, k_s
 
     stage_cut_1 = int(eff_steps * 0.35)
@@ -852,12 +863,16 @@ def train(args) -> None:
             return tuple(_to_dev_tree(v) for v in obj)
         return obj
 
+    # A checkpoint made with another recipe or other photos must never be continued (v6.6: 0.01 opacity penalty)
+    recipe = ckpt_recipe(args, names, viewmats)
+
     def _save_ckpt(cur_step: int, rng_obj, order_arr, ptr_val: int, elapsed_s: float) -> None:
         if int(args.save_every) <= 0:
             return
         ckpt_dir.mkdir(parents=True, exist_ok=True)
         payload = {
-            "v": 1,
+            "v": 2,
+            "recipe": recipe,
             "step": int(cur_step),
             "eff_steps": int(eff_steps),
             "scene_type": args.scene_type,
@@ -916,7 +931,7 @@ def train(args) -> None:
     if args.resume and resume_src is not None:
         try:
             ck = torch.load(str(resume_src), map_location="cpu", weights_only=False)
-            if ck.get("scene_type") == args.scene_type and ck.get("resolution") == [W, H] and int(ck.get("eff_steps", -1)) == int(eff_steps):
+            if ck.get("recipe") == recipe and ck.get("scene_type") == args.scene_type and ck.get("resolution") == [W, H] and int(ck.get("eff_steps", -1)) == int(eff_steps):
                 for k in list(params.keys()):
                     params[k] = torch.nn.Parameter(ck["params"][k].to(device))
                     optimizers[k] = torch.optim.Adam([{"params": params[k], "lr": lrs[k], "name": k}], eps=1e-15)
@@ -948,7 +963,7 @@ def train(args) -> None:
                 prior_elapsed = float(ck.get("elapsed_s") or 0.0)
                 print(f"[ckpt] DEVAM EDILIYOR: {resume_src.name} -> step={start_step}/{eff_steps} (gaussians={params['means'].shape[0]:,})", flush=True)
             else:
-                print(f"[ckpt] uyumsuz checkpoint atlandi (meta={ck.get('scene_type')},{ck.get('resolution')},{ck.get('eff_steps')})")
+                print(f"[ckpt] uyumsuz checkpoint atlandi, sifirdan baslaniyor (meta={ck.get('scene_type')},{ck.get('resolution')},{ck.get('eff_steps')}, tarif={ck.get('recipe')} != {recipe})")
         except Exception as exc:
             print(f"[ckpt] okunamadi, sifirdan baslaniyor: {exc}")
 
@@ -1013,7 +1028,7 @@ def train(args) -> None:
                 sh_degree=sh_deg,
                 packed=False,
                 absgrad=bool(args.absgrad),
-                near_plane=near_plane_val,
+                near_plane=near_plane_val if step < eff_steps * args.near_switch else 0.05,
                 far_plane=1e10,
                 render_mode="RGB+ED",
                 distloss=(step >= 1000),
@@ -1035,7 +1050,7 @@ def train(args) -> None:
                 sh_degree=sh_deg,
                 packed=use_packed,
                 absgrad=bool(args.absgrad),
-                near_plane=near_plane_val,
+                near_plane=near_plane_val if step < eff_steps * args.near_switch else 0.05,
                 far_plane=1e10,
                 render_mode="RGB+ED" if need_ed else "RGB",
             )
@@ -1137,7 +1152,7 @@ def train(args) -> None:
         # Do NOT run opacity_entropy alongside MCMC (entropy slams 69%+ of splats to op==1.0 and blocks relocation!).
         if use_mcmc:
             if step < int(eff_steps * 0.78):
-                loss = loss + 0.0015 * op_sig.mean() + 0.005 * sc_exp.mean()
+                loss = loss + args.opacity_reg * op_sig.mean() + 0.005 * sc_exp.mean()
             else:
                 loss = loss + 0.001 * sc_exp.mean()
         elif args.opacity_entropy > 0 and step >= 500:
@@ -1159,7 +1174,8 @@ def train(args) -> None:
                 loss = loss + args.scale_reg * (sc_exp.max(dim=1).values / max(scene_scale, 1e-6)).mean()
             aniso_cap = float(args.aniso_cap) if float(args.aniso_cap) > 0 else (5.0 if is_object_mode else 6.5)
             if args.aniso_reg > 0:
-                ratio = sc_exp.max(dim=1).values / sc_exp.min(dim=1).values.clamp_min(1e-6)
+                # longest/middle axis: a thin flat wall disk is wanted, a long hair is not
+                ratio = sc_exp.max(dim=1).values / (sc_exp.median(dim=1).values if args.aniso_mode == "needle" else sc_exp.min(dim=1).values).clamp_min(1e-6)
                 loss = loss + args.aniso_reg * torch.relu(ratio - aniso_cap).mean()
             if args.flat_surfel_reg > 0 and not use_2dgs and step >= 600:
                 loss = loss + args.flat_surfel_reg * (sc_exp.min(dim=1).values / max(scene_scale, 1e-6)).mean()
@@ -1207,50 +1223,76 @@ def train(args) -> None:
     ply_path = out / "ODA_3DGS_MODELI.ply"
     n_final = export_ply(params, ply_path)
 
-    # Auto-prune invisible ghost floaters & extreme bloated blobs into ODA_3DGS_TEMIZ.ply.
-    # Under MCMC, use gentler opacity threshold (0.015) with an adaptive safeguard so walls never get holes!
+    # Clean-up: nothing is deleted unless the photos, seen from the real cameras, stay as good as before.
+    #   A) drop the tail of Gaussians that together carry <0.2% of the visible picture (measured, not guessed)
+    #   B) near-camera floaters + detached islands, kept only when no wall disappears with them
     clean_ply_path = out / "ODA_3DGS_TEMIZ.ply"
     prune_stats = None
-    eff_prune_op = 0.015 if use_mcmc else 0.05
+    refined = {}
+    with torch.no_grad():
+        for i in range(n_img):
+            vm = apply_pose_delta(viewmats_t[i], delta_rot, delta_trans, i, scene_scale) if pose_opt is not None else viewmats_t[i]
+            refined[names[i]] = vm[:3, :4].detach().cpu().numpy().astype(float).tolist()
+    (out / "refined_poses.json").write_text(json.dumps(refined), encoding="utf-8")
     if not args.no_prune:
         try:
             from prune_ply import prune_ply
-            prune_stats = prune_ply(
-                ply_path,
-                clean_ply_path,
-                min_opacity=eff_prune_op,
-                max_scale_mult=18.0,
-                max_aniso=35.0,
-                cam_centers=cam_centers_np,
-                free_space_radius=free_space_r,
-                remove_islands=True,
-            )
-            if prune_stats["removed_pct"] > 50.0 and eff_prune_op > 0.008:
-                eff_prune_op = 0.008
-                prune_stats = prune_ply(
-                    ply_path,
-                    clean_ply_path,
-                    min_opacity=eff_prune_op,
-                    max_scale_mult=18.0,
-                    max_aniso=35.0,
-                    cam_centers=cam_centers_np,
-                    free_space_radius=free_space_r,
-                    remove_islands=True,
+            from splat_render import evaluate, gate_decision, load_splat
+
+            contrib = torch.zeros(params["means"].shape[0], device=device)
+            for i in range(n_img):
+                hh, ww = gt_all[i].shape[:2]
+                ones = torch.ones((len(contrib), 3), device=device, requires_grad=True)
+                rr_c, _, _ = rasterization(
+                    means=params["means"].detach(), quats=params["quats"].detach(), scales=torch.exp(params["scales"].detach()),
+                    opacities=torch.sigmoid(params["opacities"].detach()), colors=ones,
+                    viewmats=torch.tensor(refined[names[i]] + [[0.0, 0.0, 0.0, 1.0]], device=device)[None], Ks=Ks_t[i : i + 1],
+                    width=ww, height=hh, packed=False, near_plane=0.05,
                 )
-            print(f"[prune] (min_op={eff_prune_op}) {prune_stats['in_mb']} MB -> {prune_stats['out_mb']} MB (-{prune_stats['removed_pct']}%, {prune_stats['removed']:,} hayalet/igne/bosluk-floaters silindi)")
+                rr_c[..., 0].sum().backward()  # d(sum of pixels)/d(colour) = the weight this Gaussian has in the picture
+                contrib += ones.grad[:, 0]
+            contrib_np = contrib.cpu().numpy()
+            views = []
+            for i in np.unique(np.linspace(0, n_img - 1, min(16, n_img)).round().astype(int)):
+                f = min(1.0, 640.0 / max(images[i].shape[:2]))
+                Hv, Wv = round(images[i].shape[0] * f), round(images[i].shape[1] * f)
+                Kv = Ks[i].copy()
+                Kv[0] *= Wv / images[i].shape[1]
+                Kv[1] *= Hv / images[i].shape[0]
+                mv = cv2.resize(masks[i], (Wv, Hv), interpolation=cv2.INTER_NEAREST) > 0 if masks[i] is not None else np.ones((Hv, Wv), bool)
+                views.append({"name": names[i], "gt": cv2.resize(images[i], (Wv, Hv), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0,
+                              "mask": mv, "K": Kv, "w2c": np.array(refined[names[i]]), "W": Wv, "H": Hv})
+            tmp_ply = out / "_aday.ply"
+            shutil.copy2(ply_path, clean_ply_path)
+            ev_cur = evaluate(load_splat(ply_path), views)
+            stages, cur_contrib = [], contrib_np
+            for nm, kw in (
+                ("gorunmeyen_kuyruk", dict(contribution=contrib_np)),
+                ("hava_ve_kopuk_ada", dict(contribution=contrib_np, cam_centers=cam_centers_np, free_space_radius=free_space_r, remove_islands=True)),
+            ):
+                st = prune_ply(ply_path, tmp_ply, **kw)
+                ev_new = evaluate(load_splat(tmp_ply), views)
+                dec = gate_decision(ev_cur, ev_new)
+                stages.append({"stage": nm, "accepted": dec["accepted"], "reason": dec["reason"], "psnr_db": ev_new["psnr_db"], "hole_pct": ev_new["hole_pct"], "gaussians": st["out_gaussians"]})
+                print(f"[temizlik] {nm}: {'KABUL' if dec['accepted'] else 'GERI ALINDI'} ({dec['reason']}) | {ev_cur['psnr_db']} -> {ev_new['psnr_db']} dB | delik %{ev_cur['hole_pct']} -> %{ev_new['hole_pct']} | {st['out_gaussians']:,} splat")
+                if dec["accepted"]:
+                    shutil.copy2(tmp_ply, clean_ply_path)
+                    prune_stats, ev_cur = st, ev_new
+            tmp_ply.unlink(missing_ok=True)
+            prune_stats = {**(prune_stats or {"out_mb": round(clean_ply_path.stat().st_size / 1048576, 2), "removed_pct": 0.0}), "stages": stages, "shipped_eval": ev_cur}
         except Exception as exc:
-            print(f"[prune] atlandi: {exc}")
+            if clean_ply_path.exists():
+                shutil.copy2(ply_path, clean_ply_path)
+            print(f"[temizlik] atlandi, ham model korunuyor: {exc}")
 
     # Quick honest eval: uses REFINED pose_opt viewmats when active so PSNR/preview never show fake drift!
-    train_psnrs, test_psnrs, test_ssims, clean_psnrs = [], [], [], []
+    train_psnrs, test_psnrs, test_ssims, test_fit = [], [], [], []
     gt_lumas, pred_lumas = [], []
     eval_set = set(eval_idx)
     with torch.no_grad():
         colors = torch.cat([params["sh0"], params["shN"]], 1)
         opac_sig = torch.sigmoid(params["opacities"])
         sc_exp = torch.exp(params["scales"])
-        med_sc_t = sc_exp.max(dim=1).values.median()
-        keep_mask = (opac_sig >= eff_prune_op) & (sc_exp.max(dim=1).values <= med_sc_t * 18.0)
         for i in range(n_img):
             gt = gt_all[i].float()[None] / 255.0
             vm_ev = apply_pose_delta(viewmats_t[i], delta_rot, delta_trans, i, scene_scale)[None] if pose_opt is not None else viewmats_t[i : i + 1]
@@ -1258,7 +1300,7 @@ def train(args) -> None:
                 means=params["means"], quats=params["quats"], scales=sc_exp,
                 opacities=opac_sig, colors=colors,
                 viewmats=vm_ev, Ks=Ks_t[i : i + 1],
-                width=gt.shape[2], height=gt.shape[1], sh_degree=args.sh_degree, packed=False,
+                width=gt.shape[2], height=gt.shape[1], sh_degree=args.sh_degree, packed=False, near_plane=0.05,
             )
             p_rgb = r[..., :3].clamp(0, 1)
             gt_lumas.append(float(gt.mean().item()))
@@ -1267,16 +1309,10 @@ def train(args) -> None:
             if i in eval_set:
                 test_psnrs.append(pv)
                 test_ssims.append(float(ssim(p_rgb.permute(0, 3, 1, 2), gt.permute(0, 3, 1, 2))))
+                gn = ((p_rgb * gt).sum((0, 1, 2)) / (p_rgb * p_rgb).sum((0, 1, 2)).clamp_min(1e-6)).clamp(0.8, 1.25)
+                test_fit.append(-10 * math.log10(max(float(torch.mean(((p_rgb * gn).clamp(0, 1) - gt) ** 2)), 1e-10)))
             else:
                 train_psnrs.append(pv)
-            if keep_mask.any() and i % 4 == 0:
-                rc, _, _ = rasterization(
-                    means=params["means"][keep_mask], quats=params["quats"][keep_mask], scales=sc_exp[keep_mask],
-                    opacities=opac_sig[keep_mask], colors=colors[keep_mask],
-                    viewmats=vm_ev, Ks=Ks_t[i : i + 1],
-                    width=gt.shape[2], height=gt.shape[1], sh_degree=args.sh_degree, packed=False,
-                )
-                clean_psnrs.append(-10 * math.log10(max(float(torch.mean((rc[..., :3].clamp(0, 1) - gt) ** 2)), 1e-10)))
             if i == (eval_idx[len(eval_idx) // 2] if eval_idx else n_img // 2):
                 prev = (p_rgb[0].cpu().numpy() * 255).astype(np.uint8)
                 side = np.concatenate([images[i], prev], axis=1)
@@ -1320,7 +1356,11 @@ def train(args) -> None:
         "train_psnr_db": round(float(np.mean(train_psnrs)), 2) if train_psnrs else None,
         "test_psnr_db": round(float(np.mean(test_psnrs)), 2) if test_psnrs else None,
         "test_ssim": round(float(np.mean(test_ssims)), 4) if test_ssims else None,
-        "clean_psnr_db": round(float(np.mean(clean_psnrs)), 2) if clean_psnrs else None,
+        "test_psnr_exposure_fit_db": round(float(np.mean(test_fit)), 2) if test_fit else None,
+        "clean_psnr_db": prune_stats["shipped_eval"]["psnr_db"] if prune_stats else None,
+        "clean_hole_pct": prune_stats["shipped_eval"]["hole_pct"] if prune_stats else None,
+        "opacity_p50": round(float(opac_sig.median()), 3),
+        "solid_pct": round(100.0 * float((opac_sig >= 0.5).float().mean()), 1),
         "train_sec": round(time.perf_counter() - t0, 1),
         "ply": str(ply_path),
         "ply_mb": round(ply_path.stat().st_size / 1048576, 2),
@@ -1353,6 +1393,9 @@ def main() -> None:
     ap.add_argument("--mode", choices=["3dgs", "2dgs"], default="3dgs", help="3dgs (surfel duzlestirmeli) veya 2dgs (native gsplat 2DGS + distort/normal loss)")
     ap.add_argument("--scale-reg", type=float, default=0.01, help="Sivri igne ve sismis bulut azaltma katsayisi")
     ap.add_argument("--aniso-reg", type=float, default=0.005, help="Igne/cubuk Gaussian oranti cezasi (space>6.5, object>5.0)")
+    ap.add_argument("--aniso-mode", choices=["needle", "flat"], default="needle", help="needle=en uzun/orta eksen (duvar diskleri serbest), flat=eski en uzun/en kisa")
+    ap.add_argument("--near-switch", type=float, default=0.0, help="Egitimin bu oranina kadar kameraya cok yakin pus cizilmez (eski davranis: 1). 0 = hep izleyicideki gibi ciz, gizli pus kalmasin")
+    ap.add_argument("--opacity-reg", type=float, default=0.0015, help="MCMC opaklik L1 agirligi (v6.6: 0.01 modeli hayalete cevirdi)")
     ap.add_argument("--aniso-cap", type=float, default=0.0, help="0=otomatik (space 6.5 / object 5.0), LLM yonetmen icin acik sinir")
     ap.add_argument("--flat-surfel-reg", type=float, default=0.0025, help="3D bulutlari duvar-duzlemi 2D diskine incelten dengeli ceza")
     ap.add_argument("--flat-wall-reg", type=float, default=0.015, help="Duz duvarlarda 2. derece ters-derinlik duzlestirme cezasi")

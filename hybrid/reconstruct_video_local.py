@@ -323,6 +323,7 @@ def main() -> None:
     parser.add_argument("session_dir", type=Path)
     parser.add_argument("--frames", type=int, default=96)
     parser.add_argument("--max-side", type=int, default=1600)
+    parser.add_argument("--photo-side", type=int, default=0, help="Hizalamadan sonra egitime verilecek fotograf boyu (0=--max-side ile ayni)")
     parser.add_argument("--out-subdir", default="recon_3d", help="Alt cikti klasoru (or. recon_3d_v2)")
     parser.add_argument("--fresh", action="store_true", help="Mevcut kareleri yoksay ve videodan yeniden cikar")
     parser.add_argument("--floor-to-ceiling-m", type=float, default=0.0, help="Gercek oda yuksekligi (m) ile otomatik metrik olcekleme")
@@ -367,6 +368,8 @@ def main() -> None:
     vid_meta = vids_meta[0] if vids_meta else (photo_meta_list[0] if photo_meta_list else {})
     intr = vid_meta.get("intrinsics") or {}
 
+    intr_by_file = {Path(str(pm.get("path") or pm.get("nativeFile") or "")).name: (pm.get("intrinsics") or {}) for pm in photo_meta_list}
+    frame_meta: dict[str, dict] = {}
     work = sdir / args.out_subdir
     img_dir = work / "images"
     sparse_raw = work / "sparse_raw"
@@ -384,8 +387,11 @@ def main() -> None:
     imu_stats = None
     single_vid_imu_csv: Path | None = None
     single_vid_times: list[float] = []
+    photo_src: dict[str, Path] = {}
     existing_frames = sorted(p for p in img_dir.iterdir() if p.suffix.lower() in {".jpg", ".jpeg", ".png"}) if img_dir.exists() else []
-    if len(existing_frames) >= 24 and not args.fresh:
+    # Frames swapped for finer ones by --photo-side are for training; matching starts again from the originals
+    reusable = len(existing_frames) >= 24 and all(max(cv2.imread(str(p)).shape[:2]) <= args.max_side for p in existing_frames[:1])
+    if reusable and not args.fresh:
         print(f"[1/5] Mevcut {len(existing_frames)} keskin kare yeniden kullanılıyor (bulanık olanlar eleniyor)...")
         kept = []
         shs = []
@@ -398,6 +404,8 @@ def main() -> None:
                 kept.append(p)
                 shs.append(sh)
         frames = kept
+        fm_p = work / "frame_lenses.json"
+        frame_meta = json.loads(fm_p.read_text(encoding="utf-8")) if fm_p.is_file() else {}
         if shs:
             print(f"      Temiz kare: {len(frames)}/{len(existing_frames)} | Medyan netlik: {np.median(shs):.1f} (min {min(shs):.1f}, max {max(shs):.1f})")
         else:
@@ -429,6 +437,7 @@ def main() -> None:
                     dst_p = img_dir / dst_nm
                     shutil.move(str(p), str(dst_p))
                     frames.append(dst_p)
+                    frame_meta[dst_p.name] = {"lens": f"video{vi}", **{k: v for k, v in (vm.get("intrinsics") or {}).items() if k != "lens"}, "width": vm.get("width") or (vm.get("intrinsics") or {}).get("width"), "height": vm.get("height") or (vm.get("intrinsics") or {}).get("height")}
                 shutil.rmtree(tmp_dir, ignore_errors=True)
             if imu_list:
                 imu_stats = imu_list[0] if len(imu_list) == 1 else {"videos": imu_list}
@@ -445,41 +454,47 @@ def main() -> None:
                 dst_p = img_dir / f"photo_{pi:04d}.jpg"
                 cv2.imwrite(str(dst_p), im, [cv2.IMWRITE_JPEG_QUALITY, 95])
                 frames.append(dst_p)
+                frame_meta[dst_p.name] = intr_by_file.get(p.name) or {}
+                photo_src[dst_p.name] = p
+        (work / "frame_lenses.json").write_text(json.dumps(frame_meta, ensure_ascii=False), encoding="utf-8")
     if len(frames) < 4:
         raise RuntimeError(f"3D icin en az 4 temiz kare gerekli, bulunan: {len(frames)}")
     sample_im = cv2.imread(str(frames[0]))
     H, W = sample_im.shape[:2]
-    all_sizes = set()
+    sizes = {}
     for p in frames:
         _im = cv2.imread(str(p))
         if _im is not None:
-            all_sizes.add(_im.shape[:2])
-    multi_cam = len(all_sizes) > 1 or (bool(vids_meta) and bool(cluster_photos))
-    cam_model_name = "SIMPLE_RADIAL" if multi_cam else "OPENCV"
+            sizes[p.name] = (_im.shape[1], _im.shape[0])
+    frames = [p for p in frames if p.name in sizes]
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from lens_groups import group_frames_by_lens, upscale_solved_photos
 
-    # Exact square-pixel focal length prior scaled to extracted keyframe size!
-    orig_max = max(vid_meta.get("width", intr.get("width", W)), vid_meta.get("height", intr.get("height", H)))
-    f_prior = float(intr.get("fxPx") or 0.0)
-    if not multi_cam and f_prior > 0 and orig_max > 0:
-        f_init = f_prior * (max(W, H) / orig_max)
-    else:
-        f_init = 0.85 * max(W, H)
-    print(f"[2/5] Kare sayisi: {len(frames)} | Boyut: {W}×{H} ({len(all_sizes)} farkli) | model={cam_model_name} | prior={f_init:.1f} px")
+    groups = group_frames_by_lens([p.name for p in frames], sizes, frame_meta)
+    multi_cam = len(groups) > 1
+    cam_model_name = "OPENCV"
+    print(f"[2/5] Kare sayisi: {len(frames)} | {len(groups)} lens grubu | model={cam_model_name}")
+    for key, g in groups.items():
+        print(f"      {key[0]} f={key[1]}mm {g['size'][0]}x{g['size'][1]}: {len(g['names'])} kare | f0={g['f_init']:.1f} px{' (telefon verisi)' if g['has_prior'] else ' (tahmin)'}")
 
-    # 2) Pre-create SQLite DB (required by pycolmap 4.2.1!) and import images
+    # 2) Pre-create SQLite DB (required by pycolmap 4.2.1!) and import images, one shared camera per lens group
     db_init = pc.Database.open(str(db_path))
     db_init.close()
     cam_opts = pc.ImageReaderOptions()
-    cam_opts.camera_model = cam_model_name
-    cam_mode = pc.CameraMode.AUTO if multi_cam else pc.CameraMode.SINGLE
-    pc.import_images(str(db_path), str(img_dir), camera_mode=cam_mode, image_names=[p.name for p in frames], options=cam_opts)
+    for g in groups.values():
+        # Too few photos cannot support 8 lens parameters
+        g["model"] = "OPENCV" if len(g["names"]) >= 15 or not multi_cam else "SIMPLE_RADIAL"
+        cam_opts.camera_model = g["model"]
+        pc.import_images(str(db_path), str(img_dir), camera_mode=pc.CameraMode.SINGLE, image_names=g["names"], options=cam_opts)
 
     db = pc.Database.open(str(db_path))
-    if not multi_cam:
-        for cam in db.read_all_cameras():
-            if cam.width == W and cam.height == H:
-                cam.params = np.array([f_init, f_init, W * 0.5, H * 0.5, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
-                db.write_camera(cam)
+    cam_of = {im.name: im.camera_id for im in db.read_all_images()}
+    for g in groups.values():
+        cam = db.read_camera(cam_of[g["names"][0]])
+        w_g, h_g, f_g = g["size"][0], g["size"][1], g["f_init"]
+        cam.params = np.array([f_g, w_g * 0.5, h_g * 0.5, 0.0] if g["model"] == "SIMPLE_RADIAL" else [f_g, f_g, w_g * 0.5, h_g * 0.5, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
+        cam.has_prior_focal_length = bool(g["has_prior"])
+        db.update_camera(cam)  # write_camera() would add a second, unused camera and lose the phone's focal length
     name_to_id = {im.name: im.image_id for im in db.read_all_images()}
 
     # 3) Full-res GPU ALIKED + LightGlue
@@ -671,6 +686,9 @@ def main() -> None:
     errs = np.array([p.error for p in rec.points3D.values()])
     final_cam = rec.camera(rec.image(reg_ids[0]).camera_id)
 
+    if args.photo_side > args.max_side and photo_src:
+        n_hi = upscale_solved_photos(rec, img_dir, photo_src, args.photo_side)
+        print(f"      Egitim icin {n_hi} fotograf {args.photo_side} px'e cikarildi (hizalama {args.max_side} px'te yapildi)")
     rec.write(str(sparse_fused))
     rec.write_text(str(sparse_fused))
     ply_path = work / "room_points.ply"
@@ -717,6 +735,7 @@ def main() -> None:
         "reproj_median_px": round(float(np.median(errs)), 4),
         "reproj_p95_px": round(float(np.percentile(errs, 95)), 4),
         "camera_model": cam_model_name,
+        "lens_groups": [{"lens": k[0], "focal_mm": k[1], "size": list(g["size"]), "frames": len(g["names"]), "f_init_px": round(g["f_init"], 1), "phone_prior": g["has_prior"]} for k, g in groups.items()],
         "camera_params": [round(float(x), 5) for x in final_cam.params.tolist()],
         "camera_model_select": cam_select_info,
         "imu_stats": imu_stats,

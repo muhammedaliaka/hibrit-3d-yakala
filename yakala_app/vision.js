@@ -12,6 +12,18 @@ window.VisionAnalyzer = (() => {
   workCanvas.width = W;
   workCanvas.height = H;
   const ctx = workCanvas.getContext('2d', { willReadFrequently: true });
+  const TEXTURE_GAIN = 4;
+
+  function lumaStats(gray, cb, cr) {
+    let dark = 0, bright = 0, sum = 0;
+    for (let i = 0; i < gray.length; i++) {
+      const g = gray[i];
+      sum += g;
+      if (g < 18) dark++;
+      else if (g > 242) bright++;
+    }
+    return { gray, cb, cr, mean: sum / gray.length, darkRatio: dark / gray.length, brightRatio: bright / gray.length };
+  }
 
   function extractFrame(source) {
     ctx.drawImage(source, 0, 0, W, H);
@@ -19,20 +31,80 @@ window.VisionAnalyzer = (() => {
     const gray = new Float32Array(W * H);
     const cb = new Float32Array(W * H);
     const cr = new Float32Array(W * H);
-    let dark = 0;
-    let bright = 0;
-    let sum = 0;
     for (let i = 0, p = 0; i < gray.length; i++, p += 4) {
       const r = data[p], gr = data[p + 1], b = data[p + 2];
-      const g = 0.299 * r + 0.587 * gr + 0.114 * b;
-      gray[i] = g;
+      gray[i] = 0.299 * r + 0.587 * gr + 0.114 * b;
       cb[i] = -0.1687 * r - 0.3313 * gr + 0.5 * b;
       cr[i] = 0.5 * r - 0.4187 * gr - 0.0813 * b;
-      sum += g;
-      if (g < 18) dark++;
-      else if (g > 242) bright++;
     }
-    return { gray, cb, cr, data, mean: sum / gray.length, darkRatio: dark / gray.length, brightRatio: bright / gray.length };
+    return lumaStats(gray, cb, cr);
+  }
+
+  // Live frame from the APK: 160x120 planar Y, Cb, Cr bytes, already upright.
+  function extractPlanes(bytes) {
+    const n = W * H;
+    const gray = new Float32Array(n), cb = new Float32Array(n), cr = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      gray[i] = bytes[i];
+      cb[i] = bytes[n + i] - 128;
+      cr[i] = bytes[2 * n + i] - 128;
+    }
+    return lumaStats(gray, cb, cr);
+  }
+
+  /* Hand in front of the lens: a smooth skin-coloured blob that touches the bottom edge and differs clearly from
+   * what surrounds it. Warm walls fail the contrast test, lamps fail brightness, brass and yellow fail the Cb limit. */
+  function findHandBlob(gray, cb, cr) {
+    const n = W * H;
+    const seen = new Uint8Array(n);
+    const skin = i => gray[i] > 50 && cr[i] >= 15 && cr[i] <= 48 && cb[i] <= -3 && cb[i] >= -52
+      && 1.402 * cr[i] - 1.772 * cb[i] > 18;
+    const stack = [];
+    let found = null;
+    for (let x0 = 0; x0 < W; x0++) {
+      const s0 = (H - 1) * W + x0;
+      if (seen[s0] || !skin(s0)) continue;
+      const cells = [];
+      stack.push(s0);
+      seen[s0] = 1;
+      while (stack.length) {
+        const i = stack.pop();
+        cells.push(i);
+        const x = i % W, y = (i - x) / W;
+        if (x > 0 && !seen[i - 1] && skin(i - 1)) { seen[i - 1] = 1; stack.push(i - 1); }
+        if (x < W - 1 && !seen[i + 1] && skin(i + 1)) { seen[i + 1] = 1; stack.push(i + 1); }
+        if (y > 0 && !seen[i - W] && skin(i - W)) { seen[i - W] = 1; stack.push(i - W); }
+        if (y < H - 1 && !seen[i + W] && skin(i + W)) { seen[i + W] = 1; stack.push(i + W); }
+      }
+      if (cells.length < 60) continue;
+      const inside = new Uint8Array(n);
+      let bottom = 0, sCr = 0, sCb = 0, sY = 0, grad = 0, gn = 0;
+      for (const i of cells) {
+        inside[i] = 1;
+        if (i >= (H - 1) * W) bottom++;
+        sCr += cr[i]; sCb += cb[i]; sY += gray[i];
+      }
+      let ringCr = 0, rn = 0;
+      for (const i of cells) {
+        const x = i % W, y = (i - x) / W;
+        if (x > 0 && x < W - 1 && y > 0 && y < H - 1 && inside[i - 1] && inside[i + 1] && inside[i - W] && inside[i + W]) {
+          grad += (Math.abs(gray[i + 1] - gray[i - 1]) + Math.abs(gray[i + W] - gray[i - W])) / 2;
+          gn++;
+          continue;
+        }
+        for (const [dx, dy] of [[-3, 0], [3, 0], [0, -3], [0, 3]]) {
+          const nx = x + dx, ny = y + dy;
+          if (nx < 0 || ny < 0 || nx >= W || ny >= H || inside[ny * W + nx]) continue;
+          ringCr += cr[ny * W + nx];
+          rn++;
+        }
+      }
+      const a = cells.length;
+      const contrast = rn ? sCr / a - ringCr / rn : 0;
+      const hit = bottom >= 12 && contrast >= 9 && sCb / a >= -39 && sY / a <= 205 && (!gn || grad / gn <= 8);
+      if (hit && (!found || a > found.area)) found = { area: a, share: a / n, contrast };
+    }
+    return found;
   }
 
   function laplacianStats(gray) {
@@ -110,7 +182,11 @@ window.VisionAnalyzer = (() => {
     }
     const inv = 1 / Math.sqrt(norm + 1e-8);
     for (let i = 0; i < vec.length; i++) vec[i] *= inv;
-    return { vec, grid, pw, ph, ch: 5 };
+    // Mean gradient in real grey levels, taken before normalisation: a blank wall must stay near zero.
+    let rawGrad = 0;
+    for (let i = 0; i < cells; i++) rawGrad += Math.hypot(vec[cells + i], vec[2 * cells + i]);
+    rawGrad = rawGrad * Math.sqrt(norm + 1e-8) / cells;
+    return { vec, grid, pw, ph, ch: 5, rawGrad };
   }
 
   function cosine(a, b) {
@@ -158,7 +234,14 @@ window.VisionAnalyzer = (() => {
   }
 
   function analyzeFrame(source) {
-    const { gray, cb, cr, data, mean, darkRatio, brightRatio } = extractFrame(source);
+    return analyzeChannels(extractFrame(source));
+  }
+
+  function analyzePlanes(bytes) {
+    return analyzeChannels(extractPlanes(bytes));
+  }
+
+  function analyzeChannels({ gray, cb, cr, mean, darkRatio, brightRatio }) {
     const lap = laplacianStats(gray);
     const sharpness = lap.variance;
     const desc = buildPatchDescriptor(gray, cb, cr);
@@ -167,44 +250,12 @@ window.VisionAnalyzer = (() => {
     if (darkRatio > 0.45 || mean < 38) exposureLabel = 'dark';
     else if (brightRatio > 0.35 || mean > 218) exposureLabel = 'bright';
 
-    // Texture richness check from signed gradient channels (flags blank white/beige corridor walls!)
-    const cells = desc.pw * desc.ph;
-    let gradSum = 0;
-    for (let i = 0; i < cells; i++) {
-      gradSum += Math.hypot(desc.vec[cells + i], desc.vec[2 * cells + i]);
-    }
-    const textureScore = Math.min(100, Math.round(gradSum * 5.2));
+    const textureScore = Math.min(100, Math.round(desc.rawGrad * TEXTURE_GAIN));
     // Directional streak blur detection (forward corridor walk / fast pan smear!)
     const motionBlur = sharpness < 140 && lap.motionAniso > 0.46 && lap.dirRatio < 0.37 && textureScore >= 14;
 
-    // Bottom-edge finger/case occluder check (tight skin chroma spread avoids false alarms on wooden floors!)
-    const yBand = Math.floor(H * 0.84);
-    let skinPixels = 0, bandTotal = 0, crSum = 0, crSq = 0;
-    for (let y = yBand; y < H; y++) {
-      for (let x = 0; x < W; x++) {
-        const idx = y * W + x;
-        const lum = gray[idx], cbi = cb[idx] + 128, cri = cr[idx] + 128;
-        const r = data[idx * 4], b = data[idx * 4 + 2];
-        bandTotal++;
-        if (lum > 65 && cri >= 135 && cri <= 173 && cbi >= 80 && cbi <= 126 && r > b + 14) {
-          skinPixels++;
-          crSum += cri;
-          crSq += cri * cri;
-        }
-      }
-    }
-    const fingerRatio = skinPixels / Math.max(1, bandTotal);
-    const crStd = skinPixels > 10 ? Math.sqrt(Math.max(0, crSq / skinPixels - (crSum / skinPixels) ** 2)) : 99;
-    let bottomGrad = 0, bn = 0;
-    for (let y = Math.floor(H * 0.85); y < H - 1; y++) {
-      for (let x = 1; x < W - 1; x++) {
-        const i = y * W + x;
-        bottomGrad += Math.abs(gray[i + 1] - gray[i - 1]) + Math.abs(gray[i + W] - gray[i - W]);
-        bn++;
-      }
-    }
-    const bottomSharp = bn ? bottomGrad / bn : 50;
-    const fingerAlert = fingerRatio > 0.36 && crStd < 11.5 && bottomSharp < 14;
+    const hand = findHandBlob(gray, cb, cr);
+    const fingerAlert = Boolean(hand);
 
     // Fast 3x3 quadrant brightness scan (<0.1ms on 160x120) — flags local pitch-dark corners/doorways!
     const qNames = [
@@ -249,7 +300,7 @@ window.VisionAnalyzer = (() => {
       textureScore,
       lowTextureWall: textureScore < 18,
       fingerAlert,
-      fingerRatio: Number(fingerRatio.toFixed(2)),
+      fingerRatio: hand ? Number(hand.share.toFixed(3)) : 0,
       worstQuad,
       desc: Array.from(desc.vec),
       pw: desc.pw,
@@ -328,5 +379,5 @@ window.VisionAnalyzer = (() => {
     return { level: 'danger', label: `Küme kopuk (%${Math.round(bestIntra * 100)}) — önceki açıya dön!`, bestIntra, bestBridge: null };
   }
 
-  return { analyzeFrame, compareDescriptors, assessClusterCompatibility, estimateParallaxHint };
+  return { analyzeFrame, analyzePlanes, compareDescriptors, assessClusterCompatibility, estimateParallaxHint };
 })();

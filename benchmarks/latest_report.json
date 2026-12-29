@@ -2,7 +2,7 @@
   {
     "check": "py_compile",
     "ok": true,
-    "detail": "48 Python files"
+    "detail": "54 Python files"
   },
   {
     "check": "colab_notebooks",
@@ -12,7 +12,7 @@
   {
     "check": "js_syntax",
     "ok": true,
-    "detail": "4 JS files"
+    "detail": "6 JS files"
   },
   {
     "check": "metric_scale_ransac",
@@ -67,7 +67,7 @@
   {
     "check": "floorplan_svg",
     "ok": true,
-    "detail": "4.08x3.11 m (12.7 m2), 3.5 KB"
+    "detail": "4.0x3.0 m (12.0 m2), 3.3 KB"
   },
   {
     "check": "equirect_split_360",
@@ -87,7 +87,7 @@
   {
     "check": "v5_virtual_museum",
     "ok": true,
-    "detail": "5/5 snapped, 25 glossary, minimap=154 pts, offline=0.17 MB, museum JS+matte CSS OK"
+    "detail": "5/5 snapped, 25 glossary, minimap=154 pts, offline=0.19 MB, museum JS+matte CSS OK"
   },
   {
     "check": "v51_mesh_lod_and_proposer",
@@ -97,7 +97,7 @@
   {
     "check": "v52_campus_quiz_and_2d_fallback",
     "ok": true,
-    "detail": "quiz=5/5 grounded, 2-room campus=0.2 MB (bidirectional portals), 2D Plan fallback + Colab synced"
+    "detail": "quiz=5/5 grounded, 2-room campus=0.23 MB (bidirectional portals), 2D Plan fallback + Colab synced"
   },
   {
     "check": "v53_audit_regression_guards",
@@ -107,7 +107,7 @@
   {
     "check": "v54_glossary_and_booklet",
     "ok": true,
-    "detail": "glossary=48 terms, A4 booklet=39.5 KB (SVG map + quiz key), timeline + print UI OK"
+    "detail": "glossary=48 terms, A4 booklet=30.9 KB (SVG map + quiz key), timeline + print UI OK"
   },
   {
     "check": "v55_pano_depth_align",
@@ -142,7 +142,7 @@
   {
     "check": "v62_supersplat_z180_convention_and_spikes",
     "ok": true,
-    "detail": "target_frame=ydown cancels SuperSplat Z=180° (det=+1, floor Y=0, ceil +2.7), needle spikes tamed (40/40, max aniso=8.00), SH_rest<=0.28, train_3dgs min_scale floor"
+    "detail": "target_frame=ydown cancels SuperSplat Z=180° (det=+1, floor Y=0, ceil +2.7), razor-thin disks thickened (40/40, max aniso=8.00), SH_rest<=0.28, train_3dgs min_scale floor"
   },
   {
     "check": "v63_scene_context_llm_director_mem_orchestrator",
@@ -153,5 +153,195 @@
     "check": "v64_internvl35_14b_hf_and_gap_fixes",
     "ok": true,
     "detail": "InternVL3_5-14B-HF (AutoModelForImageTextToText) + Qwen3-14B fallback, critic retry_patch clamped, true image-plane roll check, HF Drive cache, PC director badge"
+  },
+  {
+    "check": "v68_cekim bos duvar dokusuz, desenli duvar dokulu",
+    "ok": true,
+    "detail": "{\"blank\": 0, \"warm\": 0, \"wall\": 100}"
+  },
+  {
+    "check": "v68_cekim el uyarisi yalniz elde",
+    "ok": true,
+    "detail": "{\"a\": false, \"b\": false, \"a_turned\": false, \"other\": false, \"blank\": false, \"warm_wall\": false}"
+  },
+  {
+    "check": "v68_cekim canli YUV karesi fotografla ayni olculuyor",
+    "ok": true,
+    "detail": "{\"score\": 0.999990783609673, \"texture\": 0}"
+  },
+  {
+    "check": "v68_cekim eslestirici ortak yuzeyi buluyor, yabanciyi baglamiyor",
+    "ok": true,
+    "detail": "{\"step\": 191, \"turned\": 323, \"other\": 3, \"blank\": 0}"
+  },
+  {
+    "check": "v68_cekim kabul/ret kapisi (duz tavan bulanik sayilmaz)",
+    "ok": true,
+    "detail": "21 durum"
+  },
+  {
+    "check": "v68_cekim iki retten sonra saklama hakki, yer/lens degisince sifirlanir",
+    "ok": true,
+    "detail": "{\"first\": false, \"second\": true, \"moved\": false, \"lens\": false}"
+  },
+  {
+    "check": "v68_cekim ortusme - ters yone bakan, baska lens ve kopuk kare sayilmaz",
+    "ok": true,
+    "detail": "{\"near\": 188, \"facingAway\": 0, \"otherLens\": null, \"unlinked\": 5}"
+  },
+  {
+    "check": "v68_cekim kopuk kare kopru fotografla baglanir",
+    "ok": true,
+    "detail": "{\"freed\": 1, \"now\": false, \"still\": 0}"
+  },
+  {
+    "check": "v68_cekim kapsama egime gore duzeltilir ve eksikleri soyler",
+    "ok": true,
+    "detail": "{\"leaning\": 1, \"up\": 0, \"down\": 2, \"full\": 36, \"fullGaps\": 0, \"part\": [\"Tavan hiç çekilmedi\", \"Zemin: arka, sol taraf eksik\"], \"forced\": {\"rows\": [0, 0, 0], \"strong\": 0, \"weak\": 12"
+  },
+  {
+    "check": "v68_cekim yerinde donus uyarisi",
+    "ok": true,
+    "detail": "{\"still\": true, \"stepped\": false, \"small\": false}"
+  },
+  {
+    "check": "v68_cekim lens sirasi - once genis, sonra ana lens",
+    "ok": true,
+    "detail": "{\"early\": \"ultra\", \"detail\": \"wide\", \"noUltra\": true, \"done\": true, \"passes\": \"skeleton,detail,skeleton,object\"}"
+  },
+  {
+    "check": "v68_cekim tek seferde tek yonerge, oncelik sirali",
+    "ok": true,
+    "detail": "{\"calm\": null, \"all\": \"Çok hızlı dönüyorsun. Dur, yavaşla.\", \"person\": \"Kadrajda biri var. Çıkmasını bekle.\", \"spin\": \"Yerinde dönüyorsun. Bir adım yana kay, sonra çek.\", \"wall\": \""
+  },
+  {
+    "check": "v68_cekim tarayici yon acilari",
+    "ok": true,
+    "detail": "[0, 0, 90, 35, -40]"
+  },
+  {
+    "check": "v68_cekim surum ve cevrimdisi dosya listesi tutarli",
+    "ok": true,
+    "detail": "vision.js, matcher.js, capture_logic.js, zip.js, app.js"
+  },
+  {
+    "check": "v68_cekim odak asla dondurulmuyor, seri cekimde kare dusmuyor",
+    "ok": true,
+    "detail": "AF acik, ImageReader = seri + 2"
+  },
+  {
+    "check": "v68_cekim video isigi izler - foto kilidi kayda tasinmaz",
+    "ok": true,
+    "detail": "yalniz renk kilitli"
+  },
+  {
+    "check": "v68_cekim Java pozlama plani",
+    "ok": true,
+    "detail": "{\"dim\": \"10.00 1200 0.77 false 0.00 manual\", \"bright\": \"2.00 100 0.15 false 0.00 manual\", \"fast\": \"4.88 2458 1.50 false 0.00 manual\", \"tele\": \"4.77 2513 1.50 false 0.00 manual\", \"d"
+  },
+  {
+    "check": "v68_cekim Java jiroskop yalniz pozlama anini sayiyor",
+    "ok": true,
+    "detail": "{\"gyroBefore\": \"0.0\", \"gyroDuring\": \"2.0000000101204756\", \"gyroRolling\": \"1.000000005060238\", \"gyroMissing\": \"-1.0\"}"
+  },
+  {
+    "check": "v68_cekim Java tam cozunurluk netlik",
+    "ok": true,
+    "detail": "{\"sharp\": [496.0, 3.12, 3.15, 30.15, 3.12, 4.55], \"soft\": [519.0, 8.95, 9.19, 10.83, 8.92, 8.97], \"smear\": [516.0, 3.12, 3.18, 26.64, 3.12, 21.43], \"plain\": [0.0, 0.0, 0.0, 0.0, 0."
+  },
+  {
+    "check": "v68_cekim Java en net kare secimi",
+    "ok": true,
+    "detail": "2 1 2 / 4 5 6"
+  },
+  {
+    "check": "v68_cekim Java isik kilidi, bolge ve adim",
+    "ok": true,
+    "detail": "kilit karesi 31, bolge false false false true, adim 0 6"
+  },
+  {
+    "check": "v68_cekim Java canli kare, yon ve odak uzakligi",
+    "ok": true,
+    "detail": "200 60 100 160 / 0 0 0 0 40 / 3333 3400 3333"
+  },
+  {
+    "check": "v68_museum_text",
+    "ok": true,
+    "detail": "3 özet cümle ortasında kesilmiyor, sözlük 6 yanlış eşleşmeyi eliyor, 7 doğruyu buluyor"
+  },
+  {
+    "check": "v68_museum_old_browser",
+    "ok": true,
+    "detail": "2017 sonrası sözdizimi/CSS yok; ana betik çalışmazsa sade sayfa eserleri ve boşlukları gösteriyor"
+  },
+  {
+    "check": "v68_museum_no_invented_content",
+    "ok": true,
+    "detail": "gerçek oturumda 0/5 örnek eser, 5 taslak nokta, 2 oda geçişi yalnızca listede"
+  },
+  {
+    "check": "v68_museum_unseen_and_size",
+    "ok": true,
+    "detail": "1/2 boşluk 8 cm hatayla yerinde, yeri bilinmeyen yalnızca listede; SVG=harita=kitapçık 4.99x3.99 m (tahmini)"
+  },
+  {
+    "check": "v68_museum_splat",
+    "ok": true,
+    "detail": "ortak konum kanıtlandı (tarayıcı çözümü p95 3 mm), 18 cm kaymış ve raporsuz splat ayrı gösteriliyor, bozuk .ply sayfayı durdurmuyor"
+  },
+  {
+    "check": "v68_sh_rotates_with_scene",
+    "ok": true,
+    "detail": "renk hatasi 1.1e-07 (dondurulmezse 5.68)"
+  },
+  {
+    "check": "v68_quality_gate",
+    "ok": true,
+    "detail": "zararsiz temizlik kabul, silinen duvar reddedildi (fotografla uyum 14.02 dB dustu; delik orani %8.6 artti; en kotu karede 14.1 dB kayip)"
+  },
+  {
+    "check": "v68_audit_sees_missing_walls",
+    "ok": true,
+    "detail": "hava=75.0 ama genel=4.7"
+  },
+  {
+    "check": "v68_repair_keeps_walls",
+    "ok": true,
+    "detail": "6/6 buyuk duvar diski korundu, 1/1 gercek igne kisaltildi"
+  },
+  {
+    "check": "v68_prune_by_visible_weight",
+    "ok": true,
+    "detail": "yeni: 575 splat (duvar durdu), opaklik esigi: 200"
+  },
+  {
+    "check": "v68_track_gains",
+    "ok": true,
+    "detail": "nokta renk farki %11.31 -> %0.23"
+  },
+  {
+    "check": "v68_lens_groups",
+    "ok": true,
+    "detail": "3 grup: {'a': (719, True), 'b': (1075, True), 'c': (1360, False)}"
+  },
+  {
+    "check": "v68_critic_rejects_v66_case",
+    "ok": true,
+    "detail": "12.72 dB teslim -> RETRY 40/100 (eskiden PASS 85)"
+  },
+  {
+    "check": "v68_finer_training_photos",
+    "ok": true,
+    "detail": "160x120 -> 240x180, kamera ve noktalar ayni oranda"
+  },
+  {
+    "check": "v68_old_checkpoint_not_resumed",
+    "ok": true,
+    "detail": "ayni tarif surer; eski opaklik ayari / baska foto / baska poz sifirdan baslar"
+  },
+  {
+    "check": "v68_broken_weights_purged",
+    "ok": true,
+    "detail": "2 bozuk silindi, 1 saglam korundu"
   }
 ]

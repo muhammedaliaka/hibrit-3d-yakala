@@ -5,9 +5,11 @@ Fixes the exact defects observed in real indoor corridor 3DGS exports when opene
      (zero-length / NaN quaternions safely reset to identity [1, 0, 0, 0]).
   2. Negative / clipped SH0 colors (0.5 + C0*f_dc < 0 -> pitch-black walls/holes) -> clamped to [0, 1.02].
   3. Explosive higher-order SH spikes (||f_rest|| > max_sh_rest -> black/neon flashes on orbit) -> capped.
-  4. Extreme bloated scale blobs outside the room shell (e.g. clouds above blank ceiling) -> clamped to p99.5 * 1.25.
+  4. Absurd blobs only (longest axis > half the scene radius) -> clamped. The largest 1% of splats ARE the flat
+     walls and ceiling: clamping them at p99 cost 1.36 dB and opened holes on the 29 Dec corridor.
   5. Optional exact gravity-leveling & Y-up conversion for PlayCanvas/SuperSplat even when metric height is unknown
-     (passes scale_factor=1.0 so corridors NEVER open tilted 12 deg or upside-down!).
+     (passes scale_factor=1.0 so corridors NEVER open tilted 12 deg or upside-down!). View-dependent colour (SH)
+     is rotated together with the scene; the applied transform is returned so the result can be re-checked.
 
 Usage:
   python hybrid/repair_ply.py in.ply out.ply [--sparse sparse/0] [--yup] [--floor-to-ceiling-m 0.0]
@@ -185,24 +187,27 @@ def repair_ply(
             fr[hot] *= (max_sh_rest_norm / np.maximum(fr_n[hot], 1e-8))[:, None]
             arr[:, rest_cols] = fr.astype(np.float32)
 
-    # 4) Cap extreme bloated cloud axes (p99.0 * 1.15) AND tame razor-thin hair/needle spikes (anisotropy <= max_aniso_clamp)!
+    # 4) Cap absurd blobs, shorten true needles (longest/middle axis) and give razor-thin disks a minimum thickness
     n_capped_scale = 0
     n_tamed_needles = 0
+    n_thickened = 0
     sc_cols = [idx.get(k) for k in ("scale_0", "scale_1", "scale_2")]
     if cap_bloated_scales and all(c is not None for c in sc_cols):
         sc_log = arr[:, sc_cols].astype(np.float64)
-        sc_max = sc_log.max(axis=1)
-        cap_log = float(np.percentile(sc_max, 99.0)) + math.log(1.15)
+        pos = arr[:, [idx["x"], idx["y"], idx["z"]]].astype(np.float64)
+        scene_r = float(np.percentile(np.linalg.norm(pos - np.median(pos, axis=0), axis=1), 90))
+        cap_log = math.log(max(0.5 * scene_r, 1e-6))
         over = sc_log > cap_log
         n_capped_scale = int(over.any(axis=1).sum())
         if n_capped_scale:
             sc_log = np.minimum(sc_log, cap_log)
         if max_aniso_clamp > 1.0:
-            cur_max = sc_log.max(axis=1, keepdims=True)
-            floor_aniso = cur_max - math.log(max_aniso_clamp)
-            needle = sc_log < floor_aniso
-            n_tamed_needles = int(needle.any(axis=1).sum())
-            sc_log = np.maximum(sc_log, floor_aniso)
+            mid = np.median(sc_log, axis=1, keepdims=True)
+            n_tamed_needles = int((sc_log.max(axis=1, keepdims=True) > mid + math.log(max_aniso_clamp)).sum())
+            sc_log = np.minimum(sc_log, mid + math.log(max_aniso_clamp))
+            floor_thin = sc_log.max(axis=1, keepdims=True) - math.log(max_aniso_clamp)
+            n_thickened = int((sc_log < floor_thin).any(axis=1).sum())
+            sc_log = np.maximum(sc_log, floor_thin)
         if min_scale_ratio > 0:
             med_span = float(np.exp(np.median(sc_log.max(axis=1))))
             min_log = math.log(max(1e-6, med_span * min_scale_ratio * 20.0))
@@ -216,6 +221,7 @@ def repair_ply(
     leveled = False
     scale_applied = 1.0
     floor_info = None
+    transform = None
     eff_frame = target_frame if target_frame in ("yup", "ydown") else ("yup" if yup else "ydown")
     if yup and sparse_dir is not None and sparse_dir.is_dir():
         import pycolmap as pc
@@ -254,8 +260,8 @@ def repair_ply(
             tilt_deg = math.degrees(math.acos(max(-1.0, min(1.0, float(np.dot(up_v, target_up))))))
             xyz = (arr[:, ix].astype(np.float64) * s_fac) @ R_total.T
             pts_lvl = (pts * s_fac) @ R_total.T
-            xyz[:, 0] -= float(np.median(pts_lvl[:, 0]))
-            xyz[:, 2] -= float(np.median(pts_lvl[:, 2]))
+            shift = np.array([-float(np.median(pts_lvl[:, 0])), 0.0, -float(np.median(pts_lvl[:, 2]))])
+            xyz += shift
             floor_y = float(np.percentile(pts_lvl[:, 1], 2))
             if "opacity" in idx:
                 op = 1.0 / (1.0 + np.exp(-np.clip(arr[:, idx["opacity"]], -30.0, 30.0)))
@@ -266,6 +272,7 @@ def repair_ply(
                     floor_y = fy
                     floor_info = {**(floor_info or {}), "shift_y": round(-fy, 4), "rmse_cm": rmse_cm, "inliers": n_inl}
             xyz[:, 1] -= floor_y
+            shift[1] = -floor_y
 
             # Convert to SuperSplat/INRIA Y-down by applying proper right-handed R_z(180) = diag(-1, -1, +1)
             # When SuperSplat imports with default Rotation(0, 0, 180), R_z(180)*R_z(180) = I -> PERFECT Y-UP ON Y=0!
@@ -273,12 +280,18 @@ def repair_ply(
                 Rz180 = np.diag([-1.0, -1.0, 1.0])
                 R_out = Rz180 @ R_total
                 xyz = xyz @ Rz180.T
+                shift = Rz180 @ shift
             else:
                 R_out = R_total
 
             if all(c is not None for c in q_cols):
                 q_rot = rotmat_to_quat_wxyz(R_out)
                 arr[:, q_cols] = quat_left_mul_wxyz(q_rot, arr[:, q_cols].astype(np.float64))
+            if rest_cols:
+                from splat_render import rotate_sh_rest
+
+                arr[:, rest_cols] = rotate_sh_rest(arr[:, rest_cols], R_out)
+            transform = {"R": R_out.tolist(), "s": float(s_fac), "t": shift.tolist()}
             arr[:, ix] = xyz.astype(np.float32)
             if abs(s_fac - 1.0) > 1e-6 and all(c is not None for c in sc_cols):
                 arr[:, sc_cols] += math.log(s_fac)
@@ -296,11 +309,13 @@ def repair_ply(
         "sh_rest_spikes_capped": n_capped_sh,
         "bloated_scales_capped": n_capped_scale,
         "needle_spikes_tamed": n_tamed_needles,
+        "thin_disks_thickened": n_thickened,
         "gravity_leveled_yup": leveled and eff_frame == "yup",
         "target_frame": eff_frame,
         "tilt_corrected_deg": round(tilt_deg, 2),
         "scale_applied": scale_applied,
         "floor_ransac": floor_info,
+        "transform": transform,
         "in_mb": round(src_ply.stat().st_size / 1048576, 2),
         "out_mb": round(dst_ply.stat().st_size / 1048576, 2),
     }

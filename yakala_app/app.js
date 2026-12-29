@@ -2,6 +2,9 @@
 (() => {
   const DB_NAME = 'yakala3d_db_v1';
   const STORE = 'session';
+  const Vision = window.VisionAnalyzer;
+  const Matcher = window.FeatureMatcher;
+  const Logic = window.CaptureLogic;
 
   const state = {
     mode: 'photo', // 'photo' | 'video'
@@ -26,10 +29,16 @@
     pitchDeg: 0,
     alphaDeg: 0,
     gripMode: 'dikey',
-    ringFilled: new Array(12).fill(false),
-    domeFilled: [new Array(12).fill(0), new Array(12).fill(0), new Array(12).fill(0)], // 0=empty, 1=weak(amber), 2=strong(green)
-    tourEnabled: false,
+    aim: null, // live camera direction {az, elev, roll}
+    sweepGrid: Logic.emptyGrid(), // directions seen while recording video
+    coverage: { grid: Logic.emptyGrid(), skeleton: Logic.emptyGrid(), startAz: null }, // 0=empty, 1=weak, 2=covered
+    tourEnabled: true,
     prevLiveVision: null,
+    busy: false, // a photo is being taken or checked
+    tries: null, // consecutive rejected photos at one spot
+    pending: null, // rejected photo waiting for "keep" or "retake"
+    spin: null, // rotation without stepping aside
+    holdAlertUntil: 0,
     startAzimuthDeg: null,
     loopClosed: false,
     referenceScaleM: localStorage.getItem('yakala_ref_scale_m') || '',
@@ -74,7 +83,6 @@
   const domeGrid = $('domeGrid');
   const domeHint = $('domeHint');
   const DOME_ROWS = ['T', 'G', 'Z'];
-  const DOME_NAMES = ['Tavan', 'Göz', 'Zemin'];
   if (domeGrid) {
     for (let r = 0; r < 3; r++) {
       const lbl = document.createElement('div');
@@ -95,65 +103,73 @@
     return Math.abs(((a - b + 540) % 360) - 180);
   }
 
-  function updateDome(azDeg, pitchDeg, rotSpeed, tiltDeg, sharpVal = 60, texVal = 50) {
-    if (!domeGrid) return;
-    const row = pitchDeg > 18 ? 0 : (pitchDeg < -18 ? 2 : 1);
-    const sec = Math.floor((((azDeg % 360) + 360) % 360) / 30);
-    domeGrid.querySelectorAll('.ring-dot.cursor').forEach(el => el.classList.remove('cursor'));
-    const cur = domeGrid.querySelector(`[data-row="${row}"][data-sec="${sec}"]`);
-    if (cur) cur.classList.add('cursor');
-
-    // Quality-weighted fill: 2=strong (green), 1=weak (amber, never downgrades 2->1!)
-    const isStrong = rotSpeed < 30 && Math.abs(tiltDeg) < 18 && sharpVal >= 25 && texVal >= 16;
-    const isWeak = !isStrong && rotSpeed < 55 && Math.abs(tiltDeg) < 28;
-    const prevQ = state.domeFilled[row][sec];
-    if (isStrong && prevQ < 2) {
-      state.domeFilled[row][sec] = 2;
-      if (row === 1) state.ringFilled[sec] = true;
-      if (cur) { cur.classList.remove('weak'); cur.classList.add('filled'); }
-    } else if (isWeak && prevQ === 0) {
-      state.domeFilled[row][sec] = 1;
-      if (cur) cur.classList.add('weak');
-    }
-
-    let strong = 0, weak = 0, missing = '';
-    const rowCounts = [0, 0, 0];
-    for (let r = 0; r < 3; r++) {
-      for (let c = 0; c < 12; c++) {
-        if (state.domeFilled[r][c] === 2) { strong++; rowCounts[r]++; }
-        else if (state.domeFilled[r][c] === 1) weak++;
-        else if (!missing) missing = `${DOME_NAMES[r]} ${c * 30}° eksik`;
-      }
-    }
-    if (domeHint) {
-      const modeLbl = state.sceneType === 'object' ? 'nesne turu' : 'yön bölgesi';
-      domeHint.textContent = strong >= 36
-        ? `✅ 360° tüm yönler tamam! (36/36 ${modeLbl})`
-        : `${strong}/36 ${modeLbl} ✅${weak ? ` • ${weak} zayıf` : ''} • ${missing || 'sarıları tekrar geç'}`;
-    }
-    // Auto-advance guided room/object tour bar (dynamic shots — NO 36-photo cap!)
-    const tb = $('tourBar');
-    if (tb && state.tourEnabled) {
-      if (state.sceneType === 'object') {
-        if (rowCounts[1] < 10) tb.textContent = `1/3 Nesne Göz Hizası (${rowCounts[1]}/12 yön) — etrafında adım adım dön`;
-        else if (rowCounts[0] < 8) tb.textContent = `2/3 Nesne Üst Açı +35° (${rowCounts[0]}/12) — üstünü tara`;
-        else if (rowCounts[2] < 6) tb.textContent = `3/3 Nesne Alt/Detay Açı (${rowCounts[2]}/12) — taban kenarını al`;
-        else tb.textContent = '✅ Model (Nesne) 360° taraması hazır!';
-      } else {
-        if (rowCounts[1] < 10) tb.textContent = `1/4 Duvar Boyunca Yürü (${rowCounts[1]}/12 yön) — 2 adım yana kay!`;
-        else if (rowCounts[0] < 8) tb.textContent = `2/4 Tavan +35° eğ (${rowCounts[0]}/12 yön) — yürüyerek yukarı bak`;
-        else if (rowCounts[2] < 8) tb.textContent = `3/4 Zemin -30° eğ (${rowCounts[2]}/12 yön) — yürüyerek aşağı bak`;
-        else if (!state.loopClosed && state.recording) tb.textContent = '4/4 Başlangıç köşesine yürü (döngüyü kapat)';
-        else tb.textContent = '✅ Mekan turu hazır! Eksik köşe kalmadıysa bitir';
-      }
-    }
+  function allPhotos() {
+    return state.clusters.flatMap(c => c.photos);
   }
 
-  function resetDomeUI() {
-    state.ringFilled.fill(false);
-    state.domeFilled = [new Array(12).fill(0), new Array(12).fill(0), new Array(12).fill(0)];
-    domeGrid?.querySelectorAll('.ring-dot').forEach(d => d.classList.remove('filled', 'weak', 'cursor'));
-    if (domeHint) domeHint.textContent = 'Tavan / Göz / Zemin — yavaşça dön';
+  // Coverage comes from the saved photos, so deleting a photo opens its gap again.
+  function refreshCoverage() {
+    const photos = allPhotos();
+    const all = Logic.coverageFromPhotos(photos);
+    const skeleton = Logic.coverageFromPhotos(photos.filter(p => p.pass !== 'detail'));
+    state.coverage = {
+      grid: Logic.mergeGrids(all.grid, state.sweepGrid),
+      skeleton: Logic.mergeGrids(skeleton.grid, state.sweepGrid),
+      startAz: all.startAz
+    };
+    paintDome();
+  }
+
+  function markSweep() {
+    if (!state.aim || state.rotSpeed >= 30) return;
+    const row = Logic.rowOf(state.aim.elev), sec = Math.floor(state.aim.az / 30) % 12;
+    if (state.sweepGrid[row][sec] === 2) return;
+    state.sweepGrid[row][sec] = 2;
+    refreshCoverage();
+  }
+
+  function paintDome() {
+    if (domeGrid) {
+      const { grid } = state.coverage;
+      const cr = state.aim ? Logic.rowOf(state.aim.elev) : -1;
+      const cs = state.aim ? Math.floor(state.aim.az / 30) % 12 : -1;
+      domeGrid.querySelectorAll('.ring-dot').forEach(d => {
+        const r = Number(d.dataset.row), c = Number(d.dataset.sec), q = grid[r][c];
+        const cls = `ring-dot${q === 2 ? ' filled' : q === 1 ? ' weak' : ''}${r === cr && c === cs ? ' cursor' : ''}`;
+        if (d.className !== cls) d.className = cls;
+      });
+      const gaps = Logic.coverageGaps(grid, state.coverage.startAz);
+      const txt = `${Logic.countGrid(grid).strong}/36 yön${gaps.length ? ` • ${gaps[0].text}` : ' • eksik taraf yok'}`;
+      if (domeHint && domeHint.textContent !== txt) domeHint.textContent = txt;
+    }
+    updateTourBar();
+  }
+
+  // The tour bar gives the next target; it steps aside whenever a warning is on screen, so only one instruction shows.
+  function updateTourBar() {
+    const tb = $('tourBar');
+    if (!tb) return;
+    const photos = allPhotos();
+    const detail = photos.filter(p => p.pass === 'detail').length;
+    const step = Logic.nextStep({
+      sceneType: state.sceneType, hasUltra: isNativeCam2 && cam2State.hasUltra, lens: cam2State.lens,
+      skeletonGrid: state.coverage.skeleton, startAz: state.coverage.startAz,
+      skeletonPhotos: photos.length - detail, detailPhotos: detail,
+      recording: state.mode === 'video', loopClosed: state.loopClosed
+    });
+    if (tb.textContent !== step.text) tb.textContent = step.text;
+    tb.dataset.action = step.action || '';
+    tb.classList.toggle('tappable', Boolean(step.action));
+    tb.classList.toggle('hidden', !state.tourEnabled || !state.cameraReady || Boolean(state.pending)
+      || !alertBanner.classList.contains('hidden'));
+  }
+
+  function resetCaptureState() {
+    state.sweepGrid = Logic.emptyGrid();
+    state.tries = null;
+    state.spin = null;
+    state.prevLiveVision = null;
+    refreshCoverage();
   }
 
   const isNativeApk = navigator.userAgent.includes('Hibrit3DYakalaAPK') || new URLSearchParams(location.search).get('native') === '1';
@@ -168,7 +184,7 @@
     focusCalib: 'uncalibrated', hwLevel: 'UNKNOWN', deviceTier: 'BALANCED', tierLabel: 'Orta Sınıf',
     capScore: 0, unlockedCount: 0, recommendedMode: '1080p', deviceModel: '', androidSdk: 0,
     ramGb: 0, cpuCores: 0, jpegQuality: 94, imuDiv: 4, maxSensorMp: 0,
-    quality: '1080p', codec: 'H264', bitrateMbps: 16, locked: false, fps: 0, photoW: 0, photoH: 0,
+    quality: '1080p', codec: 'H264', bitrateMbps: 16, locked: false, lockState: 'searching', lenses: [], fps: 0, photoW: 0, photoH: 0,
     focalMm: 0, fxPx: 0, azimuthDeg: 0, imuSamples: 0
   };
   let tierToastShown = false;
@@ -264,9 +280,9 @@
       { on: p.has60fps, name: '1080p 60 FPS', ok: 'Hızlı yürüyüşte hareket bulanıklığı azalır', off: 'Yok — sabit 30 FPS kilitli' },
       { on: p.hasUltra, name: '0.6x Ultra-Geniş', ok: 'Dar odada tüm duvarları tek karede alır', off: 'Yok — ana 1x lens kullanılıyor' },
       { on: p.hasTele, name: `Telefoto (${p.teleZoomRatio || 2}x)`, ok: 'Uzak detay & tablo için optik yakınlaşma', off: 'Bu cihazda ayrı tele lens yok' },
-      { on: p.hasOis, name: 'Optik Sabitleme (OIS)', ok: 'Fotoğrafta el titremesini sıfırlar', off: 'Yok — akıllı net deklanşör devrede' },
+      { on: p.hasOis, name: 'Optik Sabitleme (OIS)', ok: 'Fotoğrafta el titremesini azaltır', off: 'Yok — kısa enstantane ve seri çekim devrede' },
       { on: p.focusCalib === 'calibrated' || p.focusCalib === 'approx', name: 'Kalibreli AF Mesafe', ok: `Canlı metre ölçümü (${p.focusCalib})`, off: 'Kalibresiz — sahte mesafe gösterilmez' },
-      { on: p.hasManualSensor, name: 'Manuel ISP / Sensör', ok: 'Sabit ISO/odak kilidi tam destekli', off: 'Otomatik AE/AWB kilidi kullanılıyor' },
+      { on: p.hasManualSensor, name: 'Manuel ISP / Sensör', ok: 'Kısa enstantane (10 ms) destekli', off: 'Enstantane seçilemiyor — ışık ve renk kilidi kullanılıyor' },
       { on: p.hasRaw, name: 'RAW / DNG Sensör', ok: 'Sensörde ham veri mevcut (pro rozet)', off: 'Standart yüksek kalite JPEG aktif' },
       { on: p.hasHwStep, name: 'Donanım Adım Sayacı', ok: 'Paralaks koçunda hassas yürüyüş ölçümü', off: 'İvmeölçer EMA adım filtresi devrede' },
       { on: p.hasGyro, name: 'Jiroskop & Pusula', ok: p.native ? `${Math.round(400 / Math.max(1, p.imuDiv || 2))} Hz IMU CSV kaydı` : 'Tarayıcı sensör izleme', off: 'Hareket sensörü algılanamadı' }
@@ -344,7 +360,7 @@
         photos: c.photos.map(({ url, ...rest }) => rest)
       }));
       const cleanVideos = state.videos.map(({ url, ...rest }) => rest);
-      tx.objectStore(STORE).put({ clusters: cleanClusters, activeClusterId: state.activeClusterId, nextClusterNum: state.nextClusterNum, videos: cleanVideos }, 'current');
+      tx.objectStore(STORE).put({ clusters: cleanClusters, activeClusterId: state.activeClusterId, nextClusterNum: state.nextClusterNum, videos: cleanVideos, sweepGrid: state.sweepGrid }, 'current');
       tx.oncomplete = () => db.close();
       tx.onerror = () => db.close();
       tx.onabort = () => db.close();
@@ -376,6 +392,7 @@
       }));
       state.activeClusterId = data.activeClusterId || state.clusters[0].id;
       state.nextClusterNum = data.nextClusterNum || (state.clusters.length + 1);
+      if (data.sweepGrid) state.sweepGrid = data.sweepGrid;
     } catch (e) {
       console.warn('Oturum okuma uyarısı:', e);
     }
@@ -395,10 +412,24 @@
   function setAlert(msg, level = 'warn') {
     if (!msg) {
       alertBanner.classList.add('hidden');
-      return;
+    } else {
+      alertBanner.className = `alert-banner ${level}`;
+      if (alertBanner.textContent !== msg) alertBanner.textContent = msg;
     }
-    alertBanner.className = `alert-banner ${level}`;
-    alertBanner.textContent = msg;
+    updateTourBar();
+  }
+
+  // A message about the last photo stays long enough to be read before live hints return.
+  function holdAlert(msg, level, ms) {
+    state.holdAlertUntil = Date.now() + ms;
+    setAlert(msg, level);
+  }
+
+  function showInstruction(instruction) {
+    if (state.busy || state.pending || Date.now() < state.holdAlertUntil) return;
+    if (instruction) setAlert(instruction.text, instruction.level);
+    else if (state.loopClosed && state.recording) setAlert('Tur kapandı. Kaydı bitirebilirsin.', 'good');
+    else setAlert('');
   }
 
   // Camera startup
@@ -419,6 +450,7 @@
       });
       state.stream = stream;
       state.cameraReady = true;
+      state.aim = null;
       videoEl.srcObject = stream;
       fallbackEl.classList.add('hidden');
       await enableSensors();
@@ -456,12 +488,6 @@
       }
       speedChip.textContent = `Hız: ${Math.round(state.rotSpeed)}°/s`;
       speedChip.className = 'hud-chip ' + (state.rotSpeed > 70 ? 'danger' : state.rotSpeed > 35 ? 'warn' : 'good');
-
-      if (state.rotSpeed > 70) {
-        setAlert('⛔ ÇOK HIZLI ÇEVİRİYORSUN! Dur ve daha yavaş dön (kayma riski)', 'danger');
-      } else if (state.rotSpeed > 35) {
-        setAlert('⚠️ Biraz yavaşla — sabit tutarsan 3D model çok daha keskin çıkar', 'warn');
-      }
     });
 
     window.addEventListener('deviceorientation', e => {
@@ -470,22 +496,15 @@
       state.tiltDeg = Math.round(e.gamma);
       state.alphaDeg = Math.round(e.alpha || 0);
 
-      // Estimate portrait vs landscape grip
-      state.gripMode = Math.abs(e.gamma) > 55 && Math.abs(e.beta) < 40 ? 'yatay' : 'dikey';
-      const roll = state.gripMode === 'dikey' ? e.gamma : (e.beta - 90);
-      const clamped = Math.max(-35, Math.min(35, roll));
-      horizonBar.style.transform = `rotate(${-clamped}deg)`;
-
-      const absR = Math.abs(roll);
+      state.aim = Logic.lookFromEuler(e.alpha || 0, e.beta, e.gamma);
+      const roll = state.aim.roll;
+      state.gripMode = Math.abs(roll) > 60 ? 'yatay' : 'dikey';
+      const lean = state.gripMode === 'dikey' ? roll : roll - Math.sign(roll) * 90;
+      horizonBar.style.transform = `rotate(${-Math.max(-35, Math.min(35, lean))}deg)`;
+      const absR = Math.abs(lean);
       horizonBar.className = 'horizon-bar ' + (absR > 22 ? 'danger' : absR > 10 ? 'warn' : '');
-      if (state.rotSpeed <= 35) {
-        if (absR > 22) setAlert(`⚠️ Telefon eğik (${Math.round(absR)}°) — çizgiye göre düz tut`, 'warn');
-        else setAlert('', 'good');
-      }
 
-      if (state.ringEnabled && state.alphaDeg >= 0) {
-        updateDome(state.alphaDeg, state.pitchDeg - 90, state.rotSpeed, absR, state.prevLiveVision?.sharpness || 60, state.prevLiveVision?.textureScore || 50);
-      }
+      if (state.recording) markSweep();
       if (state.recording && state.startAzimuthDeg != null && !state.loopClosed) {
         const elapsedSec = (Date.now() - state.recStartTs) / 1000;
         if (elapsedSec >= 12 && angDiffDeg(state.alphaDeg, state.startAzimuthDeg) < 18) {
@@ -497,6 +516,23 @@
     });
   }
 
+  function updateOverlapChip(v, lens) {
+    let txt, cls;
+    if (state.mode === 'photo') {
+      const active = getActiveCluster();
+      const same = active.photos.filter(p => Logic.lensOf(p) === lens);
+      const h = Vision.assessClusterCompatibility(v, same, active.photos.length ? [] : state.clusters.filter(c => c.id !== active.id));
+      txt = same.length ? `Bağıntı: %${Math.round(h.bestIntra * 100)}`
+        : (h.bestBridge ? `Köprü: %${Math.round(h.bestBridge.score * 100)}` : 'İlk Kare');
+      cls = h.level === 'good' || h.level === 'root' ? 'good' : h.level === 'warn' ? 'warn' : 'danger';
+    } else {
+      txt = v.textureScore < 18 ? 'Düz duvar' : `Doku: ${v.textureScore}`;
+      cls = v.textureScore < 18 ? 'warn' : 'good';
+    }
+    if (overlapChip.textContent !== txt) overlapChip.textContent = txt;
+    if (overlapChip.className !== `hud-chip ${cls}`) overlapChip.className = `hud-chip ${cls}`;
+  }
+
   // Live viewfinder sharpness + cluster overlap check (~2.5 Hz)
   let liveLoopStarted = false;
   function startLiveLoop() {
@@ -504,90 +540,155 @@
     liveLoopStarted = true;
     setInterval(() => {
       if (document.hidden || !state.cameraReady || videoEl.readyState < 2) return;
-      const v = window.VisionAnalyzer.analyzeFrame(videoEl);
+      const v = Vision.analyzeFrame(videoEl);
       sharpChip.textContent = `Netlik: ${v.sharpness}`;
       sharpChip.className = 'hud-chip ' + (v.sharpness < 35 ? 'danger' : v.sharpness < 65 ? 'warn' : 'good');
-
-      if (state.mode === 'photo') {
-        const active = getActiveCluster();
-        const others = state.clusters.filter(c => c.id !== active.id);
-        const h = window.VisionAnalyzer.assessClusterCompatibility(v, active.photos, others);
-        overlapChip.textContent = active.photos.length
-          ? `Bağıntı: %${Math.round(h.bestIntra * 100)}`
-          : (h.bestBridge ? `Köprü: %${Math.round(h.bestBridge.score * 100)}` : 'İlk Kare');
-        overlapChip.className = 'hud-chip ' + (h.level === 'good' || h.level === 'root' ? 'good' : h.level === 'warn' ? 'warn' : 'danger');
-      } else {
-        overlapChip.textContent = v.textureScore < 20 ? '⚠️ Düz duvar!' : `Doku: ${v.textureScore}`;
-        overlapChip.className = 'hud-chip ' + (v.textureScore < 20 ? 'warn' : 'good');
-      }
-
-      if (state.rotSpeed <= 35 && Math.abs(state.tiltDeg) <= 22) {
-        if (v.fingerAlert) setAlert('✋ Parmağın alt kenarda (0.6x) — biraz aşağı çek!', 'danger');
-        else if (v.motionBlur) setAlert('💨 Yönlü hareket bulanıklığı! Yürüme/dönme hızını yavaşlat', 'danger');
-        else if (v.exposureLabel === 'dark') setAlert('💡 Ortam çok karanlık — biraz daha ışığa dön', 'warn');
-        else if (v.worstQuad && v.worstQuad.dark) setAlert(`🌑 ${v.worstQuad.name} köşesi çok karanlık — ışığı aç veya açı değiştir`, 'warn');
-        else if (v.exposureLabel === 'bright') setAlert('☀️ Aşırı parlama — pencereden hafif açı değiştir', 'warn');
-        else if (v.textureScore < 18) setAlert('🧱 Düz/boş duvar! Köşe, tablo veya eşya da kadraja girsin', 'warn');
-      }
-      if (state.prevLiveVision && state.mode === 'video' && state.recording) {
-        const px = window.VisionAnalyzer.estimateParallaxHint(state.prevLiveVision, v);
-        if (!px.ok && px.mode === 'too_fast') setAlert('⛔ Görüntü çok hızlı kayıyor — yavaşla!', 'danger');
-      }
+      updateOverlapChip(v, 'wide');
+      const px = state.recording && state.prevLiveVision ? Vision.estimateParallaxHint(state.prevLiveVision, v) : null;
+      if (px && !px.ok) setAlert('Görüntü çok hızlı kayıyor. Yavaşla.', 'danger');
+      else showInstruction(Logic.pickInstruction({ vision: v, rotSpeed: state.rotSpeed, roll: state.aim?.roll }));
+      paintDome();
       state.prevLiveVision = v;
     }, 420);
   }
 
-  // Add photo blob to active cluster & run full compatibility check
-  function registerPhotoBlob(blob, vision, source = 'camera') {
+  const newId = () => `p_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
+  function discardPhoto(photo) {
+    if (photo.nativeFile) fetch(`/__cam/media/${encodeURIComponent(photo.nativeFile)}`, { method: 'DELETE' }).catch(() => {});
+    if (photo.url?.startsWith('blob:')) URL.revokeObjectURL(photo.url);
+  }
+
+  function storePhoto(photo) {
     const active = getActiveCluster();
-    const others = state.clusters.filter(c => c.id !== active.id);
-    const health = window.VisionAnalyzer.assessClusterCompatibility(vision, active.photos, others);
+    if (!photo.name) {
+      active.nextPhotoSeq = Math.max(active.nextPhotoSeq || 0, active.photos.length) + 1;
+      photo.name = `img_${String(active.nextPhotoSeq).padStart(4, '0')}.jpg`;
+    }
+    for (const freed of Logic.relink(photo, allPhotos(), Matcher.links)) {
+      freed.warnings = freed.warnings.filter(w => w !== 'kopuk_küme');
+      freed.health = { ...freed.health, level: 'warn', label: 'Sonradan bağlandı' };
+    }
+    active.photos.push(photo);
+    active.health = photo.health;
+    state.tries = null;
+    if (photo.source !== 'gallery') state.spin = Logic.spinState(state.spin, Logic.aimOf(photo), photo.telemetry.steps || 0);
+    saveSession();
+    refreshCoverage();
+    renderUI();
+  }
 
-    const warnings = [];
-    if (vision.sharpness < 35) warnings.push('bulanık');
-    if (vision.motionBlur) warnings.push('hareket_bulanikligi');
-    if (state.rotSpeed > 45) warnings.push('hızlı_dönüş');
-    if (health.level === 'danger') warnings.push('kopuk_küme');
-    if (vision.textureScore < 18) warnings.push('düz_duvar');
+  /* Every photo goes through here: measure overlap, decide, then store it or ask for another try. */
+  function submitPhoto(photo, capture) {
+    const aim = Logic.aimOf(photo), lens = Logic.lensOf(photo), prior = allPhotos();
+    photo.pass = Logic.passOf(state.sceneType, isNativeCam2 && cam2State.hasUltra, lens);
+    const overlap = Logic.bestOverlap(photo.vision, aim, lens, prior, Matcher.links, Vision.compareDescriptors);
+    photo.health = Logic.overlapHealth(overlap);
+    if (photo.pass === 'detail' && (overlap.links == null || photo.health.level === 'danger')) {
+      photo.health = { ...photo.health, level: overlap.links == null ? 'good' : 'warn', label: 'Ayrıntı karesi' };
+    }
+    const gate = Logic.gatePhoto({
+      capture, vision: photo.vision, overlap,
+      elev: aim && state.sceneType !== 'object' ? aim.elev : null,
+      enforceOverlap: photo.pass === 'skeleton'
+    });
+    const has = r => gate.reasons.includes(r);
+    photo.warnings = [
+      (has('blur') || has('shake') || has('focus')) && 'bulanık',
+      (has('shake') || photo.vision.motionBlur) && 'hareket_bulanikligi',
+      photo.telemetry.rotSpeedDegS > 45 && 'hızlı_dönüş',
+      has('overlap') && 'kopuk_küme',
+      photo.vision.textureScore < 18 && 'düz_duvar',
+      has('dark') && 'karanlık',
+      has('hand') && 'el_kadrajda',
+      has('feet') && 'ayak_kadrajda',
+      capture.faces > 0 && 'insan_var'
+    ].filter(Boolean);
 
-    const url = URL.createObjectURL(blob);
-    active.nextPhotoSeq = Math.max(active.nextPhotoSeq || 0, active.photos.length) + 1;
-    const photo = {
-      id: `p_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      name: `img_${String(active.nextPhotoSeq).padStart(4, '0')}.jpg`,
+    if (gate.ok || photo.source === 'gallery') {
+      storePhoto(photo);
+      if (photo.source === 'gallery' && gate.reasons.length) showToast(`Eklendi, ama: ${gate.message}`, 3200);
+      else showToast(`Kaydedildi (${allPhotos().length}) • ${photo.health.label}`, 1800);
+      return;
+    }
+    navigator.vibrate?.([70, 60, 70]);
+    state.tries = Logic.nextTry(state.tries, aim, lens);
+    if (has('dark') && isNativeCam2) fetch('/__cam/lock?on=1', { method: 'POST' }).catch(() => {});
+    photo.gateReasons = gate.reasons;
+    if (!state.tries.mayKeep) {
+      discardPhoto(photo);
+      holdAlert(gate.message, 'danger', 4500);
+      return;
+    }
+    state.pending = photo;
+    $('retakeMsg').textContent = gate.message;
+    $('retakePanel').classList.remove('hidden');
+    setAlert('');
+  }
+
+  function closeRetakePanel() {
+    const photo = state.pending;
+    state.pending = null;
+    $('retakePanel').classList.add('hidden');
+    updateTourBar();
+    return photo;
+  }
+
+  function addPhotoBlob(blob, vision, source, size = {}) {
+    submitPhoto({
+      id: newId(),
+      name: '',
       ts: new Date().toISOString(),
       source,
       blob,
-      url,
+      url: URL.createObjectURL(blob),
       vision,
       telemetry: {
-        rotSpeedDegS: Math.round(state.rotSpeed),
+        rotSpeedDegS: source === 'gallery' ? 0 : Math.round(state.rotSpeed),
         pitchDeg: state.pitchDeg,
         tiltDeg: state.tiltDeg,
         alphaDeg: state.alphaDeg,
+        camAzDeg: source !== 'gallery' && state.aim ? Math.round(state.aim.az * 10) / 10 : undefined,
+        camElevDeg: source !== 'gallery' && state.aim ? Math.round(state.aim.elev * 10) / 10 : undefined,
+        camRollDeg: source !== 'gallery' && state.aim ? Math.round(state.aim.roll * 10) / 10 : undefined,
         grip: state.gripMode
-      },
-      health,
-      warnings
+      }
+    }, size);
+  }
+
+  // Small live frames from the APK: warnings come before the shutter is pressed, not after.
+  function startLiveFrames() {
+    let seq = -1, seenAt = Date.now();
+    const loop = async () => {
+      const slow = cam2State.deviceTier === 'LITE' || (cam2State.thermalStatus || 0) >= 2;
+      if (!document.hidden && !state.recording && !state.busy && !state.pending) {
+        try {
+          const r = await fetch('/__cam/frame', { cache: 'no-store' });
+          const buf = r.ok ? await r.arrayBuffer() : null;
+          const now = buf ? new DataView(buf).getInt32(0, true) : seq;
+          if (now !== seq) {
+            seq = now;
+            seenAt = Date.now();
+            state.prevLiveVision = Vision.analyzePlanes(new Uint8Array(buf, 4));
+            updateOverlapChip(state.prevLiveVision, cam2State.lens);
+          } else if (Date.now() - seenAt > 2000) {
+            state.prevLiveVision = null; // stream not available on this phone: say nothing rather than something old
+          }
+        } catch (_) {}
+      }
+      setTimeout(loop, slow ? 500 : 250);
     };
-    active.photos.push(photo);
-    active.health = health;
-    if (state.alphaDeg >= 0 && state.ringEnabled) {
-      const sec = Math.floor((state.alphaDeg % 360) / 30);
-      state.ringFilled[sec] = true;
-      ring360El.querySelector(`[data-row="1"][data-sec="${sec}"]`)?.classList.add('filled');
-    }
+    loop();
+  }
 
-    if (warnings.includes('bulanık')) {
-      showToast('⚠️ Bulanık kare kaydedildi — bir kez daha sabit çek!', 3200);
-    } else if (health.level === 'danger') {
-      showToast('⚠️ Küme bağıntısı kopuk! Ortak açıdan 1 köprü çek', 3500);
-    } else {
-      showToast(`✅ Kaydedildi (${active.photos.length}) • ${health.label}`, 2200);
-    }
-
-    saveSession();
-    renderUI();
+  async function setLens(id) {
+    const r = await fetch(`/__cam/lens?id=${id}`, { method: 'POST' });
+    const st = await r.json();
+    if (st.error) { showToast(st.error, 2600); return false; }
+    Object.assign(cam2State, st);
+    state.prevLiveVision = null;
+    updateTourBar();
+    return true;
   }
 
   async function startNativeCam2Loop() {
@@ -597,6 +698,7 @@
     $('sensorBtnLbl').textContent = '400Hz';
     state.cameraReady = true;
     state.sensorsEnabled = true;
+    startLiveFrames();
 
     const setTxt = (el, v) => { if (el && el.textContent !== v) el.textContent = v; };
     const setCls = (el, v) => { if (el && el.className !== v) el.className = v; };
@@ -620,9 +722,15 @@
             navigator.vibrate?.(60);
           }
 
-          if (state.ringEnabled || state.recording || state.tourEnabled) {
-            // Native pitchDeg is positive when facing floor (+Z up); negate so ceiling -> row 0, floor -> row 2!
-            updateDome(st.azimuthDeg || 0, -(st.pitchDeg || 0), state.rotSpeed, st.tiltDeg || 0, st.sharpness || 40, 50);
+          state.aim = { az: st.camAzDeg || 0, elev: st.camElevDeg || 0, roll: st.camRollDeg || 0 };
+          state.gripMode = Math.abs(state.aim.roll) > 60 ? 'yatay' : 'dikey';
+          if (state.recording) markSweep();
+          paintDome();
+
+          // Widest lens first: it builds the skeleton that every detail photo hangs on.
+          if (!state.autoLensDone && st.active && st.exposureMs > 0) {
+            state.autoLensDone = true;
+            if (state.sceneType === 'space' && st.hasUltra && st.lens === 'wide' && !allPhotos().length) setLens('ultra').catch(() => {});
           }
 
           // Anti-spin parallax coach using REAL elapsed dt (fixes 0.25s vs 0.38s poll undercount!)
@@ -631,25 +739,14 @@
           state.lastSpinTickTs = nowSpinMs;
           if (state.recording) {
             state.recSpinDeg = (state.recSpinDeg || 0) + (state.rotSpeed || 0) * dtSec;
-            if (state.recSpinDeg > 90 && (st.walkSteps || 0) < 2 && nowSpinMs - (state.lastWalkWarnTs || 0) > 6500) {
-              state.lastWalkWarnTs = nowSpinMs;
-              setAlert('🚶 Yerinde dönme! Duvarlar havada kalmasın diye 2 adım yana yürü', 'warn');
-            }
           } else {
             state.recSpinDeg = 0;
           }
-          // Honest low-light ISO warning (0.6x has no OIS -> high ISO smears frames!)
-          if ((st.iso || 0) >= 6400 && !st.recording && nowSpinMs - (state.lastIsoWarnTs || 0) > 9000) {
-            state.lastIsoWarnTs = nowSpinMs;
-            setAlert(`💡 Ortam loş (ISO ${st.iso}) — daha net 3D için ışıkları aç!`, 'warn');
-          }
 
-          let loopJustClosed = false;
           if (state.recording && state.startAzimuthDeg != null) {
             const recElapsed = (Date.now() - state.recStartTs) / 1000;
             if (!state.loopClosed && recElapsed >= 12 && angDiffDeg(st.azimuthDeg || 0, state.startAzimuthDeg) < 18) {
               state.loopClosed = true;
-              loopJustClosed = true;
               navigator.vibrate?.([40, 40, 40]);
               showToast('✅ Döngü kapandı! Kaydı güvenle bitirebilirsin', 3600);
             }
@@ -675,8 +772,8 @@
           setTxt($('lensToggleBtn'), lensLbl);
           $('lensToggleBtn').classList.toggle('active', st.lens === 'ultra' || st.lens === 'tele');
           $('fingerGuard')?.classList.toggle('hidden', st.lens !== 'ultra');
-          setTxt($('lockToggleBtn'), st.locked ? '🔒' : '🔓');
-          $('lockToggleBtn').classList.toggle('active', Boolean(st.locked));
+          setTxt($('lockToggleBtn'), st.lockState === 'off' ? '🔓' : (st.locked ? '🔒' : '…'));
+          $('lockToggleBtn').classList.toggle('active', st.lockState !== 'off');
 
           setTxt(speedChip, `Hız: ${Math.round(state.rotSpeed)}°/s`);
           setCls(speedChip, 'hud-chip ' + (state.rotSpeed > 70 ? 'danger' : state.rotSpeed > 35 ? 'warn' : 'good'));
@@ -701,22 +798,27 @@
             }
           }
 
-          const clamped = Math.max(-35, Math.min(35, st.tiltDeg || 0));
-          const rotTf = `rotate(${-clamped}deg)`;
+          const roll = state.gripMode === 'dikey' ? state.aim.roll : state.aim.roll - Math.sign(state.aim.roll) * 90;
+          const rotTf = `rotate(${-Math.max(-35, Math.min(35, roll))}deg)`;
           if (horizonBar.style.transform !== rotTf) horizonBar.style.transform = rotTf;
-          const absR = Math.abs(st.tiltDeg || 0);
+          const absR = Math.abs(roll);
           setCls(horizonBar, 'horizon-bar ' + (absR > 22 ? 'danger' : absR > 10 ? 'warn' : ''));
 
-          const expMs = Number(st.exposureMs || 0);
-          if (state.rotSpeed > 70) setAlert('⛔ ÇOK HIZLI ÇEVİRİYORSUN! Dur ve daha yavaş dön', 'danger');
-          else if ((st.thermalStatus || 0) >= 3) setAlert('🔥 Telefon çok ısındı — FPS düşmemesi için kısa mola ver', 'danger');
-          else if (dM > 0.05 && dM < 0.65) setAlert(`🧱 Duvar/engel çok yakın (~${dM.toFixed(2)} m) — 1 adım geri git!`, 'warn');
-          else if (expMs > 36 && !st.locked) setAlert(`💡 Karanlık (${expMs.toFixed(0)} ms pozlama) — ışığı aç, FPS korunur!`, 'warn');
-          else if (state.rotSpeed > 35) setAlert('⚠️ Biraz yavaşla — sabit tutarsan 3D çok keskin çıkar', 'warn');
-          else if (absR > 22) setAlert(`⚠️ Telefon eğik (${Math.round(absR)}°) — çizgiye göre düz tut`, 'warn');
-          else if (state.loopClosed && state.recording) setAlert('✅ Döngü kapandı! Kaydı güvenle bitirebilirsin', 'good');
-          else if (st.lastError) setAlert(`⚠️ ${st.lastError}`, 'warn');
-          else if (!loopJustClosed) setAlert('', 'good');
+          const photoMode = state.mode === 'photo' && !state.recording;
+          const inSpace = state.sceneType === 'space';
+          showInstruction(Logic.pickInstruction({
+            rotSpeed: state.rotSpeed,
+            thermal: st.thermalStatus || 0,
+            vision: photoMode ? state.prevLiveVision : null,
+            distanceM: dM,
+            feet: photoMode && inSpace && Logic.feetInFrame(state.aim.elev, Logic.halfFov(st.photoW, st.photoH, st.fxPx)),
+            faces: photoMode ? st.faces : 0,
+            brace: photoMode && st.planBrace,
+            spin: photoMode ? inSpace && Logic.spinWarning(state.spin, st.steps || 0, state.aim)
+              : state.recording && state.recSpinDeg > 90 && (st.walkSteps || 0) < 2,
+            roll,
+            error: st.lastError
+          }));
         }
       } catch (_) {}
       setTimeout(tick, state.recording ? 380 : 500);
@@ -724,61 +826,55 @@
     tick();
   }
 
-  async function takePhoto() {
-    if (isNativeCam2) {
-      try {
-        showToast('📸 Net an bekleniyor & çekiliyor...', 1200);
-        const r = await fetch('/__cam/photo?smart=1', { method: 'POST' });
-        const d = await r.json();
-        if (!d.ok) { showToast(`⚠️ ${d.error || 'Çekim hatası'}`, 3000); return; }
-        const active = getActiveCluster();
-        const others = state.clusters.filter(c => c.id !== active.id);
-        const url = d.url;
-        // Run REAL VisionAnalyzer overlap, bridge & blank-wall check on captured native JPEG!
-        let vision = { sharpness: d.sharpness, meanLuma: d.meanLuma, textureScore: 70, exposureLabel: d.meanLuma < 35 ? 'dark' : d.meanLuma > 220 ? 'bright' : 'ok' };
-        let health = { level: 'good', label: `PRO ${d.width}×${d.height} • f=${d.focalMm.toFixed(2)}mm ${d.locked ? '🔒' : ''}` };
-        try {
-          const im = new Image();
-          await new Promise((res, rej) => { im.onload = res; im.onerror = rej; im.src = url; });
-          const va = window.VisionAnalyzer.analyzeFrame(im);
-          im.onload = null; im.onerror = null; im.src = '';
-          vision = { ...va, sharpness: d.sharpness || va.sharpness, meanLuma: d.meanLuma || va.meanLuma };
-          const ch = window.VisionAnalyzer.assessClusterCompatibility(vision, active.photos, others);
-          health = { ...ch, label: `${ch.label} • f=${d.focalMm.toFixed(2)}mm ${d.locked ? '🔒' : ''}` };
-        } catch (_) {}
-
-        const warnings = [];
-        if ((d.sharpness || 0) < 30) warnings.push('bulanık');
-        if (vision.motionBlur) warnings.push('hareket_bulanikligi');
-        if ((d.gyroDegS || 0) > 45) warnings.push('hızlı_dönüş');
-        if (health.level === 'danger') warnings.push('kopuk_küme');
-        if (vision.textureScore < 18) warnings.push('düz_duvar');
-        const photo = {
-          id: `p_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-          name: d.filename,
-          nativeFile: d.filename,
-          ts: new Date().toISOString(),
-          source: 'camera2',
-          url,
-          vision,
-          intrinsics: { width: d.width, height: d.height, focalMm: d.focalMm, fxPx: d.fxPx, fyPx: d.fyPx, sensorW: d.sensorW, sensorH: d.sensorH, lens: d.lens, locked: d.locked, focusDistance: d.focusDistance, iso: d.iso, exposureNs: d.exposureNs },
-          telemetry: { rotSpeedDegS: Math.round(d.gyroDegS || 0), pitchDeg: Math.round(d.pitchDeg || 0), tiltDeg: Math.round(d.tiltDeg || 0), alphaDeg: state.alphaDeg, grip: state.gripMode },
-          health,
-          warnings
-        };
-        active.photos.push(photo);
-        active.health = health;
-        saveSession();
-        renderUI();
-        if (warnings.includes('kopuk_küme')) showToast('⚠️ Küme kopuk! Ortak açıdan 1 köprü çek', 3400);
-        else if (warnings.includes('bulanık')) showToast('⚠️ Bulanık kare — sabit tutup tekrar çek!', 3200);
-        else if (vision.worstQuad && vision.worstQuad.dark) showToast(`🌑 Kaydedildi — ama ${vision.worstQuad.name} köşesi karanlık, ek açı çek!`, 3200);
-        else showToast(`✅ ${d.width}×${d.height} • ${health.label}`, 2400);
-      } catch (err) {
-        showToast(`❌ Hata: ${err.message}`, 3000);
-      }
-      return;
+  async function takeNativePhoto() {
+    if (state.busy) return;
+    state.busy = true;
+    shutterBtn.classList.add('busy');
+    state.holdAlertUntil = 0;
+    setAlert('Sabit tut…', 'good');
+    try {
+      const r = await fetch('/__cam/photo?smart=1', { method: 'POST' });
+      const d = await r.json();
+      if (!d.ok) { holdAlert(d.error || 'Çekim olmadı, tekrar dene.', 'warn', 3000); return; }
+      const im = new Image();
+      await new Promise((res, rej) => { im.onload = res; im.onerror = rej; im.src = d.url; });
+      const vision = { ...Vision.analyzeFrame(im), features: Matcher.fromImage(im), sharpness: d.sharpness, meanLuma: d.meanLuma };
+      im.onload = null; im.onerror = null; im.src = '';
+      submitPhoto({
+        id: newId(),
+        name: d.filename,
+        nativeFile: d.filename,
+        ts: new Date().toISOString(),
+        source: 'camera2',
+        url: d.url,
+        vision,
+        intrinsics: {
+          width: d.width, height: d.height, focalMm: d.focalMm, fxPx: d.fxPx, fyPx: d.fyPx, sensorW: d.sensorW, sensorH: d.sensorH,
+          lens: d.lens, locked: d.locked, focusDistance: d.focusDistance, iso: d.iso, exposureNs: d.exposureNs,
+          awbGains: d.awbGains, exposureZone: d.exposureZone, ois: d.ois
+        },
+        capture: {
+          exposureMode: d.exposureMode, brace: d.brace, underEv: d.underEv, focus: d.focus, isp: d.isp, burst: d.burst,
+          motionBlurPx: d.motionBlurPx, edgeN: d.edgeN, edgeW20: d.edgeW20, edgeW50: d.edgeW50, edgeWorst: d.edgeWorst,
+          meanLuma: d.meanLuma, darkShare: d.darkShare, clipShare: d.clipShare, faces: d.faces, exifOrientation: d.exifOrientation
+        },
+        telemetry: {
+          rotSpeedDegS: Math.round(Math.max(0, d.gyroDegS || 0)), pitchDeg: Math.round(d.pitchDeg || 0), tiltDeg: Math.round(d.tiltDeg || 0),
+          alphaDeg: state.alphaDeg, camAzDeg: d.camAzDeg, camElevDeg: d.camElevDeg, camRollDeg: d.camRollDeg, steps: d.steps, grip: state.gripMode
+        }
+      }, d);
+    } catch (err) {
+      holdAlert(`Çekim hatası: ${err.message || 'fotoğraf okunamadı'}`, 'warn', 3000);
+    } finally {
+      state.busy = false;
+      shutterBtn.classList.remove('busy');
+      if (Date.now() >= state.holdAlertUntil) setAlert('');
     }
+  }
+
+  async function takePhoto() {
+    if (state.pending) discardPhoto(closeRetakePanel());
+    if (isNativeCam2) return takeNativePhoto();
     if (!state.cameraReady || videoEl.readyState < 2) {
       fallbackEl.classList.remove('hidden');
       showToast('Önce kamerayı başlat veya galeriden fotoğraf seç.');
@@ -790,9 +886,9 @@
     captureCanvas.height = vh;
     const cctx = captureCanvas.getContext('2d');
     cctx.drawImage(videoEl, 0, 0, vw, vh);
-    const vision = window.VisionAnalyzer.analyzeFrame(captureCanvas);
+    const vision = { ...Vision.analyzeFrame(captureCanvas), features: Matcher.fromImage(captureCanvas) };
     const blob = await new Promise(res => captureCanvas.toBlob(res, 'image/jpeg', 0.92));
-    registerPhotoBlob(blob, vision, 'camera');
+    addPhotoBlob(blob, vision, 'camera', { width: vw, height: vh });
   }
 
   // Video recording (Hardware H.264 1080p 30FPS 20Mbps in Native Camera2 APK!)
@@ -917,8 +1013,8 @@
         const url = URL.createObjectURL(file);
         try {
           await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = url; });
-          const vision = window.VisionAnalyzer.analyzeFrame(img);
-          registerPhotoBlob(file, vision, 'gallery');
+          const vision = { ...Vision.analyzeFrame(img), features: Matcher.fromImage(img) };
+          addPhotoBlob(file, vision, 'gallery');
         } catch (_) {
           showToast(`⚠️ Görsel okunamadı: ${file.name}`);
         } finally {
@@ -1047,11 +1143,11 @@
         del.className = 'gal-del';
         del.textContent = '×';
         del.onclick = () => {
-          if (isNativeCam2 && p.nativeFile) fetch(`/__cam/media/${encodeURIComponent(p.nativeFile)}`, { method: 'DELETE' }).catch(() => {});
-          if (p.url && p.url.startsWith('blob:')) URL.revokeObjectURL(p.url);
+          discardPhoto(p);
           c.photos.splice(idx, 1);
           if (!c.photos.length) c.health = { level: 'warn', label: 'Boş küme — köprü kare çek!' };
           saveSession();
+          refreshCoverage();
           renderGalleryModal();
           renderUI();
         };
@@ -1101,12 +1197,16 @@
     const wb = $('shareWarningsBox');
     const msgs = [];
     const { skippedStale } = getActiveVideosForExport();
+    const gaps = totalPhotos || state.videos.length ? Logic.coverageGaps(state.coverage.grid, state.coverage.startAz) : [];
+    if (gaps.length) {
+      msgs.push(`<strong>Göndermeden önce eksikleri çek:</strong><br/>${gaps.map(g => `• ${escHtml(g.text)}`).join('<br/>')}`);
+    }
     msgs.push(state.sceneType === 'object'
       ? '🍾 Mod: <strong>MODEL (Tek Nesne / Şişe)</strong> — Colab arka planı otomatik silip nesneyi 3D çıkarır.'
       : '🏛 Mod: <strong>MEKAN (Oda / Koridor / Müze)</strong> — Tam oda geometrisi + ışın oyması + eksik görsel kartları aktif.');
     if (skippedStale) msgs.push(`🧹 ${skippedStale} adet 6 saatten eski video yeni fotoğraf oturumunu bozmamak için paketten otomatik hariç tutuldu.`);
     if (weakClusters.length) msgs.push(`⚠️ Zayıf/kopuk küme: ${weakClusters.map(c => escHtml(c.name)).join(', ')}. Göndermeden önce ortak açıdan 1 köprü fotoğrafı çekersen 3D birleşme çok daha temiz olur.`);
-    if (blurry) msgs.push(`⚠️ ${blurry} bulanık fotoğraf tespit edildi (PC/Colab hattı otomatik eleyebilir).`);
+    if (blurry) msgs.push(`⚠️ ${blurry} bulanık fotoğraf zorla saklandı (PC/Colab hattı eleyebilir).`);
     if (msgs.length) {
       wb.innerHTML = msgs.join('<br/>');
       wb.classList.remove('hidden');
@@ -1124,17 +1224,22 @@
     const noteStr = $('sceneNoteInput') ? $('sceneNoteInput').value.trim() : (state.sceneNote || '');
     const hasMirror = $('hasMirrorChk') ? Boolean($('hasMirrorChk').checked) : Boolean(state.hasMirror);
     const heritageStrict = $('heritageStrictChk') ? Boolean($('heritageStrictChk').checked) : Boolean(state.heritageStrict);
-    const domeFilledCount = state.domeFilled.reduce((sum, row) => sum + row.filter(v => v >= 2).length, 0);
-    const domeWeakCount = state.domeFilled.reduce((sum, row) => sum + row.filter(v => v === 1).length, 0);
+    const { grid, startAz } = state.coverage;
+    const counts = Logic.countGrid(grid);
     const { active: exportVideos } = getActiveVideosForExport();
     return {
       app: 'Hibrit-3D-Yakala',
-      version: isNativeCam2 ? '3.5-camera2' : '3.5',
+      version: isNativeCam2 ? '3.6-camera2' : '3.6',
       sceneType: state.sceneType,
       createdAt: new Date().toISOString(),
-      ring360FilledSectors: state.ringFilled.filter(Boolean).length,
-      domeFilledCells: domeFilledCount,
-      domeWeakCells: domeWeakCount,
+      ring360FilledSectors: counts.rows[1],
+      domeFilledCells: counts.strong,
+      domeWeakCells: counts.weak,
+      coverage: {
+        rows: ['ceiling', 'eye', 'floor'], sectorDeg: 30, cells: grid,
+        startAzDeg: startAz == null ? undefined : Math.round(startAz),
+        missing: Logic.coverageGaps(grid, startAz).map(g => g.text)
+      },
       referenceScaleM: Number.isFinite(refVal) && refVal > 0 ? refVal : undefined,
       sceneNotes: {
         ceiling_height_m: Number.isFinite(refVal) && refVal > 0 ? refVal : undefined,
@@ -1154,7 +1259,8 @@
           ramGb: dp.ramGb,
           cpuCores: dp.cpuCores,
           hasHardwareDepth: Boolean(dp.hasHardwareDepth),
-          hasOis: Boolean(dp.hasOis),
+          hasOis: Boolean(dp.hasOis) || (dp.lenses || []).some(l => l.ois),
+          lenses: dp.lenses?.length ? dp.lenses : undefined,
           has4k: Boolean(dp.has4k),
           has4k60: Boolean(dp.has4k60),
           has60fps: Boolean(dp.has60fps),
@@ -1182,6 +1288,11 @@
           intrinsics: p.intrinsics || undefined,
           telemetry: p.telemetry,
           overlapStatus: p.health,
+          pass: p.pass || undefined,
+          capture: p.capture || undefined,
+          forcedKeep: p.forcedKeep || undefined,
+          gateReasons: p.gateReasons || undefined,
+          unlinked: p.unlinked || undefined,
           warnings: p.warnings
         }))
       })),
@@ -1265,6 +1376,7 @@
     $('videoInfoPanel').classList.add('hidden');
     shutterBtn.classList.remove('video-mode');
     renderUI();
+    updateTourBar();
   };
   $('modeVideoBtn').onclick = () => {
     state.mode = 'video';
@@ -1273,7 +1385,9 @@
     $('videoInfoPanel').classList.remove('hidden');
     $('photoClusterPanel').classList.add('hidden');
     shutterBtn.classList.add('video-mode');
+    if (state.pending) discardPhoto(closeRetakePanel());
     renderUI();
+    updateTourBar();
   };
 
   $('startCameraBtn').onclick = startCamera;
@@ -1292,10 +1406,9 @@
       updateSceneTypeUI();
       if (state.sceneType === 'object') {
         showToast('🍾 MODEL Modu: Tek nesne/şişe (1x lens + 360° etrafında dön, arka plan otomatik silinir)', 3400);
-        if (isNativeCam2 && cam2State.lens === 'ultra') {
-          fetch('/__cam/lens?id=wide', { method: 'POST' }).catch(() => {});
-        }
+        if (isNativeCam2 && cam2State.lens === 'ultra') setLens('wide').catch(() => {});
       } else {
+        if (isNativeCam2 && cam2State.hasUltra && cam2State.lens === 'wide' && !allPhotos().length) setLens('ultra').catch(() => {});
         showToast('🏛 MEKAN Modu: Oda/Koridor/Müze (0.6x/1x duvar boyunca yürüyerek + tavan/zemin çek)', 3400);
       }
     };
@@ -1310,15 +1423,23 @@
     $('tourToggleBtn').onclick = () => {
       state.tourEnabled = !state.tourEnabled;
       $('tourToggleBtn').classList.toggle('active', state.tourEnabled);
-      $('tourBar')?.classList.toggle('hidden', !state.tourEnabled);
-      if (state.tourEnabled && !state.ringEnabled) {
-        state.ringEnabled = true;
-        $('ringToggleBtn')?.classList.add('active');
-        ring360El.classList.remove('hidden');
-      }
       if (state.tourEnabled) enableSensors();
+      updateTourBar();
     };
   }
+  $('tourBar').onclick = () => {
+    const lens = $('tourBar').dataset.action;
+    if (lens && isNativeCam2 && !state.busy) setLens(lens).catch(() => {});
+  };
+  $('retakeBtn').onclick = () => takePhoto();
+  $('retakeKeepBtn').onclick = () => {
+    const photo = closeRetakePanel();
+    if (!photo) return;
+    photo.forcedKeep = true;
+    if (photo.gateReasons.includes('overlap')) photo.unlinked = true;
+    storePhoto(photo);
+    showToast(`Saklandı (${allPhotos().length}), ama kalite düşük.`, 2200);
+  };
   if ($('batteryCard') && isNativeApk) {
     $('batteryCard').classList.remove('hidden');
     $('batteryOptBtn').onclick = () => fetch('/__native_battery', { method: 'POST' }).catch(() => {});
@@ -1360,12 +1481,9 @@
     if (cam2State.hasTele) lenses.push('tele');
     const curIdx = Math.max(0, lenses.indexOf(cam2State.lens || 'wide'));
     const next = lenses[(curIdx + 1) % lenses.length];
-    const r = await fetch(`/__cam/lens?id=${next}`, { method: 'POST' });
-    const st = await r.json();
-    if (st.error) showToast(`⚠️ ${st.error}`);
-    else showToast(next === 'ultra' ? '📐 Ultra-Geniş 0.6x aktif!'
-      : next === 'tele' ? `🔭 Telefoto ${st.teleZoomRatio || 2}x aktif!`
-      : '📷 Ana Lens 1x aktif!', 1800);
+    if (await setLens(next)) {
+      showToast(next === 'ultra' ? 'Geniş lens 0.6x' : next === 'tele' ? `Telefoto ${cam2State.teleZoomRatio || 2}x` : 'Ana lens 1x', 1600);
+    }
   };
   if ($('deviceTierBtn')) {
     $('deviceTierBtn').onclick = () => {
@@ -1375,9 +1493,10 @@
   }
   $('lockToggleBtn').onclick = async () => {
     if (!isNativeCam2) return;
-    const next = !cam2State.locked;
-    await fetch(`/__cam/lock?on=${next ? 1 : 0}`, { method: 'POST' });
-    showToast(next ? '🔒 Odak + Işık + Beyaz Dengesi KİLİTLENDİ (3D sabit lens)' : '🔓 Otomatik odak/ışık açıldı', 2000);
+    const on = cam2State.lockState === 'off';
+    const r = await fetch(`/__cam/lock?on=${on ? 1 : 0}`, { method: 'POST' });
+    Object.assign(cam2State, await r.json());
+    showToast(on ? 'Işık ve renk oturunca kilitlenecek (odak serbest)' : 'Işık ve renk kilidi kapandı', 2000);
   };
   $('switchCamBtn').onclick = async () => {
     if (isNativeCam2) {
@@ -1607,7 +1726,8 @@
     state.recSpinDeg = 0;
     state.whipPanCount = 0;
     state.maxRecSpeed = 0;
-    resetDomeUI();
+    if (state.pending) discardPhoto(closeRetakePanel());
+    resetCaptureState();
     saveSession();
     renderUI();
     $('shareModal').classList.add('hidden');
@@ -1620,7 +1740,9 @@
   }
 
   // Boot
+  $('tourToggleBtn')?.classList.toggle('active', state.tourEnabled);
   loadSession().then(() => {
+    refreshCoverage();
     renderUI();
     if (isNativeCam2) startNativeCam2Loop();
     else updateDeviceTierPill(getActiveDeviceProfile());

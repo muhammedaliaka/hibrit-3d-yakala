@@ -32,7 +32,7 @@ from pathlib import Path
 
 import numpy as np
 
-from floorplan_svg import read_glb_verts_and_colors
+from floorplan_svg import UNSEEN_LABEL_TR, extract_wall_outlines, measure_room, read_glb_verts_and_colors, scale_note_tr
 
 REQUIRED_EXHIBIT_FIELDS = ("id", "title", "anchor")
 
@@ -109,26 +109,68 @@ def _clean_text(s: object, max_len: int = 8000) -> str:
     return txt[:max_len]
 
 
+_TR_ABBREV = {
+    "hz", "dr", "prof", "doç", "yy", "vb", "vs", "vd", "bkz", "krş", "yak", "st", "no", "cm", "mm", "kg", "gr",
+    "env", "inv", "s", "ss", "c", "m", "mö", "ms", "m.ö", "m.s", "sn", "av", "müz", "res", "çev", "haz", "ed",
+}
+_ROMAN_RE = re.compile(r"^[IVXLCDM]+$")
+
+
+def _is_dotted_ordinal_or_abbrev(token: str) -> bool:
+    """True when the dot after `token` belongs to the word: "I." Mahmud, 17–19. yüzyıl, Hz. Muhammed."""
+    t = token.strip("(\"'“”‘’«»[").rstrip(".")
+    if not t:
+        return False
+    last = re.split(r"[–—/-]", t)[-1]
+    if re.fullmatch(r"\d{1,2}", last) or _ROMAN_RE.match(last):
+        return True
+    return _tr_lower(t) in _TR_ABBREV or (len(last) == 1 and last.isalpha())
+
+
+def _sentence_ends(txt: str) -> list[int]:
+    """Indexes just after a real sentence end (never inside an ordinal, a ruler number or an abbreviation)."""
+    ends: list[int] = []
+    for m in re.finditer(r"[.!?…]+[\"'”’»)]*(?=\s|$)", txt):
+        if txt[m.start()] == ".":
+            token = txt[: m.start()].rsplit(" ", 1)[-1]
+            if _is_dotted_ordinal_or_abbrev(token):
+                continue
+            after = txt[m.end() :].lstrip()
+            if after and after[0].isalpha() and after[0] == _tr_lower(after[0]):
+                continue
+        ends.append(m.end())
+    return ends
+
+
+def _soft_cut(s: object, limit: int) -> str:
+    """Trim at a word boundary with an ellipsis, never mid-word and never ending on a dangling "I." or "17–19."."""
+    txt = re.sub(r"\s+", " ", str(s or "").strip())
+    if len(txt) <= limit:
+        return txt
+    cut = txt[: max(1, limit - 1)]
+    if txt[len(cut)] != " " and " " in cut:
+        cut = cut[: cut.rfind(" ")]
+    words = cut.split(" ")
+    while len(words) > 1 and words[-1].endswith(".") and _is_dotted_ordinal_or_abbrev(words[-1]):
+        words.pop()
+    return " ".join(words).rstrip(" ,;:.-–(") + "…"
+
+
 def synthesize_mobile_summary(full_history: str, existing: str = "", limit: int = 210) -> str:
     """Create a crisp sentence-bounded mobile summary so phone users never face a wall of text."""
-    base = _clean_text(existing, 400) or _clean_text(full_history, 2000)
-    base = re.sub(r"\s+", " ", base)
+    base = str(existing or "").strip() or str(full_history or "").strip()
+    base = re.sub(r"\s+", " ", base)[:4000]
     if len(base) <= limit:
         return base
-    cut = base[:limit]
-    for sep in (". ", "! ", "? "):
-        idx = cut.rfind(sep)
-        if idx >= limit // 2:
-            return cut[: idx + 1].strip()
-    sp = cut.rfind(" ")
-    return (cut[:sp] if sp > 40 else cut).rstrip(" ,;:-") + "…"
+    good = [e for e in _sentence_ends(base) if limit // 2 <= e <= limit]
+    return base[: good[-1]].strip() if good else _soft_cut(base, limit)
 
 
 def synthesize_smartboard_bullets(exhibit: dict, max_bullets: int = 4) -> list[str]:
     """Generate short, high-contrast classroom bullets readable from the back row."""
     raw = exhibit.get("smartboard_bullets")
     if isinstance(raw, list) and raw:
-        out = [_clean_text(x, 140) for x in raw if _clean_text(x, 140)]
+        out = [_soft_cut(x, 140) for x in raw if _clean_text(x, 140)]
         if out:
             return out[:max_bullets]
     bullets: list[str] = []
@@ -144,7 +186,7 @@ def synthesize_smartboard_bullets(exhibit: dict, max_bullets: int = 4) -> list[s
     facts = exhibit.get("key_facts")
     if isinstance(facts, list):
         for f in facts:
-            txt = _clean_text(f, 120)
+            txt = _soft_cut(f, 120)
             if txt and len(bullets) < max_bullets:
                 bullets.append(txt)
     if not bullets:
@@ -152,6 +194,31 @@ def synthesize_smartboard_bullets(exhibit: dict, max_bullets: int = 4) -> list[s
         if short:
             bullets.append(short)
     return bullets[:max_bullets]
+
+
+# Turkish endings that keep the glossary meaning (sedefli, kemhanın, minesi). Anything else after the stem is a
+# different word: "mineral" is not Mine, "sinir" is not Sini, "bağan" is not Bağa.
+_TR_SUFFIX = (
+    r"(?:l[ae]r)?"
+    r"(?:[cç][ıiuü])?(?:l[ıiuü]k?)?(?:l[ae]r)?"
+    r"(?:s?[ıiuü]|l[ae]r[ıi])?"
+    r"(?:n?[ıiuü]n|[yn]?[ıiuü]|[yn]?[ae]|n?[dt][ae](?:n|ki)?|y?l[ae]|ki)?"
+    r"(?:d[ıiuü]r|t[ıiuü]r|yd[ıiuü]|d[ıiuü])?"
+)
+
+
+def _glossary_pattern(pat: str) -> re.Pattern:
+    letters = "a-zçğıöşüâîû"
+    return re.compile(rf"(?<![{letters}]){re.escape(_tr_lower(pat))}(?:['’][{letters}]+|{_TR_SUFFIX})(?![{letters}])")
+
+
+_GLOSSARY_RE: dict[str, re.Pattern] = {}
+
+
+def _glossary_match(pat: str, corpus: str) -> bool:
+    if pat not in _GLOSSARY_RE:
+        _GLOSSARY_RE[pat] = _glossary_pattern(pat)
+    return _GLOSSARY_RE[pat].search(corpus) is not None
 
 
 def extract_glossary_hits(exhibit: dict, max_hits: int = 6) -> list[dict]:
@@ -174,12 +241,7 @@ def extract_glossary_hits(exhibit: dict, max_hits: int = 6) -> list[dict]:
     corpus = _tr_lower(" ".join(str(p) for p in parts))
     hits: list[dict] = []
     for term, patterns, definition in MUSEUM_GLOSSARY:
-        matched = False
-        for pat in patterns:
-            if re.search(r"(?<![a-zçğıöşüâîû])" + re.escape(_tr_lower(pat)), corpus):
-                matched = True
-                break
-        if matched:
+        if any(_glossary_match(pat, corpus) for pat in patterns):
             hits.append({"term": term, "def": definition})
             if len(hits) >= max_hits:
                 break
@@ -362,8 +424,28 @@ def generate_exhibit_quiz(exhibits: list[dict]) -> list[dict]:
     return quiz
 
 
+def wall_letter(room: dict, x: float, z: float) -> str:
+    """Neutral wall name. The scan has no compass, so walls are A/B/C/D exactly as lettered on the plan."""
+    r = np.asarray(room["rot"]) @ (np.array([x, z], dtype=np.float64) - np.asarray(room["center"]))
+    lo, hi = room["lo"], room["hi"]
+    gaps = {"A": r[1] - lo[1], "B": hi[0] - r[0], "C": hi[1] - r[1], "D": r[0] - lo[0]}
+    return min(gaps, key=lambda k: gaps[k])
+
+
+def wall_label_points(room: dict) -> list[dict]:
+    """Plan positions (mesh XZ) of the A/B/C/D wall letters."""
+    lo, hi, rot, cen = (np.asarray(room[k], dtype=np.float64) for k in ("lo", "hi", "rot", "center"))
+    mid = (lo + hi) / 2.0
+    pts = {"A": (mid[0], lo[1]), "B": (hi[0], mid[1]), "C": (mid[0], hi[1]), "D": (lo[0], mid[1])}
+    out = []
+    for name, rv in pts.items():
+        xz = np.array(rv) @ rot + cen
+        out.append({"label": name, "x": round(float(xz[0]), 2), "z": round(float(xz[1]), 2)})
+    return out
+
+
 def extract_minimap_outline(mesh_verts: np.ndarray, cell_m: float = 0.075, max_pts: int = 340) -> dict | None:
-    """Build a compact 2D XZ room wall outline from the 3D TSDF mesh for live radar mini-map."""
+    """Build a compact 2D XZ wall outline + the shared (estimated) room size for the plan, minimap and booklet."""
     if len(mesh_verts) < 40:
         return None
     y = mesh_verts[:, 1]
@@ -395,12 +477,181 @@ def extract_minimap_outline(mesh_verts: np.ndarray, cell_m: float = 0.075, max_p
         [round(xmin + (float(ix) + 0.5) * cell_m, 2), round(zmin + (float(iz) + 0.5) * cell_m, 2)]
         for ix, iz in zip(ux, uz)
     ]
+    room = measure_room(mesh_verts)
+    outlines = extract_wall_outlines(mesh_verts)
+    # Frame the robust room rectangle and what is drawn, not single stray vertices metres away
+    corners = np.array([[u, w] for u in (room["lo"][0], room["hi"][0]) for w in (room["lo"][1], room["hi"][1])])
+    shown = [corners @ np.asarray(room["rot"]) + np.asarray(room["center"])] + [np.array(p) for p in outlines]
+    allp = np.vstack(shown)
+    ruv = (allp - np.asarray(room["center"])) @ np.asarray(room["rot"]).T
+    bx0, bz0 = np.maximum(allp.min(axis=0), [xmin, zmin])
+    bx1, bz1 = np.minimum(allp.max(axis=0), [xmax, zmax])
     return {
-        "bounds": [round(xmin, 2), round(xmax, 2), round(zmin, 2), round(zmax, 2)],
-        "width_m": round(xmax - xmin, 2),
-        "depth_m": round(zmax - zmin, 2),
+        "bounds": [round(float(bx0), 2), round(float(bx1), 2), round(float(bz0), 2), round(float(bz1), 2)],
+        "width_m": room["width_m"],
+        "depth_m": room["length_m"],
+        "size_is_estimate": True,
+        # Turns mesh XZ into plan axes so every drawing has the same upright orientation as the SVG plan
+        "axis": {
+            "cx": round(float(room["center"][0]), 3), "cz": round(float(room["center"][1]), 3),
+            "cos": round(float(room["rot"][0][0]), 5), "sin": round(float(room["rot"][0][1]), 5),
+            "u": [round(float(ruv[:, 0].min()), 2), round(float(ruv[:, 0].max()), 2)],
+            "w": [round(float(ruv[:, 1].min()), 2), round(float(ruv[:, 1].max()), 2)],
+        },
+        "wall_labels": wall_label_points(room),
+        "outlines": outlines,
         "walls": pts,
     }
+
+
+class NearField:
+    """Answers "is there a surface within one or two `cell`s?" with a dilated voxel grid (NumPy only, no SciPy in CI)."""
+
+    def __init__(self, pts: np.ndarray, cell: float = 0.05):
+        self.lo = pts.min(axis=0) - 3 * cell
+        span = pts.max(axis=0) + 3 * cell - self.lo
+        while float(np.prod(np.ceil(span / cell) + 1)) > 6e7:
+            cell *= 1.25
+        self.cell = cell
+        self.dim = (np.ceil(span / cell) + 1).astype(np.int64)
+        occ = np.zeros(tuple(self.dim), dtype=bool)
+        occ[tuple(np.floor((pts - self.lo) / cell).astype(np.int64).T)] = True
+        for ax in range(3):
+            g = occ.copy()
+            hi = [slice(None)] * 3
+            lw = [slice(None)] * 3
+            hi[ax], lw[ax] = slice(1, None), slice(None, -1)
+            g[tuple(hi)] |= occ[tuple(lw)]
+            g[tuple(lw)] |= occ[tuple(hi)]
+            occ = g
+        self.occ = occ
+
+    def hits(self, q: np.ndarray) -> np.ndarray:
+        ijk = np.floor((q - self.lo) / self.cell).astype(np.int64)
+        ok = np.all((ijk >= 0) & (ijk < self.dim), axis=1)
+        out = np.zeros(len(q), dtype=bool)
+        out[ok] = self.occ[tuple(ijk[ok].T)]
+        return out
+
+    def fraction(self, q: np.ndarray) -> float:
+        return float(self.hits(q).mean()) if len(q) else 0.0
+
+
+def alignment_gain(field: NearField, q: np.ndarray, base: float) -> float:
+    """Best fit reachable by turning (6 deg), resizing (6%) or sliding (10 cm) `q`, minus its current fit.
+
+    Clearly negative means `q` already sits at a sharp optimum. Measured on two real scans with 2.5-3 cm cells:
+    -0.02 or lower for the right camera set, 0.00 or higher for a second reconstruction of the same room that
+    is only ~18 cm off.
+    """
+    c = np.median(q, axis=0)
+    trials = [q + d for d in 0.1 * np.vstack([np.eye(3), -np.eye(3)])]
+    trials += [(q - c) * k + c for k in (0.94, 1.06)]
+    for a in (math.radians(-6.0), math.radians(6.0)):
+        R = np.array([[math.cos(a), 0, math.sin(a)], [0, 1, 0], [-math.sin(a), 0, math.cos(a)]])
+        trials.append((q - c) @ R.T + c)
+    return max(field.fraction(t) for t in trials) - base
+
+
+def read_sparse_model(sparse_dir: Path | None) -> tuple[np.ndarray, dict] | None:
+    """COLMAP points and `{image name: (3x4 cam_from_world, camera)}` in the raw reconstruction frame."""
+    if sparse_dir is None or not Path(sparse_dir).is_dir():
+        return None
+    try:
+        import pycolmap as pc
+
+        rec = pc.Reconstruction(str(sparse_dir))
+        poses = {}
+        for i in sorted(rec.reg_image_ids()):
+            im = rec.image(i)
+            M = (im.cam_from_world() if callable(im.cam_from_world) else im.cam_from_world).matrix()
+            poses[im.name] = (np.asarray(M, dtype=np.float64), rec.camera(im.camera_id))
+        pts = np.array([p.xyz for p in rec.points3D.values()], dtype=np.float64).reshape(-1, 3)
+    except Exception:
+        return None
+    return (pts, poses) if len(poses) >= 3 and len(pts) >= 20 else None
+
+
+def recover_mesh_frame(
+    glb_verts: np.ndarray,
+    sparse_dir: Path | None,
+    floor_to_ceiling_m: float = 2.70,
+) -> dict | None:
+    """Recover the COLMAP -> mesh similarity: v = s * R @ x - [0, floor_y, 0] (as applied by tsdf_mesh.py).
+
+    s and R are recomputed exactly as the mesher does. Only the vertical floor shift is searched, then the whole
+    transform is checked against the mesh. `proven` is False when the camera set does not belong to this mesh.
+    """
+    model = read_sparse_model(sparse_dir)
+    if model is None or len(glb_verts) < 200:
+        return None
+    pts, poses = model
+    try:
+        from metric_scale import compute_scale_from_points, rodrigues_align
+
+        cam_mats = np.array([M for M, _ in poses.values()], dtype=np.float64)
+        s_fac, up_v, _ = compute_scale_from_points(pts, cam_mats, floor_to_ceiling_m=floor_to_ceiling_m or 2.70)
+        R = rodrigues_align(up_v, np.array([0.0, 1.0, 0.0], dtype=np.float64))
+    except Exception:
+        return None
+    q = (pts * s_fac) @ R.T
+    field = NearField(np.asarray(glb_verts, dtype=np.float64))
+    guess = float(np.percentile(q[:, 1], 5) - np.percentile(glb_verts[:, 1], 5))
+    sub = q[:: max(1, len(q) // 20000)]
+    ys = np.arange(guess - 1.2, guess + 1.2, 0.02)
+    fr = np.array([field.fraction(sub - [0.0, y, 0.0]) for y in ys])
+    top = np.flatnonzero(fr >= fr.max() - 0.004)
+    floor_y = float(np.median(ys[top]))
+    aligned = sub - [0.0, floor_y, 0.0]
+    fine = NearField(np.asarray(glb_verts, dtype=np.float64), cell=0.03)
+    support = fine.fraction(aligned)
+    gain = alignment_gain(fine, aligned, support)
+    return {
+        "s": float(s_fac), "R": R, "floor_y": floor_y, "support": round(support, 3), "gain": round(gain, 3),
+        "proven": bool(support >= 0.4 and gain <= -0.015),
+        "points": pts, "poses": poses, "field": field,
+    }
+
+
+def sanitize_unseen_areas(raw: object, glb_path: Path | None = None) -> list[dict]:
+    """Normalise portal_cap.py output into the honest "not scanned" list shown by plan, viewer and booklet.
+
+    An area keeps a 3D position only when portal_cap proved it (`placed`) and it still lies inside the mesh box;
+    every other one is listed without a position. Nothing here is ever marked authentic.
+    """
+    items = raw.get("portals") if isinstance(raw, dict) else raw
+    if not isinstance(items, list):
+        return []
+    lo = hi = None
+    if glb_path is not None and Path(glb_path).is_file():
+        v, _ = read_glb_verts_and_colors(Path(glb_path))
+        if len(v):
+            lo, hi = v.min(axis=0) - 0.3, v.max(axis=0) + 0.3
+    out: list[dict] = []
+    for i, p in enumerate(items[:24]):
+        if not isinstance(p, dict) or p.get("target_room_id"):
+            continue
+        anchor = p.get("anchor_mesh") if "anchor_mesh" in p else p.get("anchor")
+        placed = False
+        if p.get("placed") is True and isinstance(anchor, list) and len(anchor) == 3 and lo is not None:
+            try:
+                a = np.array([float(k) for k in anchor], dtype=np.float64)
+                placed = bool(np.all(np.isfinite(a)) and np.all(a >= lo) and np.all(a <= hi))
+            except (TypeError, ValueError):
+                placed = False
+        photo_no = p.get("photo_number")
+        out.append({
+            "id": _clean_text(p.get("id") or f"unseen_{i + 1}", 48),
+            "label_tr": UNSEEN_LABEL_TR,
+            "region_tr": _clean_text(p.get("region_tr"), 60),
+            "photo_number": int(photo_no) if isinstance(photo_no, (int, float)) and not isinstance(photo_no, bool) else None,
+            "kind": "dark_opening" if p.get("kind") == "dark_opening" else "low_coverage_zone",
+            "instruction_tr": _clean_text(p.get("instruction_tr"), 260),
+            "authentic": False,
+            "placed": placed,
+            "anchor": [round(float(k), 3) for k in anchor] if placed else None,
+        })
+    return out
 
 
 def snap_anchor_to_surface(
@@ -500,6 +751,7 @@ def propose_museum_hotspots(
 
     room_center = np.median(verts, axis=0)
     room_center[1] = float(np.clip(room_center[1], 1.1, 1.5))
+    room = measure_room(verts)
 
     # Eye-level & display-table vertical band (0.65 m – 1.80 m above floor)
     band = (verts[:, 1] >= 0.65) & (verts[:, 1] <= 1.80)
@@ -543,38 +795,42 @@ def propose_museum_hotspots(
 
     raw_items = []
     for idx, anc in enumerate(chosen, start=1):
-        az = math.degrees(math.atan2(anc[0] - room_center[0], -(anc[2] - room_center[2])))
-        sector = (
-            "Kuzey Duvarı" if -45 <= az <= 45
-            else ("Doğu Duvarı" if 45 < az <= 135 else ("Batı Duvarı" if -135 <= az < -45 else "Güney Duvarı"))
-        )
+        sector = f"Duvar {wall_letter(room, float(anc[0]), float(anc[2]))}"
         raw_items.append({
             "id": f"otomatik_eser_{idx}",
-            "title": f"Önerilen Eser Noktası #{idx} ({sector})",
-            "category": "Otomatik Kürasyon Taslağı",
-            "period": "Belirtilmedi",
-            "material": "Küratör tarafından eklenecek",
+            "title": f"Önerilen Nokta #{idx} ({sector})",
+            "category": "Taslak — eser bilgisi girilmedi",
+            "period": "",
+            "material": "",
             "gallery": sector,
             "anchor": [round(float(anc[0]), 3), round(float(anc[1]), 3), round(float(anc[2]), 3)],
-            "summary": f"3D mesh renk ve doku analiziyle {sector.lower()} üzerinde otomatik önerilen odak noktası. Küratör Modu ile başlık ve tarihçeyi güncelleyebilirsiniz.",
-            "full_history": f"Bu pin, taranan 3D odadaki {sector.lower()} yüzeyinin görsel belirginliği ve erişilebilir bakış açısı analiz edilerek otomatik olarak önerildi. Gerçek müze kurulumunda bu noktaya ait eserin dönem, malzeme, köken ve detaylı tarihçe bilgilerini Küratör Modu üzerinden doğrudan düzenleyebilirsiniz.",
+            "summary": f"{sector} üzerinde, renk ve doku farkına göre otomatik seçilen nokta. Burada bir eser olduğu doğrulanmadı.",
+            "full_history": "Bu nokta otomatik seçildi; eser adı, dönemi ve tarihçesi henüz girilmedi. Küratör Modu ile düzenleyin veya silin.",
+            "smartboard_bullets": ["Otomatik öneri: eser bilgisi girilmedi"],
             "auto_proposed": True,
         })
 
     out = validate_and_enrich_exhibits(
         {
-            "museum_title": "Otomatik Kürasyon Taslağı",
-            "museum_subtitle": "3D yüzey analiziyle önerilen noktalar — tıklayıp düzenleyin",
+            "museum_title": "Taranan Oda",
+            "museum_subtitle": "Otomatik önerilen noktalar — eser bilgisi henüz girilmedi",
             "demo_template": False,
-            "demo_note": "Bu noktalar 3D oda yüzeyinden otomatik önerildi; 'Eser Ekle' veya düzenleme ile kendi müze bilgilerinizi girebilirsiniz.",
+            "demo_note": "TASLAK: Noktalar otomatik önerildi, eser bilgisi girilmedi. Küratör Modu ile düzenleyin veya silin.",
             "exhibits": raw_items,
         },
         glb_path=glb_path,
         reorder_tour=True,
     )
     for idx, ex in enumerate(out["exhibits"], start=1):
-        ex["title"] = f"Önerilen Eser Noktası #{idx} ({ex.get('gallery') or 'Oda'})"
+        ex["title"] = f"Önerilen Nokta #{idx} ({ex.get('gallery') or 'Oda'})"
     return out
+
+
+def _pinhole_params(cam: object) -> tuple[float, float, float, float]:
+    p = np.asarray(cam.params, dtype=np.float64)
+    if any(k in str(cam.model) for k in ("SIMPLE", "RADIAL")) and "OPENCV" not in str(cam.model):
+        return float(p[0]), float(p[0]), float(p[1]), float(p[2])
+    return float(p[0]), float(p[1]), float(p[2]), float(p[3])
 
 
 def attach_real_photo_thumbs(
@@ -594,47 +850,20 @@ def attach_real_photo_thumbs(
         return 0
     try:
         import cv2
-        import pycolmap as pc
-        from metric_scale import compute_scale_from_points, rodrigues_align
-    except Exception:
-        return 0
-
-    try:
-        rec = pc.Reconstruction(str(sparse_dir))
-        reg_ids = sorted(rec.reg_image_ids())
-        if len(reg_ids) < 3:
-            return 0
-        pts_sp = np.array([p.xyz for p in rec.points3D.values()], dtype=np.float64)
-        cam_mats = np.array([
-            (rec.image(i).cam_from_world() if callable(rec.image(i).cam_from_world) else rec.image(i).cam_from_world).matrix()
-            for i in reg_ids
-        ], dtype=np.float64)
-        s_fac, up_v, _ = compute_scale_from_points(pts_sp, cam_mats, floor_to_ceiling_m=floor_to_ceiling_m)
-        R_lvl = rodrigues_align(up_v, np.array([0.0, 1.0, 0.0], dtype=np.float64))
-        pts_m = (pts_sp * s_fac) @ R_lvl.T
 
         glb_v, _ = read_glb_verts_and_colors(glb_path)
-        if len(glb_v) < 20:
-            return 0
-        # Recover TSDF vertical floor shift (verts_glb = verts_yup - [0, floor_y, 0])
-        floor_y = float(np.percentile(pts_m[:, 1], 5) - np.percentile(glb_v[:, 1], 5))
+        frame = recover_mesh_frame(glb_v, sparse_dir, floor_to_ceiling_m)
     except Exception:
         return 0
+    # A photo from a different reconstruction would show the wrong wall: no photo is the honest answer then.
+    if frame is None or not frame["proven"]:
+        return 0
+    s_fac, R_lvl, floor_y = frame["s"], frame["R"], frame["floor_y"]
 
-    # Pre-cache camera extrinsics & intrinsics
     cam_cache = []
-    for iid in reg_ids:
-        im = rec.image(iid)
-        cam = rec.camera(im.camera_id)
-        p = np.asarray(cam.params, dtype=np.float64)
-        model_name = str(cam.model)
-        if "SIMPLE" in model_name:
-            fx = fy = float(p[0])
-            cx, cy = float(p[1]), float(p[2])
-        else:
-            fx, fy, cx, cy = float(p[0]), float(p[1]), float(p[2]), float(p[3])
-        M = (im.cam_from_world() if callable(im.cam_from_world) else im.cam_from_world).matrix()
-        cam_cache.append((im.name, int(cam.width), int(cam.height), fx, fy, cx, cy, M[:, :3], M[:, 3]))
+    for name, (M, cam) in frame["poses"].items():
+        fx, fy, cx, cy = _pinhole_params(cam)
+        cam_cache.append((name, int(cam.width), int(cam.height), fx, fy, cx, cy, M[:, :3], M[:, 3]))
 
     attached = 0
     is_demo = bool(museum_data.get("demo_template", False))
@@ -706,6 +935,8 @@ def validate_and_enrich_exhibits(
     sparse_dir: Path | None = None,
     images_dir: Path | None = None,
     floor_to_ceiling_m: float = 2.70,
+    scale_source: str = "",
+    unseen_data: object = None,
 ) -> dict:
     """Validate exhibit JSON, enrich device-tiered summaries, glossary, era, minimap, mesh-snap & tour."""
     if not isinstance(raw_data, dict):
@@ -725,7 +956,7 @@ def validate_and_enrich_exhibits(
             mesh_verts = v[::step]
             room_center = np.median(v, axis=0)
             room_center[1] = float(np.clip(room_center[1], 1.1, 1.5))
-            minimap = extract_minimap_outline(mesh_verts)
+            minimap = extract_minimap_outline(v)
 
     seen_ids: set[str] = set()
     cleaned: list[dict] = []
@@ -768,8 +999,8 @@ def validate_and_enrich_exhibits(
                 warnings.append(f"'{title}' yüzeye uzak ({sd:.2f} m) — konumu kontrol et.")
 
         full_hist = _clean_text(raw.get("full_history") or raw.get("history") or raw.get("summary"), 12000)
-        summary = synthesize_mobile_summary(full_hist, _clean_text(raw.get("summary"), 400), limit=260)
-        mobile_short = synthesize_mobile_summary(full_hist, _clean_text(raw.get("mobile_summary"), 240), limit=185)
+        summary = synthesize_mobile_summary(full_hist, raw.get("summary") or "", limit=260)
+        mobile_short = synthesize_mobile_summary(full_hist, raw.get("mobile_summary") or "", limit=185)
         word_count = len(re.findall(r"\w+", full_hist))
         read_sec = max(12, int(round((word_count / 165.0) * 60.0)))
 
@@ -784,7 +1015,7 @@ def validate_and_enrich_exhibits(
                     })
 
         facts_raw = raw.get("key_facts")
-        key_facts = [_clean_text(x, 220) for x in facts_raw[:8]] if isinstance(facts_raw, list) else []
+        key_facts = [_soft_cut(x, 220) for x in facts_raw[:8]] if isinstance(facts_raw, list) else []
         key_facts = [x for x in key_facts if x]
 
         sources_raw = raw.get("sources")
@@ -848,26 +1079,34 @@ def validate_and_enrich_exhibits(
             continue
         plabel = _clean_text(p_raw.get("label"), 90)
         target_rid = _clean_text(p_raw.get("target_room_id"), 64)
+        if not plabel or not target_rid:
+            continue
+        # A link without a surveyed position stays a menu entry; it is never drawn at a made-up doorway.
         panc = p_raw.get("anchor")
-        if not plabel or not target_rid or not isinstance(panc, list) or len(panc) != 3:
-            continue
-        try:
-            pa = np.array([float(panc[0]), float(panc[1]), float(panc[2])], dtype=np.float64)
-        except (TypeError, ValueError):
-            continue
-        if not np.all(np.isfinite(pa)):
-            continue
-        if len(mesh_verts) > 0:
-            cand, sd = snap_anchor_to_surface(pa, mesh_verts, room_center, offset_toward_center_m=0.07)
-            if sd <= snap_max_m:
-                pa = cand
+        anchor_out = None
+        if isinstance(panc, list) and len(panc) == 3:
+            try:
+                pa = np.array([float(panc[0]), float(panc[1]), float(panc[2])], dtype=np.float64)
+            except (TypeError, ValueError):
+                pa = np.full(3, np.nan)
+            if np.all(np.isfinite(pa)):
+                if len(mesh_verts) > 0:
+                    cand, sd = snap_anchor_to_surface(pa, mesh_verts, room_center, offset_toward_center_m=0.07)
+                    if sd <= snap_max_m:
+                        pa = cand
+                anchor_out = [round(float(pa[0]), 3), round(float(pa[1]), 3), round(float(pa[2]), 3)]
         portals_out.append({
             "id": _clean_text(p_raw.get("id") or f"portal_{p_idx + 1}", 48),
             "label": plabel,
             "target_room_id": target_rid,
             "summary": _clean_text(p_raw.get("summary"), 160),
-            "anchor": [round(float(pa[0]), 3), round(float(pa[1]), 3), round(float(pa[2]), 3)],
+            "anchor": anchor_out,
         })
+
+    unseen_areas = sanitize_unseen_areas(unseen_data if unseen_data is not None else raw_data.get("unseen_areas"), glb_path)
+    scale_raw = raw_data.get("scale") if isinstance(raw_data.get("scale"), dict) else {}
+    src = scale_source or ("user" if scale_raw.get("source") == "user" else "assumed")
+    ceil_m = float(floor_to_ceiling_m or 0.0) if scale_source else float(scale_raw.get("ceiling_m") or floor_to_ceiling_m or 0.0)
 
     overlap_pairs = []
     for i in range(len(cleaned)):
@@ -887,7 +1126,9 @@ def validate_and_enrich_exhibits(
         "demo_note": _clean_text(raw_data.get("demo_note"), 300),
         "room_center": [round(float(x), 3) for x in room_center],
         "minimap": minimap,
+        "scale": {"ceiling_m": round(ceil_m, 2), "source": src, "note_tr": scale_note_tr(ceil_m, src)},
         "portals": portals_out,
+        "unseen_areas": unseen_areas,
         "exhibits": cleaned,
         "quiz": quiz_items,
         "audit": {
@@ -896,6 +1137,8 @@ def validate_and_enrich_exhibits(
             "glossary_total_terms": sum(len(e["glossary_hits"]) for e in cleaned),
             "quiz_count": len(quiz_items),
             "portal_count": len(portals_out),
+            "unseen_count": len(unseen_areas),
+            "unseen_placed": sum(1 for u in unseen_areas if u["placed"]),
             "photo_thumbs": 0,
             "has_minimap": bool(minimap),
             "overlap_warnings": len(overlap_pairs),

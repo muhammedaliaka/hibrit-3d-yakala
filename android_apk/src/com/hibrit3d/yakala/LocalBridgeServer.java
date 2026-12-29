@@ -448,6 +448,10 @@ public class LocalBridgeServer {
                     cam2.getStatusJson().getBytes(StandardCharsets.UTF_8));
             return;
         }
+        if ("GET".equals(method) && "/__cam/frame".equals(path)) {
+            sendResponse(out, 200, "OK", "application/octet-stream", cam2.getLiveFrame());
+            return;
+        }
         if ("POST".equals(method) && "/__cam/lens".equals(path)) {
             String target = q.getOrDefault("id", "wide");
             sendResponse(out, 200, "OK", "application/json; charset=utf-8",

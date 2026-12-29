@@ -18,12 +18,14 @@ import datetime
 import ipaddress
 import json
 import mimetypes
+import os
 import re
 import shutil
 import socket
 import ssl
 import subprocess
 import sys
+import tempfile
 import threading
 import urllib.parse
 import zipfile
@@ -510,6 +512,28 @@ def is_allowed_origin(origin: str | None) -> bool:
         return False
 
 
+DEMO_EXHIBITS = Path(__file__).resolve().parent / "museum_data" / "topkapi_demo_exhibits.json"
+
+
+def load_session_exhibits(sdir: Path, demo: bool = False) -> tuple[dict, Path | None]:
+    """A session's own exhibits, or an empty museum. The Topkapı sample is only ever used on explicit request
+    (`?demo=1`), so its artefacts can never appear on the walls of a real scanned room."""
+    src = DEMO_EXHIBITS if demo else sdir / "museum_exhibits.json"
+    if src.is_file():
+        data = json.loads(src.read_text(encoding="utf-8"))
+        if not demo and isinstance(data, dict) and data.get("demo_template"):
+            # Older versions saved the sample into real sessions: keep only what the curator added
+            sample = {e["id"] for e in json.loads(DEMO_EXHIBITS.read_text(encoding="utf-8"))["exhibits"]} if DEMO_EXHIBITS.is_file() else set()
+            own = [e for e in data.get("exhibits") or [] if isinstance(e, dict) and e.get("id") not in sample]
+            data = {**data, "demo_template": False, "demo_note": "", "museum_title": "Taranan Oda", "museum_subtitle": "", "exhibits": own}
+        return data, src
+    return {"museum_title": "Taranan Oda", "museum_subtitle": "Henüz eser eklenmedi", "exhibits": []}, None
+
+
+def wants_demo(query: str) -> bool:
+    return urllib.parse.parse_qs(query).get("demo", ["0"])[0] == "1"
+
+
 def resolve_floor_to_ceiling_m(session_dir: Path, recon_dir: Path) -> float:
     """Read real room ceiling height from metric_scale_report.json or session_manifest.json (no blind 2.70!)."""
     rep_p = recon_dir / "metric_scale_report.json"
@@ -532,11 +556,12 @@ def resolve_floor_to_ceiling_m(session_dir: Path, recon_dir: Path) -> float:
 
 
 def carve_session_floaters(session_dir: Path) -> dict[str, Any]:
-    """One-click ray space-carving + needle/island pruning + audit + .splat/.glb export for a session PLY."""
+    """One-click clean-up of a session PLY. Every deleting step is judged through the real cameras and undone
+    when the photos match worse afterwards, so the button can never punch holes into walls."""
     ply_ss = find_session_file(session_dir, "ODA_3DGS_SUPERSPLAT.ply")
-    ply_clean = find_session_file(session_dir, "ODA_3DGS_TEMIZ.ply")
-    ply_raw = find_session_file(session_dir, "ODA_3DGS_MODELI.ply")
-    src_ply = ply_ss or ply_clean or ply_raw
+    # The un-levelled model still lies in the camera frame of sparse/0; only there can it be compared with the photos
+    ply_cam = find_session_file(session_dir, "ODA_3DGS_TEMIZ.ply") or find_session_file(session_dir, "ODA_3DGS_MODELI.ply")
+    src_ply = ply_cam or ply_ss
     if src_ply is None:
         raise FileNotFoundError("Temizlenecek 3DGS .ply dosyasi bulunamadi.")
     out_dir = src_ply.parent
@@ -546,39 +571,60 @@ def carve_session_floaters(session_dir: Path) -> dict[str, Any]:
     py = str(ROOT / ".venv" / "Scripts" / "python.exe")
     if not Path(py).exists():
         py = sys.executable
+    can_check = ply_cam is not None and sparse_dir.is_dir() and img_dir.is_dir()
 
-    if sparse_dir.is_dir() and img_dir.is_dir():
-        if not depths_dir.is_dir() or not any(depths_dir.glob("*.npy")):
-            r_d = subprocess.run([py, str(ROOT / "hybrid" / "depth_priors.py"), str(img_dir), str(depths_dir)], capture_output=True, text=True, timeout=240)
-            if r_d.returncode != 0:
-                raise RuntimeError((r_d.stderr or r_d.stdout)[-300:])
+    def tool(name: str, *a: Any, timeout: int = 180) -> subprocess.CompletedProcess:
+        return subprocess.run([py, str(ROOT / "hybrid" / name), *map(str, a)], capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=timeout, env={**os.environ, "PYTHONUTF8": "1"})
 
-    carved_tmp = out_dir / "_carved_tmp.ply"
+    if can_check and (not depths_dir.is_dir() or not any(depths_dir.glob("*.npy"))):
+        r_d = tool("depth_priors.py", img_dir, depths_dir, timeout=240)
+        if r_d.returncode != 0:
+            raise RuntimeError((r_d.stderr or r_d.stdout)[-300:])
+
     ply_out = out_dir / "ODA_3DGS_HAVASIZ_TEMIZ.ply"
     splat_out = out_dir / "ODA_3DGS_HAVASIZ_KOMPAKT.splat"
     glb_out = out_dir / "ODA_MESH.glb"
     audit_rep = out_dir / "audit_3dgs_report.json"
+    real_h = resolve_floor_to_ceiling_m(session_dir, out_dir)
+    gates: list[dict[str, Any]] = []
+    with tempfile.TemporaryDirectory(dir=out_dir, prefix="_temizlik_") as td:
+        tmp = Path(td)
+        cur = src_ply
+        steps: list[tuple[str, str, list[Any]]] = []
+        if can_check and any(depths_dir.glob("*.npy")):
+            steps.append(("kamera_onu_boslugu", "space_carve.py", ["--sparse", sparse_dir, "--depths", depths_dir, "--margin-ratio", "0"]))
+        steps.append(("hayalet_ve_kopuk_ada", "prune_ply.py", ["--min-opacity", "0.02", "--max-scale-mult", "60", "--remove-islands"] if can_check else ["--min-opacity", "0.005", "--max-scale-mult", "1e9"]))
+        for i, (label, script, extra) in enumerate(steps):
+            cand = tmp / f"aday_{i}.ply"
+            r_s = tool(script, cur, cand, *extra)
+            if r_s.returncode != 0 or not cand.is_file():
+                gates.append({"step": label, "accepted": False, "reason": (r_s.stderr or r_s.stdout)[-200:]})
+                continue
+            if can_check:
+                g_rep = tmp / f"kapi_{i}.json"
+                r_g = tool("splat_render.py", "gate", cur, cand, "--data", out_dir, "--views", 8, "--long-side", 320, "--min-baseline", 12, "--report", g_rep, timeout=300)
+                if r_g.returncode != 0 or not g_rep.is_file():
+                    gates.append({"step": label, "accepted": False, "reason": (r_g.stderr or r_g.stdout)[-200:]})
+                    continue
+                g = json.loads(g_rep.read_text(encoding="utf-8"))
+                gates.append({"step": label, "accepted": g["accepted"], "reason": g["reason"], "psnr_db": [g["before"]["psnr_db"], g["after"]["psnr_db"]], "hole_pct": [g["before"]["hole_pct"], g["after"]["hole_pct"]]})
+                if not g["accepted"]:
+                    continue
+            else:
+                gates.append({"step": label, "accepted": True, "reason": "fotograf/kamera yok: yalnizca gorunmeyen parcalar silindi"})
+            cur = cand
+        if can_check:
+            # Audited here, in the camera frame, so the score includes how well the model matches the photos
+            tool("audit_3dgs.py", cur, "--data", out_dir, "--report", audit_rep)
+        if ply_cam is not None:
+            r_r = tool("repair_ply.py", cur, ply_out, *(["--sparse", sparse_dir] if sparse_dir.is_dir() else []), "--target-frame", "ydown", "--floor-to-ceiling-m", real_h)
+            if r_r.returncode != 0:
+                raise RuntimeError((r_r.stderr or r_r.stdout)[-300:])
+        else:
+            shutil.copy2(cur, ply_out)
 
-    cur_in = src_ply
-    if sparse_dir.is_dir() and depths_dir.is_dir() and any(depths_dir.glob("*.npy")):
-        cmd_c = [py, str(ROOT / "hybrid" / "space_carve.py"), str(src_ply), str(carved_tmp), "--sparse", str(sparse_dir), "--depths", str(depths_dir)]
-        if src_ply.name == "ODA_3DGS_SUPERSPLAT.ply" and ply_raw is not None:
-            real_h = resolve_floor_to_ceiling_m(session_dir, out_dir)
-            cmd_c.extend(["--ref-raw-ply", str(ply_raw), "--floor-to-ceiling-m", str(real_h)])
-        r_c = subprocess.run(cmd_c, capture_output=True, text=True, timeout=180)
-        if r_c.returncode == 0 and carved_tmp.is_file():
-            cur_in = carved_tmp
-
-    r_p = subprocess.run(
-        [py, str(ROOT / "hybrid" / "prune_ply.py"), str(cur_in), str(ply_out), "--min-opacity", "0.10", "--max-scale-mult", "15.0", "--max-aniso", "35.0", "--remove-islands"],
-        capture_output=True, text=True, timeout=180,
-    )
-    if carved_tmp.is_file():
-        carved_tmp.unlink(missing_ok=True)
-    if r_p.returncode != 0:
-        raise RuntimeError((r_p.stderr or r_p.stdout)[-300:])
-
-    subprocess.run([py, str(ROOT / "hybrid" / "compress_splat.py"), str(ply_out), str(splat_out), "--min-opacity", "0.10", "--max-gaussians", "380000"], capture_output=True, text=True, timeout=120)
+    subprocess.run([py, str(ROOT / "hybrid" / "compress_splat.py"), str(ply_out), str(splat_out), "--min-opacity", "0.02", "--max-gaussians", "380000"], capture_output=True, text=True, timeout=120)
     subprocess.run([py, str(ROOT / "hybrid" / "export_mesh.py"), str(ply_out), str(glb_out), "--min-opacity", "0.25", "--max-surfels", "60000"], capture_output=True, text=True, timeout=120)
     tsdf_glb = out_dir / "ODA_TSDF_MESH.glb"
     if sparse_dir.is_dir() and img_dir.is_dir() and depths_dir.is_dir() and any(depths_dir.glob("*.npy")):
@@ -589,14 +635,16 @@ def carve_session_floaters(session_dir: Path) -> dict[str, Any]:
             cmd_t.extend(["--masks", str(masks_dir)])
         subprocess.run(cmd_t, capture_output=True, text=True, timeout=180)
         if tsdf_glb.is_file():
-            subprocess.run([py, str(ROOT / "hybrid" / "floorplan_svg.py"), str(tsdf_glb), str(out_dir / "ODA_KAT_PLANI.svg")], capture_output=True, text=True, timeout=60)
-    subprocess.run([py, str(ROOT / "hybrid" / "audit_3dgs.py"), str(ply_out), "--report", str(audit_rep)], capture_output=True, text=True, timeout=90)
+            subprocess.run([py, str(ROOT / "hybrid" / "floorplan_svg.py"), str(tsdf_glb), str(out_dir / "ODA_KAT_PLANI.svg"), "--unseen", str(out_dir / "unseen_portals.json"), "--floor-to-ceiling-m", str(real_h)], capture_output=True, text=True, timeout=60)
+    if not can_check:
+        tool("audit_3dgs.py", ply_out, "--report", audit_rep)
     aud = json.loads(audit_rep.read_text(encoding="utf-8")) if audit_rep.is_file() else {}
     return {
         "ply_out": str(ply_out),
         "splat_out": str(splat_out),
         "glb_out": str(glb_out),
         "audit": aud,
+        "quality_gates": gates,
     }
 
 
@@ -1133,20 +1181,18 @@ class YakalaHandler(BaseHTTPRequestHandler):
             if not sdir.is_dir() or SESSIONS_DIR.resolve() not in sdir.parents:
                 self._send_json(404, {"error": "Oturum bulunamadı"})
                 return
-            ex_file = sdir / "museum_exhibits.json"
-            demo_file = Path(__file__).resolve().parent / "museum_data" / "topkapi_demo_exhibits.json"
-            src_file = ex_file if ex_file.is_file() else demo_file
-            if not src_file.is_file():
-                self._send_json(200, {"schema": "hibrit-museum-v2", "museum_title": sid, "exhibits": []})
-                return
             try:
+                demo = wants_demo(parsed.query)
+                raw_ex, src_file = load_session_exhibits(sdir, demo)
+                unseen_p = find_session_file(sdir, "unseen_portals.json")
                 glb_p = find_session_file(sdir, "ODA_TSDF_MESH.glb")
                 rdir = glb_p.parent if glb_p else best_recon_dir(sdir)
                 real_h = resolve_floor_to_ceiling_m(sdir, rdir)
                 cache_key = (
                     sid,
                     str(src_file),
-                    src_file.stat().st_mtime_ns,
+                    src_file.stat().st_mtime_ns if src_file else 0,
+                    unseen_p.stat().st_mtime_ns if unseen_p else 0,
                     glb_p.stat().st_mtime_ns if glb_p and glb_p.is_file() else 0,
                     real_h,
                 )
@@ -1156,17 +1202,20 @@ class YakalaHandler(BaseHTTPRequestHandler):
                     self._send_json(200, cached)
                     return
                 sys.path.insert(0, str(ROOT / "hybrid"))
+                from export_museum_html import load_unseen_json
+                from floorplan_svg import scale_source_for
                 from museum_curator import validate_and_enrich_exhibits
-                raw_ex = json.loads(src_file.read_text(encoding="utf-8"))
                 sp_dir = next((c for c in (rdir / "sparse" / "0", rdir / "sparse_metric") if c.is_dir()), None)
                 im_dir = (rdir / "images") if (rdir / "images").is_dir() else None
                 enriched = validate_and_enrich_exhibits(
                     raw_ex,
                     glb_path=glb_p,
-                    reorder_tour=(src_file == demo_file),
+                    reorder_tour=demo,
                     sparse_dir=sp_dir,
                     images_dir=im_dir,
                     floor_to_ceiling_m=real_h,
+                    scale_source=scale_source_for(real_h),
+                    unseen_data=load_unseen_json(unseen_p, None),
                 )
                 with YakalaHandler._museum_lock:
                     if len(YakalaHandler._museum_cache) > 16:
@@ -1181,7 +1230,7 @@ class YakalaHandler(BaseHTTPRequestHandler):
             try:
                 sys.path.insert(0, str(ROOT / "hybrid"))
                 from museum_campus import export_campus_html
-                demo_file = Path(__file__).resolve().parent / "museum_data" / "topkapi_demo_exhibits.json"
+                demo = wants_demo(parsed.query)
                 rooms_spec = []
                 if SESSIONS_DIR.is_dir():
                     sessions_root = SESSIONS_DIR.resolve()
@@ -1191,17 +1240,19 @@ class YakalaHandler(BaseHTTPRequestHandler):
                         glb_p = find_session_file(d, "ODA_TSDF_MESH.glb")
                         if glb_p is None:
                             continue
-                        ex_f = d / "museum_exhibits.json"
-                        src_f = ex_f if ex_f.is_file() else demo_file
                         try:
-                            raw_ex = json.loads(src_f.read_text(encoding="utf-8")) if src_f.is_file() else {"museum_title": d.name, "exhibits": []}
-                        except Exception:
-                            raw_ex = {"museum_title": d.name, "exhibits": []}
+                            raw_ex, src_f = load_session_exhibits(d, demo)
+                        except (OSError, ValueError):
+                            raw_ex, src_f = {"exhibits": []}, None
+                        if src_f is None:
+                            raw_ex["museum_title"] = d.name
+                        unseen_p = find_session_file(d, "unseen_portals.json")
                         rooms_spec.append({
                             "id": d.name,
                             "label": str(raw_ex.get("museum_title") or d.name)[:48],
                             "glb_path": str(glb_p),
                             "exhibits_data": raw_ex,
+                            "unseen_json": str(unseen_p) if unseen_p else None,
                             "floor_to_ceiling_m": resolve_floor_to_ceiling_m(d, glb_p.parent),
                         })
                 if not rooms_spec:
@@ -1222,10 +1273,7 @@ class YakalaHandler(BaseHTTPRequestHandler):
                 self._send_json(404, {"error": "Oturum bulunamadı"})
                 return
             try:
-                ex_file = sdir / "museum_exhibits.json"
-                demo_file = Path(__file__).resolve().parent / "museum_data" / "topkapi_demo_exhibits.json"
-                src_file = ex_file if ex_file.is_file() else demo_file
-                raw_ex = json.loads(src_file.read_text(encoding="utf-8")) if src_file.is_file() else {"museum_title": sid, "exhibits": []}
+                raw_ex, _ = load_session_exhibits(sdir, wants_demo(parsed.query))
                 glb_p = find_session_file(sdir, "ODA_TSDF_MESH.glb")
                 out_dir = best_recon_dir(sdir)
                 out_html = out_dir / "SANAL_MUZE_KITAPCIK.html"
@@ -1233,7 +1281,7 @@ class YakalaHandler(BaseHTTPRequestHandler):
                 from export_museum_booklet import export_museum_booklet_html
                 real_h = resolve_floor_to_ceiling_m(sdir, glb_p.parent if glb_p else out_dir)
                 with YakalaHandler._museum_lock:
-                    export_museum_booklet_html(out_html, raw_ex, glb_path=glb_p, floor_to_ceiling_m=real_h)
+                    export_museum_booklet_html(out_html, raw_ex, glb_path=glb_p, floor_to_ceiling_m=real_h, unseen_json=find_session_file(sdir, "unseen_portals.json"))
                 self._send_file(200, out_html, "text/html; charset=utf-8")
             except Exception as exc:
                 self._send_json(400, {"error": str(exc)})
@@ -1248,10 +1296,7 @@ class YakalaHandler(BaseHTTPRequestHandler):
             qparams = urllib.parse.parse_qs(parsed.query)
             full_mesh = (qparams.get("quality", ["lite"])[0] == "full")
             try:
-                ex_file = sdir / "museum_exhibits.json"
-                demo_file = Path(__file__).resolve().parent / "museum_data" / "topkapi_demo_exhibits.json"
-                src_file = ex_file if ex_file.is_file() else demo_file
-                raw_ex = json.loads(src_file.read_text(encoding="utf-8")) if src_file.is_file() else {"museum_title": sid, "exhibits": []}
+                raw_ex, _ = load_session_exhibits(sdir, wants_demo(parsed.query))
                 glb_p = find_session_file(sdir, "ODA_TSDF_MESH.glb")
                 out_dir = best_recon_dir(sdir)
                 out_name = "SANAL_MUZE_TAM_DETAY.html" if full_mesh else "SANAL_MUZE_CEVRIMDISI.html"
@@ -1259,6 +1304,7 @@ class YakalaHandler(BaseHTTPRequestHandler):
                 sys.path.insert(0, str(ROOT / "hybrid"))
                 from export_museum_html import export_offline_museum_html
                 real_h = resolve_floor_to_ceiling_m(sdir, glb_p.parent if glb_p else out_dir)
+                splat_p = None if full_mesh else find_session_file(sdir, "ODA_3DGS_YUP.ply")
                 with YakalaHandler._museum_lock:
                     export_offline_museum_html(
                         out_html,
@@ -1267,6 +1313,8 @@ class YakalaHandler(BaseHTTPRequestHandler):
                         max_embed_glb_mb=8.0,
                         smartboard_lite=not full_mesh,
                         floor_to_ceiling_m=real_h,
+                        splat_ply=splat_p,
+                        unseen_json=find_session_file(sdir, "unseen_portals.json"),
                     )
                 self._send_file(200, out_html, "text/html; charset=utf-8", {"Content-Disposition": f'attachment; filename="{sid}_{out_name}"'})
             except Exception as exc:
@@ -1495,7 +1543,11 @@ class YakalaHandler(BaseHTTPRequestHandler):
                 if length <= 0 or length > 4194304:
                     raise ValueError("Geçersiz müze JSON boyutu (max 4 MB)")
                 raw_ex = json.loads(self.rfile.read(length).decode("utf-8"))
+                if isinstance(raw_ex, dict) and raw_ex.get("demo_template"):
+                    raise ValueError("Örnek müze içeriği gerçek oturuma kaydedilmez")
                 sys.path.insert(0, str(ROOT / "hybrid"))
+                from export_museum_html import load_unseen_json
+                from floorplan_svg import scale_source_for
                 from museum_curator import validate_and_enrich_exhibits
                 glb_p = find_session_file(sdir, "ODA_TSDF_MESH.glb")
                 rdir = glb_p.parent if glb_p else best_recon_dir(sdir)
@@ -1503,7 +1555,8 @@ class YakalaHandler(BaseHTTPRequestHandler):
                 sp_dir = next((c for c in (rdir / "sparse" / "0", rdir / "sparse_metric") if c.is_dir()), None)
                 im_dir = (rdir / "images") if (rdir / "images").is_dir() else None
                 enriched = validate_and_enrich_exhibits(
-                    raw_ex, glb_path=glb_p, reorder_tour=False, sparse_dir=sp_dir, images_dir=im_dir, floor_to_ceiling_m=real_h
+                    raw_ex, glb_path=glb_p, reorder_tour=False, sparse_dir=sp_dir, images_dir=im_dir, floor_to_ceiling_m=real_h,
+                    scale_source=scale_source_for(real_h), unseen_data=load_unseen_json(find_session_file(sdir, "unseen_portals.json"), None),
                 )
                 ex_file = sdir / "museum_exhibits.json"
                 tmp_file = sdir / "museum_exhibits.json.tmp"
@@ -1528,14 +1581,18 @@ class YakalaHandler(BaseHTTPRequestHandler):
                 return
             try:
                 sys.path.insert(0, str(ROOT / "hybrid"))
-                from museum_curator import attach_real_photo_thumbs, propose_museum_hotspots
-                prop = propose_museum_hotspots(glb_p, max_hotspots=5)
+                from export_museum_html import load_unseen_json
+                from floorplan_svg import scale_source_for
+                from museum_curator import propose_museum_hotspots, validate_and_enrich_exhibits
                 rdir = glb_p.parent
+                real_h = resolve_floor_to_ceiling_m(sdir, rdir)
                 sp_dir = next((c for c in (rdir / "sparse" / "0", rdir / "sparse_metric") if c.is_dir()), None)
                 im_dir = (rdir / "images") if (rdir / "images").is_dir() else None
-                if sp_dir and im_dir:
-                    real_h = resolve_floor_to_ceiling_m(sdir, rdir)
-                    prop["audit"]["photo_thumbs"] = attach_real_photo_thumbs(prop, glb_p, sp_dir, im_dir, floor_to_ceiling_m=real_h)
+                prop = validate_and_enrich_exhibits(
+                    propose_museum_hotspots(glb_p, max_hotspots=5), glb_path=glb_p, sparse_dir=sp_dir, images_dir=im_dir,
+                    floor_to_ceiling_m=real_h, scale_source=scale_source_for(real_h),
+                    unseen_data=load_unseen_json(find_session_file(sdir, "unseen_portals.json"), None),
+                )
                 ex_file = sdir / "museum_exhibits.json"
                 tmp_file = sdir / "museum_exhibits.json.tmp"
                 tmp_file.write_text(json.dumps(prop, ensure_ascii=False, indent=2), encoding="utf-8")

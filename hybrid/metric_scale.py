@@ -26,6 +26,8 @@ def _read_ply_vertices(path: Path) -> tuple[list[str], int, np.ndarray]:
         n_verts = 0
         while True:
             line = f.readline().decode("ascii")
+            if not line:
+                raise ValueError(f"PLY yarim kalmis, baslik bitmiyor: {path}")
             header_lines.append(line)
             if line.startswith("element vertex "):
                 n_verts = int(line.split()[-1])
@@ -198,6 +200,11 @@ def scale_ply(ply_in: Path, ply_out: Path, s: float, R: np.ndarray | None = None
             q_batch = arr[:, q_cols].astype(np.float64)
             q_rot = rotmat_to_quat_wxyz(R)
             arr[:, q_cols] = quat_left_mul_wxyz(q_rot, q_batch)
+        rest_cols = [idx_map[nm] for nm in prop_names if nm.startswith("f_rest_")]
+        if rest_cols:
+            from splat_render import rotate_sh_rest
+
+            arr[:, rest_cols] = rotate_sh_rest(arr[:, rest_cols], R)
     if shift is not None:
         xyz = xyz + shift.reshape(1, 3)
 

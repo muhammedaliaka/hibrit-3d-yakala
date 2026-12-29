@@ -14,6 +14,10 @@ How it works:
      AND more views contradict it than support it, that Gaussian is mathematically proven to be
      a mid-air floater and is carved out cleanly!
 
+Measured on a real 480k room model (2026-12-29): the ray test follows a single-photo depth guess and also
+removes true walls (26.1 -> 10.8..21.6 dB). It is therefore OFF by default (margin 0); only the empty sphere
+around each camera is cleared, which improved the same model to 26.5 dB. Always run splat_render.py gate after it.
+
 Works directly on COLMAP-coordinate PLYs (standard train_3dgs output) OR metric-leveled Y-up PLYs
 when given `--floor-to-ceiling-m` + `--yup` / `--ref-raw-ply`.
 """
@@ -231,7 +235,7 @@ def main() -> None:
     ap.add_argument("dst_ply", type=Path)
     ap.add_argument("--sparse", type=Path, required=True)
     ap.add_argument("--depths", type=Path, required=True)
-    ap.add_argument("--margin-ratio", type=float, default=0.72, help="Yuzeyin bu oranindan daha ondeki Gaussian havada sayilir")
+    ap.add_argument("--margin-ratio", type=float, default=0.0, help="Yuzeyin bu oranindan daha ondeki Gaussian havada sayilir. 0 = isin oymasi kapali (olculdu: 0.45-0.72 gercek modelde 4.5-15 dB kayip ve %3-20 delik)")
     ap.add_argument("--min-violations", type=int, default=3, help="En az kac farkli kamera bosluk ihlali gormeli")
     ap.add_argument("--free-space-ratio", type=float, default=0.05)
     ap.add_argument("--ref-raw-ply", type=Path, default=None, help="src_ply Y-up metrikse ham COLMAP PLY yolu")

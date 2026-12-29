@@ -102,16 +102,16 @@ html, body {
 
 /* ALERT BANNER */
 .alert-banner {
-  padding: 7px 12px;
-  font-size: 12.5px;
+  padding: 11px 14px;
+  font-size: 16px;
   font-weight: 700;
   text-align: center;
   z-index: 25;
   flex-shrink: 0;
 }
-.alert-banner.warn { background: rgba(245, 158, 11, 0.92); color: #161002; }
-.alert-banner.danger { background: rgba(239, 68, 68, 0.94); color: #fff; }
-.alert-banner.good { background: rgba(16, 185, 129, 0.92); color: #03150e; }
+.alert-banner.warn { background: #c98a2b; color: #161002; }
+.alert-banner.danger { background: #a8403c; color: #fff; }
+.alert-banner.good { background: #1f6f5c; color: #fff; }
 
 /* VIEWFINDER */
 /* Transparent mode lets native Camera2 TextureView show straight through WebView */
@@ -420,7 +420,7 @@ html.native-cam2 .camera-fallback {
 /* 360 COVERAGE DOME (3 rows x 12 azimuth sectors = 36 cells) */
 .ring-360 {
   position: absolute;
-  bottom: 58px;
+  bottom: 118px;
   left: 50%;
   transform: translateX(-50%);
   display: flex;
@@ -459,19 +459,58 @@ html.native-cam2 .camera-fallback {
 }
 .tour-bar {
   position: absolute;
-  top: 52px;
+  bottom: 50px;
   left: 50%;
   transform: translateX(-50%);
-  padding: 5px 12px;
-  border-radius: 999px;
-  background: rgba(14, 165, 233, 0.90);
-  color: #031522;
-  font-size: 11.5px;
-  font-weight: 800;
-  white-space: nowrap;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  min-height: 44px;
+  padding: 10px 16px;
+  border: 1px solid rgba(255,255,255,0.16);
+  border-radius: 12px;
+  background: rgba(20, 26, 36, 0.92);
+  color: var(--text);
+  font: inherit;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.3;
+  text-align: center;
   z-index: 15;
   pointer-events: none;
 }
+.tour-bar.tappable {
+  min-height: 56px;
+  background: #1f6f5c;
+  border-color: #3f9a84;
+  pointer-events: auto;
+  cursor: pointer;
+}
+.retake-panel {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
+  padding: 16px;
+  border: 1px solid rgba(255,255,255,0.16);
+  border-radius: 14px;
+  background: #141a24;
+  z-index: 24;
+}
+.retake-msg { font-size: 17px; font-weight: 700; line-height: 1.35; margin-bottom: 14px; }
+.retake-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.retake-actions button {
+  min-height: 58px;
+  border-radius: 12px;
+  border: 1px solid rgba(255,255,255,0.20);
+  color: var(--text);
+  font: inherit;
+  font-size: 16px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.retake-main { background: #1f6f5c; }
+.retake-keep { background: #2a3240; }
+.shutter-btn.busy { opacity: 0.45; pointer-events: none; }
 .preset-row { display: flex; gap: 6px; flex-wrap: wrap; }
 .preset-chip {
   border: 1px solid rgba(34,211,238,0.35);

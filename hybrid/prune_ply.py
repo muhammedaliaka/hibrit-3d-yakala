@@ -2,11 +2,15 @@
 
 Removes:
   1. NaN/Inf, low-opacity ghost haze (< min_opacity), and bloated clouds (> med_sc * max_scale_mult).
-  2. Extreme needle/spike artifacts (max_scale / min_scale > max_aniso).
+  2. Extreme needle/spike artifacts (longest / middle axis > max_aniso). A thin flat disk is NOT a needle:
+     walls and ceilings are made of them, so the thinnest axis is never used for this test.
   3. Camera free-space floaters: Gaussians hovering inside the empty air within `free_space_m`
      of known camera centers (e.g. floating wall pieces right in front of the lens!).
   4. Detached floating islands via 3D voxel 26-connected components (keeps the main room shell
      + large valid furniture components, deletes scattered mid-air / outside-room fragments).
+
+With `contribution` (visible pixel weight of every Gaussian, measured by the trainer) step 1 drops only the
+tail that together carries less than `max_lost_weight` of the picture, so it cannot open holes in walls.
 """
 
 from __future__ import annotations
@@ -106,6 +110,8 @@ def prune_ply(
     free_space_radius: float = 0.0,
     remove_islands: bool = False,
     island_voxel: float = 0.0,
+    contribution: np.ndarray | None = None,
+    max_lost_weight: float = 0.002,
 ) -> dict:
     with open(src, "rb") as f:
         hdr_bytes = b""
@@ -130,12 +136,19 @@ def prune_ply(
     opac = 1.0 / (1.0 + np.exp(-np.clip(np.nan_to_num(data[:, idx["opacity"]], nan=-30.0), -30, 30)))
     sc = np.exp(np.clip(np.nan_to_num(data[:, [idx["scale_0"], idx["scale_1"], idx["scale_2"]]], nan=10.0), -20, 10))
     max_sc = sc.max(axis=1)
-    min_sc = np.maximum(sc.min(axis=1), 1e-7)
-    aniso = max_sc / min_sc
+    aniso = max_sc / np.maximum(np.median(sc, axis=1), 1e-7)
     finite_sc = max_sc[finite_mask]
     med_sc = float(np.median(finite_sc)) if len(finite_sc) else 1.0
 
-    keep = finite_mask & (opac >= min_opacity) & (max_sc <= med_sc * max_scale_mult)
+    if contribution is not None:
+        c = np.where(finite_mask, np.nan_to_num(np.asarray(contribution, dtype=np.float64)), 0.0)
+        if len(c) != verts:
+            raise ValueError(f"contribution uzunlugu uyusmuyor: {len(c)} != {verts}")
+        order = np.argsort(c)
+        keep = finite_mask.copy()
+        keep[order[np.cumsum(c[order]) <= max_lost_weight * c.sum()]] = False
+    else:
+        keep = finite_mask & (opac >= min_opacity) & (max_sc <= med_sc * max_scale_mult)
     removed_basic = int(verts - keep.sum())
 
     # Optional extreme needle/spike filter (e.g. max_aniso=35.0)

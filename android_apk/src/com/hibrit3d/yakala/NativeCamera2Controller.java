@@ -5,9 +5,6 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.ImageFormat;
-import android.graphics.Matrix;
-import android.graphics.RectF;
-import android.graphics.SurfaceTexture;
 import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
@@ -17,9 +14,12 @@ import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CameraManager;
+import android.hardware.camera2.CaptureFailure;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.CaptureResult;
 import android.hardware.camera2.TotalCaptureResult;
+import android.hardware.camera2.params.Face;
+import android.hardware.camera2.params.RggbChannelVector;
 import android.hardware.camera2.params.StreamConfigurationMap;
 import android.media.Image;
 import android.media.ImageReader;
@@ -57,8 +57,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * Hardware-accelerated Camera2 controller built for 3D photogrammetry / 3DGS capture:
  * - Auto-discovers Back Main (1x) + Ultra-Wide (0.6x) + Front lenses via real focal length
  * - Disables digital EIS (keeps camera intrinsics rigid for COLMAP / FUSED BA!)
- * - Supports true AF / AE / AWB hardware Lock (locks live LENS_FOCUS_DISTANCE)
- * - Captures full-res native JPEGs (up to 4080x3060 / 3264x2448) with real focal/fx intrinsics
+ * - Locks AE / AWB per lens and per light zone once they converge; focus always stays live
+ * - Captures short-shutter bursts of full-res JPEGs and keeps the sharpest, with real focal/fx intrinsics
  * - Records hardware H.264/MP4 at 1920x1080 30 FPS 20 Mbps (no WebView VP9 frame drops!)
  * - Reads real hardware Gyroscope + Gravity sensors for angular speed & horizon tilt telemetry
  */
@@ -82,8 +82,10 @@ public class NativeCamera2Controller implements SensorEventListener {
     private CameraDevice cameraDevice;
     private CameraCaptureSession captureSession;
     private CaptureRequest.Builder previewBuilder;
+    private CaptureRequest.Builder videoBuilder;
     private ImageReader jpegReader;
     private ImageReader depthReader;
+    private ImageReader analysisReader;
     private MediaRecorder mediaRecorder;
 
     private String wideCamId = null;
@@ -93,7 +95,7 @@ public class NativeCamera2Controller implements SensorEventListener {
     private float mainFocalMm = 0f;
     private float teleFocalMm = 0f;
     private float teleZoomRatio = 2.0f;
-    private String currentLens = "wide"; // "wide" | "ultra" | "tele" | "front"
+    private volatile String currentLens = "wide"; // "wide" | "ultra" | "tele" | "front"
     private String activeCamId = null;
 
     // Live camera intrinsics & specs
@@ -178,13 +180,102 @@ public class NativeCamera2Controller implements SensorEventListener {
     private volatile long lastFpsTs = 0L;
     private volatile int measuredFps = 0;
 
-    // Still capture latch
-    private final Object photoLock = new Object();
+    // Still capture
     private final java.util.concurrent.atomic.AtomicBoolean photoInFlight = new java.util.concurrent.atomic.AtomicBoolean(false);
     private boolean surfaceCallbackAdded = false;
-    private CountDownLatch pendingPhotoLatch;
-    private AtomicReference<String> pendingPhotoResult;
-    private String pendingPhotoName;
+    private volatile BurstJob burstJob;
+    private Bitmap decodeBitmap;
+
+    // Per-lens facts, read once from the characteristics
+    private final java.util.LinkedHashMap<String, LensInfo> lensInfos = new java.util.LinkedHashMap<>();
+    private volatile LensInfo lens = new LensInfo();
+
+    // AE/AWB lock: automatic after convergence, AE renewed per light zone
+    private final Object previewLock = new Object();
+    private volatile boolean autoLock = true;
+    private volatile boolean awbLock = false;
+    private volatile int exposureZone = 0;
+    private volatile long lockedExpNs = 0L;
+    private volatile int lockedIso = 0;
+    private volatile int lockedBoost = 100;
+    private volatile int lastBoost = 100;
+    private volatile int lastAfState = -1;
+    private volatile RggbChannelVector lastGains = null;
+    private volatile int faceCount = 0;
+    private final CaptureMath.ConvergenceTracker convergence = new CaptureMath.ConvergenceTracker(8, 700L);
+    private final CaptureMath.ZoneWatcher zoneWatcher = new CaptureMath.ZoneWatcher();
+
+    // Live analysis stream (about 4 fps, 160x120 Y/Cb/Cr for vision.js)
+    private static final long ANALYSIS_PERIOD_MS = 240L;
+    private final Object frameLock = new Object();
+    private final byte[] liveGrid = new byte[CaptureMath.GRID_W * CaptureMath.GRID_H * 3];
+    private int liveSeq = 0;
+    private long lastAnalysisMs = 0L;
+    private volatile double liveLuma = 128;
+    private int sessionFallback = 0;
+
+    // Motion
+    private final CaptureMath.GyroRing gyroRing = new CaptureMath.GyroRing(2400);
+    private final CaptureMath.StepCounter accSteps = new CaptureMath.StepCounter();
+    private volatile int hwSteps = 0;
+    private boolean hwStepsUsable = false;
+    private boolean useGameVec = false;
+    private volatile float camAzDeg = 0f;
+    private volatile float camElevDeg = 0f;
+    private volatile float camRollDeg = 0f;
+    private final float[] lookMat = new float[9];
+    /** Magnetic heading minus gyro heading, taken once, so sectors still line up after the app restarts. */
+    private double headingOffset = Double.NaN;
+    private double magneticAz = Double.NaN;
+
+    /** Everything the capture code needs to know about one physical lens. */
+    private static final class LensInfo {
+        String id = "", label = "", hwLevel = "UNKNOWN";
+        float focalMm = 0f, sensorW = 0f, sensorH = 0f;
+        int photoW = 0, photoH = 0;
+        double fxPx = 0;
+        boolean ois = false, manual = false, hasAf = false, contPicture = false, contVideo = false;
+        boolean aeLockable = true, awbLockable = true, realtimeTs = false, boostRange = false;
+        int isoMin = 0, isoMax = 0;
+        long expMinNs = 0L, expMaxNs = 0L;
+        int faceMode = CaptureRequest.STATISTICS_FACE_DETECT_MODE_OFF;
+        int tonemapMode = -1, nrStill = -1, edgeStill = -1;
+        Range<Integer> photoFps = null;
+        Size analysisSize = null;
+    }
+
+    /** Collects one burst: every Image is copied and closed at once, results are matched by sensor timestamp. */
+    private static final class BurstJob {
+        final int expected;
+        final CountDownLatch done = new CountDownLatch(1);
+        final java.util.TreeMap<Long, byte[]> jpegs = new java.util.TreeMap<>();
+        final java.util.HashMap<Long, TotalCaptureResult> results = new java.util.HashMap<>();
+        int lost = 0;
+
+        BurstJob(int expected) {
+            this.expected = expected;
+        }
+
+        synchronized void onJpeg(long ts, byte[] data) {
+            jpegs.put(ts, data);
+            check();
+        }
+
+        synchronized void onResult(TotalCaptureResult r) {
+            Long ts = r.get(CaptureResult.SENSOR_TIMESTAMP);
+            if (ts != null) results.put(ts, r);
+            check();
+        }
+
+        synchronized void onLost() {
+            lost++;
+            check();
+        }
+
+        private void check() {
+            if (jpegs.size() + lost >= expected && results.size() + lost >= expected) done.countDown();
+        }
+    }
 
     private final SurfaceHolder.Callback surfaceCallback = new SurfaceHolder.Callback() {
         @Override
@@ -387,9 +478,124 @@ public class NativeCamera2Controller implements SensorEventListener {
             }
             activeCamId = wideCamId != null ? wideCamId : frontCamId;
             if (activeCamId != null) readCharacteristics(activeCamId);
+            addLensInfo("ultra", ultraCamId);
+            addLensInfo("wide", wideCamId);
+            addLensInfo("tele", teleCamId);
         } catch (Exception e) {
             lastError = "discoverLenses: " + e.getMessage();
         }
+    }
+
+    private void addLensInfo(String label, String id) {
+        if (id == null) return;
+        try {
+            LensInfo li = readLensInfo(id);
+            li.label = label;
+            lensInfos.put(label, li);
+        } catch (Exception e) {
+            lastError = "lens " + label + ": " + e.getMessage();
+        }
+    }
+
+    private static boolean has(int[] modes, int want) {
+        if (modes == null) return false;
+        for (int m : modes) if (m == want) return true;
+        return false;
+    }
+
+    private LensInfo readLensInfo(String id) throws CameraAccessException {
+        CameraCharacteristics cc = cameraManager.getCameraCharacteristics(id);
+        LensInfo li = new LensInfo();
+        li.id = id;
+        float[] focals = cc.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
+        if (focals != null && focals.length > 0) li.focalMm = focals[0];
+        android.util.SizeF phys = cc.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE);
+        if (phys != null) {
+            li.sensorW = phys.getWidth();
+            li.sensorH = phys.getHeight();
+        }
+        li.ois = has(cc.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION),
+                CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON);
+        li.manual = has(cc.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES),
+                CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR);
+        Range<Integer> iso = cc.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE);
+        Range<Long> exp = cc.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE);
+        if (iso != null && exp != null) {
+            li.isoMin = iso.getLower();
+            li.isoMax = iso.getUpper();
+            li.expMinNs = exp.getLower();
+            li.expMaxNs = exp.getUpper();
+        } else {
+            li.manual = false;
+        }
+        li.manual = li.manual && has(cc.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_MODES), CaptureRequest.CONTROL_AE_MODE_OFF);
+        li.boostRange = cc.get(CameraCharacteristics.CONTROL_POST_RAW_SENSITIVITY_BOOST_RANGE) != null;
+        int[] af = cc.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
+        li.contPicture = has(af, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+        li.contVideo = has(af, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO);
+        Float minFocus = cc.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE);
+        li.hasAf = li.contPicture && (minFocus == null || minFocus > 0f);
+        li.aeLockable = !Boolean.FALSE.equals(cc.get(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE));
+        li.awbLockable = !Boolean.FALSE.equals(cc.get(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE));
+        Integer tsSrc = cc.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE);
+        li.realtimeTs = tsSrc != null && tsSrc == CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME;
+        int[] faces = cc.get(CameraCharacteristics.STATISTICS_INFO_AVAILABLE_FACE_DETECT_MODES);
+        if (has(faces, CaptureRequest.STATISTICS_FACE_DETECT_MODE_SIMPLE)) {
+            li.faceMode = CaptureRequest.STATISTICS_FACE_DETECT_MODE_SIMPLE;
+        } else if (has(faces, CaptureRequest.STATISTICS_FACE_DETECT_MODE_FULL)) {
+            li.faceMode = CaptureRequest.STATISTICS_FACE_DETECT_MODE_FULL;
+        }
+        int[] tone = cc.get(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES);
+        Integer curvePts = cc.get(CameraCharacteristics.TONEMAP_MAX_CURVE_POINTS);
+        if (has(tone, CaptureRequest.TONEMAP_MODE_PRESET_CURVE)) li.tonemapMode = CaptureRequest.TONEMAP_MODE_PRESET_CURVE;
+        else if (has(tone, CaptureRequest.TONEMAP_MODE_CONTRAST_CURVE) && curvePts != null && curvePts >= 16) {
+            li.tonemapMode = CaptureRequest.TONEMAP_MODE_CONTRAST_CURVE;
+        }
+        // FAST instead of HIGH_QUALITY: heavy denoise and sharpening paint a different fake texture into every view.
+        if (has(cc.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES), CaptureRequest.NOISE_REDUCTION_MODE_FAST)) {
+            li.nrStill = CaptureRequest.NOISE_REDUCTION_MODE_FAST;
+        }
+        if (has(cc.get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES), CaptureRequest.EDGE_MODE_FAST)) {
+            li.edgeStill = CaptureRequest.EDGE_MODE_FAST;
+        }
+        // Photo preview may drop its frame rate, otherwise AE cannot meter a dark hall beyond 33 ms.
+        Range<Integer>[] fps = cc.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
+        if (fps != null) {
+            for (Range<Integer> r : fps) {
+                if (r.getUpper() > 30 || r.getUpper() < 24 || r.getLower() < 7) continue;
+                if (li.photoFps == null || r.getUpper() > li.photoFps.getUpper()
+                        || (r.getUpper().equals(li.photoFps.getUpper()) && r.getLower() < li.photoFps.getLower())) {
+                    li.photoFps = r;
+                }
+            }
+        }
+        StreamConfigurationMap map = cc.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+        if (map != null) {
+            Size ps = chooseBestPhotoSize(map);
+            li.photoW = ps.getWidth();
+            li.photoH = ps.getHeight();
+            Size[] yuv = map.getOutputSizes(ImageFormat.YUV_420_888);
+            if (yuv != null) {
+                double want = li.photoW / (double) Math.max(1, li.photoH);
+                double bestCost = Double.MAX_VALUE;
+                for (Size z : yuv) {
+                    if (z.getWidth() < 320 || z.getWidth() > 1300) continue;
+                    double cost = Math.abs(z.getWidth() / (double) z.getHeight() - want) * 4000 + Math.abs(z.getWidth() - 640);
+                    if (cost < bestCost) {
+                        bestCost = cost;
+                        li.analysisSize = z;
+                    }
+                }
+            }
+        }
+        android.graphics.Rect act = cc.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+        Size pix = cc.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE);
+        float[] calib = Build.VERSION.SDK_INT >= 23 ? cc.get(CameraCharacteristics.LENS_INTRINSIC_CALIBRATION) : null;
+        li.fxPx = CaptureMath.focalPx(li.focalMm, Math.max(li.sensorW, li.sensorH),
+                pix != null ? Math.max(pix.getWidth(), pix.getHeight()) : 0,
+                act != null ? Math.max(act.width(), act.height()) : 0,
+                Math.max(li.photoW, li.photoH), calib != null && calib.length > 0 ? calib[0] : 0);
+        return li;
     }
 
     public synchronized void start() {
@@ -405,8 +611,16 @@ public class NativeCamera2Controller implements SensorEventListener {
         if (gyro != null) sensorManager.registerListener(this, gyro, SensorManager.SENSOR_DELAY_FASTEST);
         if (accel != null) sensorManager.registerListener(this, accel, SensorManager.SENSOR_DELAY_GAME);
         if (rotVec != null) sensorManager.registerListener(this, rotVec, SensorManager.SENSOR_DELAY_GAME);
-        hasHwStepDetector = stepDet != null;
-        if (stepDet != null) sensorManager.registerListener(this, stepDet, SensorManager.SENSOR_DELAY_FASTEST);
+        // Android 10+ silently delivers no step events without ACTIVITY_RECOGNITION: trust the chip only when allowed.
+        hwStepsUsable = stepDet != null && (Build.VERSION.SDK_INT < 29
+                || context.checkSelfPermission("android.permission.ACTIVITY_RECOGNITION") == android.content.pm.PackageManager.PERMISSION_GRANTED);
+        if (hwStepsUsable) sensorManager.registerListener(this, stepDet, SensorManager.SENSOR_DELAY_FASTEST);
+        // Compass-free orientation: iron and display cases in a museum bend the magnetic heading.
+        Sensor gameVec = sensorManager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR);
+        useGameVec = gameVec != null;
+        headingOffset = Double.NaN;
+        magneticAz = Double.NaN;
+        if (gameVec != null) sensorManager.registerListener(this, gameVec, SensorManager.SENSOR_DELAY_GAME);
 
         if (!surfaceCallbackAdded) {
             surfaceView.getHolder().addCallback(surfaceCallback);
@@ -431,6 +645,7 @@ public class NativeCamera2Controller implements SensorEventListener {
             camThread = null;
             camHandler = null;
         }
+        if (!photoInFlight.get()) decodeBitmap = null;
     }
 
     private void configureTransform(int viewW, int viewH) {
@@ -691,6 +906,19 @@ public class NativeCamera2Controller implements SensorEventListener {
             targetId = activeCamId;
         }
         readCharacteristics(targetId);
+        try {
+            LensInfo li = readLensInfo(targetId);
+            li.label = currentLens;
+            li.hwLevel = hwLevel;
+            lens = li;
+            if (li.photoW > 0) {
+                photoW = li.photoW;
+                photoH = li.photoH;
+            }
+        } catch (Exception e) {
+            lastError = "lens: " + e.getMessage();
+        }
+        sessionFallback = 0;
         configureTransform(surfaceView.getWidth(), surfaceView.getHeight());
         try {
             cameraManager.openCamera(targetId, new CameraDevice.StateCallback() {
@@ -765,10 +993,13 @@ public class NativeCamera2Controller implements SensorEventListener {
         jpegReader = null;
         ImageReader dr = depthReader;
         depthReader = null;
+        ImageReader ar = analysisReader;
+        analysisReader = null;
         try { if (sess != null) sess.close(); } catch (Exception ignored) {}
         try { if (dev != null) dev.close(); } catch (Exception ignored) {}
         try { if (jr != null) jr.close(); } catch (Exception ignored) {}
         try { if (dr != null) dr.close(); } catch (Exception ignored) {}
+        try { if (ar != null) ar.close(); } catch (Exception ignored) {}
     }
 
     private void applyPhotogrammetryControls(CaptureRequest.Builder b) {
@@ -781,39 +1012,88 @@ public class NativeCamera2Controller implements SensorEventListener {
         b.set(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE,
                 hasAntibanding50Hz ? CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_50HZ
                                    : CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_AUTO);
-        if (!isStillPhoto) {
-            // Locked constant FPS + FAST ISP modes guarantee zero frame drops during preview/video!
+        LensInfo li = lens;
+        if (recording || b == videoBuilder) {
+            // Locked constant FPS + FAST ISP modes guarantee zero frame drops during video!
             b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, lockedFpsRange);
             b.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_FAST);
             b.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_FAST);
             if (hasOis) {
                 b.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF);
             }
+            if (li.contVideo) b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO);
         } else {
-            // Maximum optical & ISP crispness on still photos (OIS ON prevents hand-shake blur without cropping FOV!)
-            b.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_HIGH_QUALITY);
-            b.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY);
-            if (hasOis) {
+            if (!isStillPhoto) {
+                b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, li.manual && li.photoFps != null ? li.photoFps : lockedFpsRange);
+                b.set(CaptureRequest.STATISTICS_FACE_DETECT_MODE, li.faceMode);
+            } else if (!li.manual) {
+                // Without shutter control the frame rate is the only thing that keeps the exposure short.
+                b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, lockedFpsRange);
+            }
+            // Same mild ISP and the same fixed tone curve for metering and for the photo, in every view.
+            if (li.nrStill >= 0) b.set(CaptureRequest.NOISE_REDUCTION_MODE, li.nrStill);
+            if (li.edgeStill >= 0) b.set(CaptureRequest.EDGE_MODE, li.edgeStill);
+            if (li.tonemapMode == CaptureRequest.TONEMAP_MODE_PRESET_CURVE) {
+                b.set(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_PRESET_CURVE);
+                b.set(CaptureRequest.TONEMAP_PRESET_CURVE, CaptureRequest.TONEMAP_PRESET_CURVE_SRGB);
+            } else if (li.tonemapMode == CaptureRequest.TONEMAP_MODE_CONTRAST_CURVE) {
+                float[] c = srgbCurve(16);
+                b.set(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_CONTRAST_CURVE);
+                b.set(CaptureRequest.TONEMAP_CURVE, new android.hardware.camera2.params.TonemapCurve(c, c, c));
+            }
+            // OIS runs in the photo preview too, so it is already settled when the burst starts.
+            if (li.ois) {
                 b.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON);
             }
+            if (li.contPicture) b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
         }
+        // Light and colour are locked; focus never is, because one frozen distance blurs every other wall.
+        if (li.aeLockable) b.set(CaptureRequest.CONTROL_AE_LOCK, aeAwLock);
+        if (li.awbLockable) b.set(CaptureRequest.CONTROL_AWB_LOCK, awbLock);
+    }
 
-        if (aeAwLock) {
-            b.set(CaptureRequest.CONTROL_AE_LOCK, true);
-            b.set(CaptureRequest.CONTROL_AWB_LOCK, true);
-            if (lastFocusDistance > 0.01f) {
-                b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF);
-                b.set(CaptureRequest.LENS_FOCUS_DISTANCE, lastFocusDistance);
-            } else {
-                b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
-            }
-        } else {
-            b.set(CaptureRequest.CONTROL_AE_LOCK, false);
-            b.set(CaptureRequest.CONTROL_AWB_LOCK, false);
-            b.set(CaptureRequest.CONTROL_AF_MODE,
-                    recording ? CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
-                              : CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+    private static float[] srgbCurve(int points) {
+        float[] c = new float[points * 2];
+        for (int i = 0; i < points; i++) {
+            // Denser near black, where the sRGB curve bends.
+            double x = Math.pow(i / (double) (points - 1), 2.0);
+            double y = x <= 0.0031308 ? 12.92 * x : 1.055 * Math.pow(x, 1 / 2.4) - 0.055;
+            c[2 * i] = (float) x;
+            c[2 * i + 1] = (float) Math.max(0.0, Math.min(1.0, y));
         }
+        return c;
+    }
+
+    /** Pushes the current lock flags into the running preview. */
+    private void refreshPreview() {
+        synchronized (previewLock) {
+            CameraCaptureSession sess = captureSession;
+            if (previewBuilder == null || sess == null) return;
+            try {
+                applyPhotogrammetryControls(previewBuilder);
+                sess.setRepeatingRequest(previewBuilder.build(), metaCallback, camHandler);
+            } catch (Exception e) {
+                lastError = "lock: " + e.getMessage();
+            }
+        }
+    }
+
+    private void lockExposureNow() {
+        lockedExpNs = lastExposureNs;
+        lockedIso = lastIso;
+        lockedBoost = lastBoost;
+        aeAwLock = true;
+        awbLock = true;
+        zoneWatcher.onLocked(System.currentTimeMillis());
+        refreshPreview();
+    }
+
+    /** New light zone: brightness is metered again, white balance stays as it is so colours keep matching. */
+    private void relockForZone() {
+        exposureZone++;
+        aeAwLock = false;
+        convergence.reset();
+        refreshPreview();
     }
 
     private final CameraCaptureSession.CaptureCallback metaCallback = new CameraCaptureSession.CaptureCallback() {
@@ -831,7 +1111,7 @@ public class NativeCamera2Controller implements SensorEventListener {
             }
             Float fd = result.get(CaptureResult.LENS_FOCUS_DISTANCE);
             if (fd != null) {
-                if (!aeAwLock) lastFocusDistance = fd;
+                lastFocusDistance = fd;
                 // Only estimate optical meters on calibrated/approx AF lenses!
                 if (!"uncalibrated".equals(focusCalib)) {
                     float rawM = fd > 0.08f ? Math.min(20f, 1.0f / fd) : 0f;
@@ -844,8 +1124,83 @@ public class NativeCamera2Controller implements SensorEventListener {
             if (exp != null) lastExposureNs = exp;
             Integer iso = result.get(CaptureResult.SENSOR_SENSITIVITY);
             if (iso != null) lastIso = iso;
+            Integer boost = result.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST);
+            lastBoost = boost != null && boost > 0 ? boost : 100;
+            Integer af = result.get(CaptureResult.CONTROL_AF_STATE);
+            lastAfState = af != null ? af : -1;
+            RggbChannelVector gains = result.get(CaptureResult.COLOR_CORRECTION_GAINS);
+            if (gains != null) lastGains = gains;
+            Face[] faces = result.get(CaptureResult.STATISTICS_FACES);
+            int sure = 0;
+            if (faces != null) for (Face f : faces) if (f.getScore() >= 50) sure++;
+            faceCount = sure;
+            if (autoLock && !aeAwLock && !recording && videoBuilder == null && photoReady()) {
+                Integer ae = result.get(CaptureResult.CONTROL_AE_STATE);
+                Integer awb = result.get(CaptureResult.CONTROL_AWB_STATE);
+                int aeOk = ae == null ? -1 : (ae == CaptureResult.CONTROL_AE_STATE_CONVERGED
+                        || ae == CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED ? 1 : 0);
+                int awbOk = awb == null || awbLock ? -1 : (awb == CaptureResult.CONTROL_AWB_STATE_CONVERGED ? 1 : 0);
+                double product = (double) lastExposureNs * Math.max(1, lastIso) * lastBoost;
+                if (convergence.feed(aeOk, awbOk, product, now)) lockExposureNow();
+            }
         }
     };
+
+    private boolean photoReady() {
+        return active && jpegReader != null && captureSession != null;
+    }
+
+    private int uprightRotation() {
+        return ((sensorOrientation % 360) + 360) % 360;
+    }
+
+    /** Small YUV stream for live warnings. Frames are dropped, never queued, and every Image is closed. */
+    private void attachAnalysisReader(List<Surface> surfaces, CaptureRequest.Builder req) {
+        Size z = lens.analysisSize;
+        if (z == null) return;
+        analysisReader = ImageReader.newInstance(z.getWidth(), z.getHeight(), ImageFormat.YUV_420_888, 2);
+        analysisReader.setOnImageAvailableListener(reader -> {
+            Image img = null;
+            try {
+                img = reader.acquireLatestImage();
+                if (img == null) return;
+                long now = System.currentTimeMillis();
+                if (now - lastAnalysisMs < ANALYSIS_PERIOD_MS || photoInFlight.get()) return;
+                lastAnalysisMs = now;
+                Image.Plane[] p = img.getPlanes();
+                double[] health;
+                synchronized (frameLock) {
+                    CaptureMath.yccGrid(p[0].getBuffer(), p[0].getRowStride(), p[0].getPixelStride(),
+                            p[1].getBuffer(), p[1].getRowStride(), p[1].getPixelStride(),
+                            p[2].getBuffer(), p[2].getRowStride(), p[2].getPixelStride(),
+                            img.getWidth(), img.getHeight(), uprightRotation(), liveGrid);
+                    liveSeq++;
+                    health = CaptureMath.lumaHealth(liveGrid);
+                }
+                liveLuma = health[0];
+                if (autoLock && aeAwLock && !recording
+                        && zoneWatcher.feed(health[0], health[1], health[2], gyroDegS, now)) {
+                    relockForZone();
+                }
+            } catch (IllegalStateException ignored) {
+                // Reader closed while the camera was switching.
+            } finally {
+                if (img != null) img.close();
+            }
+        }, camHandler);
+        surfaces.add(analysisReader.getSurface());
+        req.addTarget(analysisReader.getSurface());
+    }
+
+    /** Latest live frame: 4-byte little-endian sequence number, then 160x120 Y, Cb and Cr planes. */
+    public byte[] getLiveFrame() {
+        byte[] out = new byte[4 + liveGrid.length];
+        synchronized (frameLock) {
+            ByteBuffer.wrap(out).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(liveSeq);
+            System.arraycopy(liveGrid, 0, out, 4, liveGrid.length);
+        }
+        return out;
+    }
 
     private void attachDepthReaderIfSupported(List<Surface> surfaces, CaptureRequest.Builder reqBuilder) {
         if (!hasHardwareDepth || depthSize == null) return;
@@ -901,18 +1256,35 @@ public class NativeCamera2Controller implements SensorEventListener {
             dev = cameraDevice;
         }
         try {
+            videoBuilder = null;
+            if (autoLock) {
+                aeAwLock = false;
+                awbLock = false;
+                convergence.reset();
+            }
             if (jpegReader != null) jpegReader.close();
-            jpegReader = ImageReader.newInstance(photoW, photoH, ImageFormat.JPEG, 2);
+            if (analysisReader != null) {
+                analysisReader.close();
+                analysisReader = null;
+            }
+            // Room for the whole burst plus two, so no frame of a burst can be dropped.
+            jpegReader = ImageReader.newInstance(photoW, photoH, ImageFormat.JPEG, CaptureMath.burstCount(deviceTier) + 2);
             jpegReader.setOnImageAvailableListener(reader -> {
-                Image img = reader.acquireLatestImage();
-                if (img == null) return;
                 try {
-                    ByteBuffer buf = img.getPlanes()[0].getBuffer();
-                    byte[] bytes = new byte[buf.remaining()];
-                    buf.get(bytes);
-                    ioExecutor.execute(() -> saveCapturedJpeg(bytes));
-                } finally {
-                    img.close();
+                    Image img;
+                    while ((img = reader.acquireNextImage()) != null) {
+                        try {
+                            ByteBuffer buf = img.getPlanes()[0].getBuffer();
+                            byte[] bytes = new byte[buf.remaining()];
+                            buf.get(bytes);
+                            BurstJob job = burstJob;
+                            if (job != null) job.onJpeg(img.getTimestamp(), bytes);
+                        } finally {
+                            img.close();
+                        }
+                    }
+                } catch (IllegalStateException ignored) {
+                    // Reader closed while the camera was switching.
                 }
             }, camHandler);
 
@@ -925,7 +1297,9 @@ public class NativeCamera2Controller implements SensorEventListener {
             List<Surface> surfaces = new ArrayList<>();
             surfaces.add(previewSurface);
             surfaces.add(jpegReader.getSurface());
-            attachDepthReaderIfSupported(surfaces, req);
+            // Fewer extra streams on each retry: phones only guarantee preview + YUV + JPEG together.
+            if (sessionFallback < 2) attachAnalysisReader(surfaces, req);
+            if (sessionFallback < 1) attachDepthReaderIfSupported(surfaces, req);
             synchronized (camLock) {
                 if (myEpoch != cameraEpoch || dev != cameraDevice || !active) return;
             }
@@ -951,8 +1325,14 @@ public class NativeCamera2Controller implements SensorEventListener {
                 @Override
                 public void onConfigureFailed(CameraCaptureSession session) {
                     synchronized (camLock) {
-                        if (myEpoch == cameraEpoch) lastError = "Preview session failed";
+                        if (myEpoch != cameraEpoch) return;
+                        if (sessionFallback >= 2) {
+                            lastError = "Preview session failed";
+                            return;
+                        }
+                        sessionFallback = hasHardwareDepth && sessionFallback == 0 ? 1 : 2;
                     }
+                    startPreviewSession(myEpoch);
                 }
             }, camHandler);
         } catch (Exception e) {
@@ -962,79 +1342,121 @@ public class NativeCamera2Controller implements SensorEventListener {
         }
     }
 
-    private void saveCapturedJpeg(byte[] bytes) {
-        synchronized (photoLock) {
+    /** Full-resolution luma of a JPEG, or null when memory does not allow it. dims receives {w, h}. */
+    private byte[] decodeLuma(byte[] jpeg, int[] dims, byte[] reuse) {
+        try {
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inMutable = true;
+            o.inPreferredConfig = Bitmap.Config.ARGB_8888;
+            o.inBitmap = decodeBitmap;
+            Bitmap bmp;
             try {
-                String fname = pendingPhotoName != null
-                        ? pendingPhotoName
-                        : ("cam2_" + new SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(new Date()) + ".jpg");
-                File out = new File(mediaDir, fname);
-                try (FileOutputStream fos = new FileOutputStream(out)) {
-                    fos.write(bytes);
+                bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length, o);
+            } catch (IllegalArgumentException sizeChanged) {
+                o.inBitmap = null;
+                bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length, o);
+            }
+            if (bmp == null) return null;
+            decodeBitmap = bmp;
+            int w = bmp.getWidth(), h = bmp.getHeight();
+            dims[0] = w;
+            dims[1] = h;
+            byte[] y = reuse != null && reuse.length == w * h ? reuse : new byte[w * h];
+            int rows = 64;
+            int[] px = new int[w * rows];
+            for (int r = 0; r < h; r += rows) {
+                int n = Math.min(rows, h - r);
+                bmp.getPixels(px, 0, w, 0, r, w, n);
+                int off = r * w;
+                for (int i = 0; i < n * w; i++) {
+                    int c = px[i];
+                    y[off + i] = (byte) ((77 * ((c >> 16) & 255) + 150 * ((c >> 8) & 255) + 29 * (c & 255)) >> 8);
                 }
-                photoCount++;
+            }
+            return y;
+        } catch (OutOfMemoryError oom) {
+            decodeBitmap = null;
+            return null;
+        }
+    }
 
-                // Fast sharpness + brightness check on tiny downsampled thumbnail
-                BitmapFactory.Options opts = new BitmapFactory.Options();
-                opts.inSampleSize = 16;
-                Bitmap bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
-                int sharp = 0;
-                int luma = 128;
-                if (bmp != null) {
-                    int w = bmp.getWidth(), h = bmp.getHeight();
-                    int[] px = new int[w * h];
-                    bmp.getPixels(px, 0, w, 0, 0, w, h);
-                    float[] g = new float[w * h];
-                    double sumL = 0;
-                    for (int i = 0; i < px.length; i++) {
-                        int c = px[i];
-                        float lum = 0.299f * ((c >> 16) & 255) + 0.587f * ((c >> 8) & 255) + 0.114f * (c & 255);
-                        g[i] = lum;
-                        sumL += lum;
-                    }
-                    luma = (int) Math.round(sumL / Math.max(1, px.length));
-                    double sumLap = 0, sqLap = 0;
-                    int cnt = 0;
-                    for (int y = 1; y < h - 1; y++) {
-                        for (int x = 1; x < w - 1; x++) {
-                            int i = y * w + x;
-                            double v = -4 * g[i] + g[i - 1] + g[i + 1] + g[i - w] + g[i + w];
-                            sumLap += v;
-                            sqLap += v * v;
-                            cnt++;
-                        }
-                    }
-                    if (cnt > 0) {
-                        double m = sumLap / cnt;
-                        sharp = (int) Math.round(Math.max(0, sqLap / cnt - m * m));
-                    }
-                    bmp.recycle();
-                }
-                lastSharpness = sharp;
-                lastLuma = luma;
+    private static int exifOrientation(byte[] jpeg) {
+        try {
+            return new android.media.ExifInterface(new java.io.ByteArrayInputStream(jpeg))
+                    .getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 0);
+        } catch (Exception e) {
+            return 0;
+        }
+    }
 
-                // Square-pixel focal length accounting for 4:3 -> 16:9 sensor center crop!
-                double fxPx = sensorW > 0 ? (focalMm * Math.max(photoW, photoH) / Math.max(sensorW, sensorH)) : 0;
-                double fyPx = fxPx;
-                String json = String.format(Locale.US,
-                        "{\"ok\":true,\"filename\":\"%s\",\"bytes\":%d,\"width\":%d,\"height\":%d,"
-                                + "\"sharpness\":%d,\"meanLuma\":%d,\"lens\":\"%s\",\"locked\":%s,"
-                                + "\"focalMm\":%.3f,\"fxPx\":%.1f,\"fyPx\":%.1f,\"sensorW\":%.3f,\"sensorH\":%.3f,"
-                                + "\"focusDistance\":%.3f,\"iso\":%d,\"exposureNs\":%d,\"gyroDegS\":%.1f,"
-                                + "\"tiltDeg\":%.1f,\"pitchDeg\":%.1f,\"url\":\"/__cam/media/%s\"}",
-                        fname, bytes.length, photoW, photoH, sharp, luma, currentLens, aeAwLock ? "true" : "false",
-                        focalMm, fxPx, fyPx, sensorW, sensorH, lastFocusDistance, lastIso, lastExposureNs,
-                        gyroDegS, tiltDeg, pitchDeg, fname);
-                if (pendingPhotoResult != null) pendingPhotoResult.set(json);
-            } catch (Exception e) {
-                if (pendingPhotoResult != null) {
-                    pendingPhotoResult.set("{\"ok\":false,\"error\":\"" + safeEsc(e.getMessage()) + "\"}");
-                }
+    private long sensorToBootOffsetNs() {
+        return lens.realtimeTs ? 0L : android.os.SystemClock.elapsedRealtimeNanos() - System.nanoTime();
+    }
+
+    /** Waits for the automatic light lock and for calm hands, but never long enough to feel stuck. */
+    private void waitUntilReady(boolean smartWait) {
+        long lockDeadline = System.currentTimeMillis() + 1500L;
+        while (autoLock && !aeAwLock && System.currentTimeMillis() < lockDeadline) {
+            try { Thread.sleep(25); } catch (InterruptedException e) { return; }
+        }
+        double calm = CaptureMath.MAX_BLUR_PX / (CaptureMath.pxPerDeg(lens.fxPx) * CaptureMath.SHUTTER_CAP_NS * 1e-9 + 1e-9);
+        long calmDeadline = System.currentTimeMillis() + 600L;
+        while (smartWait && gyroRing.recentDegS(120_000_000L) > calm && System.currentTimeMillis() < calmDeadline) {
+            try { Thread.sleep(15); } catch (InterruptedException e) { return; }
+        }
+    }
+
+    private void sendAfTrigger(int trigger) {
+        synchronized (previewLock) {
+            CameraCaptureSession sess = captureSession;
+            if (sess == null || previewBuilder == null) return;
+            try {
+                previewBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER, trigger);
+                sess.capture(previewBuilder.build(), metaCallback, camHandler);
+            } catch (Exception ignored) {
             } finally {
-                if (pendingPhotoLatch != null) pendingPhotoLatch.countDown();
+                previewBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE);
             }
         }
     }
+
+    /** Lets autofocus finish on this wall and holds it only for the burst. Returns "ok", "fail" or "fixed". */
+    private String settleFocus() {
+        if (!lens.hasAf) return "fixed";
+        lastAfState = -1;
+        sendAfTrigger(CaptureRequest.CONTROL_AF_TRIGGER_START);
+        long deadline = System.currentTimeMillis() + 1000L;
+        while (System.currentTimeMillis() < deadline) {
+            int st = lastAfState;
+            if (st == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED) return "ok";
+            if (st == CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED) return "fail";
+            try { Thread.sleep(15); } catch (InterruptedException e) { break; }
+        }
+        return "fail";
+    }
+
+    private CaptureMath.ExposurePlan planNow() {
+        LensInfo li = lens;
+        boolean lk = aeAwLock && lockedExpNs > 0;
+        return CaptureMath.planExposure(lk ? lockedExpNs : lastExposureNs, lk ? lockedIso : lastIso,
+                li.boostRange ? (lk ? lockedBoost : lastBoost) : 100,
+                gyroRing.recentDegS(200_000_000L), CaptureMath.pxPerDeg(li.fxPx),
+                li.isoMin, li.isoMax, li.expMinNs, li.expMaxNs, li.manual && lastExposureNs > 0);
+    }
+
+    private final CameraCaptureSession.CaptureCallback burstCallback = new CameraCaptureSession.CaptureCallback() {
+        @Override
+        public void onCaptureCompleted(CameraCaptureSession session, CaptureRequest request, TotalCaptureResult result) {
+            BurstJob job = burstJob;
+            if (job != null) job.onResult(result);
+        }
+
+        @Override
+        public void onCaptureFailed(CameraCaptureSession session, CaptureRequest request, CaptureFailure failure) {
+            BurstJob job = burstJob;
+            if (job != null) job.onLost();
+        }
+    };
 
     public String capturePhoto() {
         return capturePhoto(false);
@@ -1084,34 +1506,132 @@ public class NativeCamera2Controller implements SensorEventListener {
         if (!photoInFlight.compareAndSet(false, true)) {
             return "{\"ok\":false,\"error\":\"Önceki kare kaydediliyor, 1 sn bekle\"}";
         }
-        // Smart sharp shutter: if moving fast (>20 deg/s), wait up to 450 ms for shake to settle!
-        if (smartWait && gyroDegS > 20f) {
-            long deadline = System.currentTimeMillis() + 450L;
-            while (gyroDegS > 18f && System.currentTimeMillis() < deadline) {
-                try { Thread.sleep(25); } catch (InterruptedException ignored) { break; }
-            }
-        }
-        CountDownLatch latch = new CountDownLatch(1);
-        AtomicReference<String> ref = new AtomicReference<>("{\"ok\":false,\"error\":\"Zaman aşımı\"}");
-        synchronized (photoLock) {
-            pendingPhotoLatch = latch;
-            pendingPhotoResult = ref;
-            pendingPhotoName = "cam2_" + new SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(new Date()) + ".jpg";
-        }
         try {
-            CaptureRequest.Builder sb = cameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
-            sb.addTarget(jpegReader.getSurface());
-            applyPhotogrammetryControls(sb, true);
-            sb.set(CaptureRequest.JPEG_QUALITY, (byte) photoJpegQuality);
-            sb.set(CaptureRequest.JPEG_ORIENTATION, sensorOrientation);
-            captureSession.capture(sb.build(), metaCallback, camHandler);
-            latch.await(6000, TimeUnit.MILLISECONDS);
+            waitUntilReady(smartWait);
+            String focus = settleFocus();
+            CaptureMath.ExposurePlan plan = planNow();
+            int n = CaptureMath.burstCount(deviceTier);
+            BurstJob job = new BurstJob(n);
+            burstJob = job;
+            List<CaptureRequest> burst = new ArrayList<>();
+            for (int i = 0; i < n; i++) {
+                CaptureRequest.Builder sb = cameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
+                sb.addTarget(jpegReader.getSurface());
+                applyPhotogrammetryControls(sb, true);
+                if (Build.VERSION.SDK_INT >= 26) sb.set(CaptureRequest.CONTROL_ENABLE_ZSL, false);
+                if ("manual".equals(plan.mode)) {
+                    sb.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF);
+                    sb.set(CaptureRequest.SENSOR_EXPOSURE_TIME, plan.expNs);
+                    sb.set(CaptureRequest.SENSOR_SENSITIVITY, plan.iso);
+                    sb.set(CaptureRequest.SENSOR_FRAME_DURATION, Math.max(33_333_333L, plan.expNs));
+                    if (lens.boostRange) sb.set(CaptureRequest.CONTROL_POST_RAW_SENSITIVITY_BOOST, 100);
+                }
+                sb.set(CaptureRequest.JPEG_QUALITY, (byte) photoJpegQuality);
+                sb.set(CaptureRequest.JPEG_ORIENTATION, sensorOrientation);
+                burst.add(sb.build());
+            }
+            float az = camAzDeg, elev = camElevDeg, roll = camRollDeg, tilt = tiltDeg, pitch = pitchDeg;
+            captureSession.captureBurst(burst, burstCallback, camHandler);
+            job.done.await(7000, TimeUnit.MILLISECONDS);
+            if (lens.hasAf) sendAfTrigger(CaptureRequest.CONTROL_AF_TRIGGER_CANCEL);
+            return finishBurst(job, plan, focus, az, elev, roll, tilt, pitch);
         } catch (Exception e) {
             return "{\"ok\":false,\"error\":\"" + safeEsc(e.getMessage()) + "\"}";
         } finally {
+            burstJob = null;
             photoInFlight.set(false);
         }
-        return ref.get();
+    }
+
+    /** Measures every frame of the burst, writes only the sharpest one and reports what was really exposed. */
+    private String finishBurst(BurstJob job, CaptureMath.ExposurePlan plan, String focus,
+                               float az, float elev, float roll, float tilt, float pitch) throws java.io.IOException {
+        List<Long> stamps = new ArrayList<>();
+        List<byte[]> jpegs = new ArrayList<>();
+        java.util.HashMap<Long, TotalCaptureResult> results;
+        synchronized (job) {
+            stamps.addAll(job.jpegs.keySet());
+            jpegs.addAll(job.jpegs.values());
+            results = new java.util.HashMap<>(job.results);
+        }
+        int n = jpegs.size();
+        if (n == 0) return "{\"ok\":false,\"error\":\"Zaman aşımı\"}";
+        LensInfo li = lens;
+        double ppd = CaptureMath.pxPerDeg(li.fxPx);
+        long off = sensorToBootOffsetNs();
+        double[] score = new double[n], blur = new double[n], degS = new double[n];
+        CaptureMath.EdgeStats[] edges = new CaptureMath.EdgeStats[n];
+        int[] dims = {photoW, photoH};
+        byte[] luma = null;
+        for (int i = 0; i < n; i++) {
+            TotalCaptureResult r = results.get(stamps.get(i));
+            Long expR = r != null ? r.get(CaptureResult.SENSOR_EXPOSURE_TIME) : null;
+            Long skew = r != null ? r.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW) : null;
+            long exp = expR != null ? expR : plan.expNs;
+            double deg = gyroRing.worstRowDeg(stamps.get(i) + off, exp, skew != null ? Math.min(skew, 60_000_000L) : 0L);
+            blur[i] = deg < 0 ? -1 : deg * ppd;
+            degS[i] = deg < 0 ? -1 : deg / (exp * 1e-9);
+        }
+        for (int i = 0; i < n; i++) {
+            luma = decodeLuma(jpegs.get(i), dims, luma);
+            edges[i] = luma != null ? CaptureMath.edgeStats(luma, dims[0], dims[1]) : new CaptureMath.EdgeStats();
+            score[i] = edges[i].n >= 30 ? edges[i].score : 0;
+        }
+        int k = CaptureMath.pickBest(score, blur);
+        CaptureMath.EdgeStats e = edges[k];
+        TotalCaptureResult res = results.get(stamps.get(k));
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(jpegs.get(k), 0, jpegs.get(k).length, bounds);
+        if (bounds.outWidth > 0) {
+            dims[0] = bounds.outWidth;
+            dims[1] = bounds.outHeight;
+        }
+        double fx = li.fxPx * Math.max(dims[0], dims[1]) / Math.max(1, Math.max(li.photoW, li.photoH));
+        String fname = "cam2_" + new SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(new Date()) + ".jpg";
+        try (FileOutputStream fos = new FileOutputStream(new File(mediaDir, fname))) {
+            fos.write(jpegs.get(k));
+        }
+        photoCount++;
+        if (e.mean > 0) lastLuma = (int) Math.round(e.mean);
+        lastSharpness = (int) Math.round(e.score * 10);
+
+        Long expR = res != null ? res.get(CaptureResult.SENSOR_EXPOSURE_TIME) : null;
+        Integer isoR = res != null ? res.get(CaptureResult.SENSOR_SENSITIVITY) : null;
+        Float fd = res != null ? res.get(CaptureResult.LENS_FOCUS_DISTANCE) : null;
+        RggbChannelVector g = res != null ? res.get(CaptureResult.COLOR_CORRECTION_GAINS) : null;
+        if (g == null) g = lastGains;
+        StringBuilder frames = new StringBuilder();
+        for (int i = 0; i < n; i++) {
+            frames.append(i > 0 ? "," : "").append(String.format(Locale.US, "[%.2f,%.2f]", score[i], blur[i]));
+        }
+        String json = String.format(Locale.US,
+                "{\"ok\":true,\"filename\":\"%s\",\"bytes\":%d,\"width\":%d,\"height\":%d,\"exifOrientation\":%d,"
+                        + "\"sharpness\":%d,\"meanLuma\":%d,\"darkShare\":%.3f,\"clipShare\":%.3f,\"lens\":\"%s\",\"locked\":%s,"
+                        + "\"focalMm\":%.3f,\"fxPx\":%.1f,\"fyPx\":%.1f,\"sensorW\":%.3f,\"sensorH\":%.3f,"
+                        + "\"focusDistance\":%.3f,\"focus\":\"%s\",\"iso\":%d,\"exposureNs\":%d,\"gyroDegS\":%.1f,",
+                fname, jpegs.get(k).length, dims[0], dims[1], exifOrientation(jpegs.get(k)),
+                lastSharpness, lastLuma, e.darkShare, e.clipShare, currentLens, aeAwLock ? "true" : "false",
+                li.focalMm, fx, fx, li.sensorW, li.sensorH,
+                fd != null ? fd : lastFocusDistance, focus, isoR != null ? isoR : plan.iso, expR != null ? expR : plan.expNs, degS[k])
+                + String.format(Locale.US,
+                "\"edgeN\":%d,\"edgeW20\":%.2f,\"edgeW50\":%.2f,\"edgeBest\":%.2f,\"edgeWorst\":%.2f,\"motionBlurPx\":%.2f,"
+                        + "\"burst\":{\"asked\":%d,\"got\":%d,\"picked\":%d,\"frames\":[%s]},"
+                        + "\"exposureMode\":\"%s\",\"brace\":%s,\"underEv\":%.2f,\"exposureZone\":%d,\"ois\":%s,",
+                luma != null ? e.n : -1, e.w20, e.w50, e.best, e.worst, blur[k],
+                job.expected, n, k, frames, plan.mode, plan.brace ? "true" : "false", plan.underEv, exposureZone, li.ois ? "true" : "false")
+                + (g != null ? String.format(Locale.US, "\"awbGains\":[%.4f,%.4f,%.4f,%.4f],",
+                g.getRed(), g.getGreenEven(), g.getGreenOdd(), g.getBlue()) : "")
+                + String.format(Locale.US,
+                "\"isp\":{\"tonemap\":\"%s\",\"nr\":\"%s\",\"edge\":\"%s\"},\"faces\":%d,"
+                        + "\"tiltDeg\":%.1f,\"pitchDeg\":%.1f,\"camAzDeg\":%.1f,\"camElevDeg\":%.1f,\"camRollDeg\":%.1f,\"steps\":%d,\"url\":\"/__cam/media/%s\"}",
+                li.tonemapMode >= 0 ? "srgb" : "auto", li.nrStill >= 0 ? "fast" : "auto", li.edgeStill >= 0 ? "fast" : "auto", faceCount,
+                tilt, pitch, az, elev, roll, stepCount(), fname);
+        return json;
+    }
+
+    private int stepCount() {
+        return hwStepsUsable ? hwSteps : accSteps.steps();
     }
 
     public String switchLens(String target) {
@@ -1131,23 +1651,33 @@ public class NativeCamera2Controller implements SensorEventListener {
         if (desiredId == null) {
             return "{\"ok\":false,\"error\":\"Bu lens telefonda bulunamadı\"}";
         }
+        if (photoInFlight.get()) return "{\"ok\":false,\"error\":\"Önceki kare kaydediliyor, 1 sn bekle\"}";
         currentLens = label;
         activeCamId = desiredId;
         aeAwLock = false;
+        awbLock = false;
+        lockedExpNs = 0L;
+        exposureZone++;
         lastFocusDistance = 0f;
         openCameraInternal();
         return getStatusJson();
     }
 
+    /** on = lock once light and colour settle (default), or meter again if already locked; off = leave them running. */
     public String setLock(boolean on) {
-        aeAwLock = on;
-        if (previewBuilder != null && captureSession != null) {
-            try {
-                applyPhotogrammetryControls(previewBuilder);
-                captureSession.setRepeatingRequest(previewBuilder.build(), metaCallback, camHandler);
-            } catch (Exception e) {
-                lastError = "lock: " + e.getMessage();
-            }
+        autoLock = on;
+        if (on && aeAwLock && !recording) {
+            relockForZone();
+            return getStatusJson();
+        }
+        if (!on) {
+            aeAwLock = false;
+            awbLock = false;
+            refreshPreview();
+        } else if (recording) {
+            lockExposureNow();
+        } else {
+            convergence.reset();
         }
         return getStatusJson();
     }
@@ -1159,6 +1689,7 @@ public class NativeCamera2Controller implements SensorEventListener {
         if (recording) {
             return "{\"ok\":false,\"error\":\"Zaten kayıtta\"}";
         }
+        if (photoInFlight.get()) return "{\"ok\":false,\"error\":\"Önceki kare kaydediliyor, 1 sn bekle\"}";
         try {
             if (captureSession != null) {
                 captureSession.close();
@@ -1213,6 +1744,9 @@ public class NativeCamera2Controller implements SensorEventListener {
             final CaptureRequest.Builder req = dev.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
             req.addTarget(previewSurface);
             req.addTarget(recSurface);
+            videoBuilder = req;
+            // A walk crosses rooms with different light and nothing meters a locked video again: only colour stays locked.
+            if (autoLock) aeAwLock = false;
             applyPhotogrammetryControls(req);
             previewBuilder = req;
 
@@ -1346,7 +1880,8 @@ public class NativeCamera2Controller implements SensorEventListener {
     }
 
     public String getStatusJson() {
-        double fxPx = sensorW > 0 ? (focalMm * Math.max(photoW, photoH) / Math.max(sensorW, sensorH)) : 0;
+        double fxPx = lens.fxPx;
+        CaptureMath.ExposurePlan plan = planNow();
         int recSec = recording ? (int) ((System.currentTimeMillis() - recStartMs) / 1000L) : 0;
         String devModel = safeEsc((Build.MANUFACTURER == null ? "" : Build.MANUFACTURER) + " " + (Build.MODEL == null ? "" : Build.MODEL)).trim();
         String recMode = has4k60 ? "4k60" : (has4k ? "4k" : (has60fps ? "1080p60" : "1080p"));
@@ -1370,14 +1905,14 @@ public class NativeCamera2Controller implements SensorEventListener {
                         + "\"focalMm\":%.3f,\"fxPx\":%.1f,\"sensorW\":%.3f,\"sensorH\":%.3f,"
                         + "\"focusDistance\":%.3f,\"estDistanceM\":%.2f,\"iso\":%d,\"sharpness\":%d,\"meanLuma\":%d,"
                         + "\"gyroDegS\":%.1f,\"tiltDeg\":%.1f,\"pitchDeg\":%.1f,\"azimuthDeg\":%.1f,\"walkSteps\":%d,"
-                        + "\"photoCount\":%d,\"videoCount\":%d,\"lastError\":\"%s\"}",
+                        + "\"photoCount\":%d,\"videoCount\":%d,\"lastError\":\"%s\"",
                 active ? "true" : "false", currentLens, ultraCamId != null ? "true" : "false",
                 teleCamId != null ? "true" : "false", teleZoomRatio, frontCamId != null ? "true" : "false",
                 has4k ? "true" : "false", has4k60 ? "true" : "false", has60fps ? "true" : "false",
                 hasHardwareDepth ? "true" : "false", tofDistanceM,
                 hasOis ? "true" : "false", hasRaw ? "true" : "false", hasManualSensor ? "true" : "false",
                 hasLogicalMultiCam ? "true" : "false",
-                hasHwStepDetector ? "true" : "false", hasGyro ? "true" : "false", hasRotVec ? "true" : "false", focusCalib,
+                hwStepsUsable ? "true" : "false", hasGyro ? "true" : "false", hasRotVec ? "true" : "false", focusCalib,
                 hwLevel, deviceTier, safeEsc(tierLabel), capScore, unlockedCnt,
                 recMode, devModel, Build.VERSION.SDK_INT,
                 totalRamGb, cpuCores, getThermalStatus(), photoJpegQuality, imuSampleDiv, maxSensorMp,
@@ -1387,7 +1922,29 @@ public class NativeCamera2Controller implements SensorEventListener {
                 lastExposureNs / 1e6f, imuSampleCount,
                 photoW, photoH, videoW, videoH,
                 focalMm, fxPx, sensorW, sensorH, lastFocusDistance, estDistanceM, lastIso, lastSharpness, lastLuma,
-                gyroDegS, tiltDeg, pitchDeg, azimuthDeg, walkSteps, photoCount, videoCount, safeEsc(lastError));
+                gyroDegS, tiltDeg, pitchDeg, azimuthDeg, walkSteps, photoCount, videoCount, safeEsc(lastError))
+                + String.format(Locale.US,
+                ",\"lockState\":\"%s\",\"exposureZone\":%d,\"planExpMs\":%.1f,\"planIso\":%d,\"planBlurPx\":%.2f,\"planBrace\":%s,"
+                        + "\"exposureMode\":\"%s\",\"camAzDeg\":%.1f,\"camElevDeg\":%.1f,\"camRollDeg\":%.1f,\"steps\":%d,\"liveSeq\":%d,\"liveLuma\":%.0f,"
+                        + "\"faces\":%d,\"faceDetect\":%s,\"lenses\":[%s]}",
+                aeAwLock ? "locked" : (autoLock ? "searching" : "off"), exposureZone,
+                plan.expNs / 1e6, plan.iso, plan.blurPx, plan.brace ? "true" : "false", plan.mode,
+                camAzDeg, camElevDeg, camRollDeg, stepCount(), liveSeq, liveLuma, faceCount,
+                lens.faceMode != CaptureRequest.STATISTICS_FACE_DETECT_MODE_OFF ? "true" : "false", lensesJson());
+    }
+
+    private String lensesJson() {
+        StringBuilder sb = new StringBuilder();
+        for (LensInfo li : lensInfos.values()) {
+            if (sb.length() > 0) sb.append(',');
+            sb.append(String.format(Locale.US,
+                    "{\"lens\":\"%s\",\"focalMm\":%.3f,\"photoW\":%d,\"photoH\":%d,\"fxPx\":%.1f,\"ois\":%s,\"autofocus\":%s,"
+                            + "\"manual\":%s,\"isoMin\":%d,\"isoMax\":%d,\"faceDetect\":%s}",
+                    li.label, li.focalMm, li.photoW, li.photoH, li.fxPx, li.ois ? "true" : "false", li.hasAf ? "true" : "false",
+                    li.manual ? "true" : "false", li.isoMin, li.isoMax,
+                    li.faceMode != CaptureRequest.STATISTICS_FACE_DETECT_MODE_OFF ? "true" : "false"));
+        }
+        return sb.toString();
     }
 
     private String safeEsc(String s) {
@@ -1413,6 +1970,7 @@ public class NativeCamera2Controller implements SensorEventListener {
             double radS = Math.sqrt(lastGx * lastGx + lastGy * lastGy + lastGz * lastGz);
             float degS = (float) Math.toDegrees(radS);
             gyroDegS = gyroDegS * 0.65f + degS * 0.35f;
+            gyroRing.add(event.timestamp, lastGx, lastGy, lastGz);
             if (recording) {
                 if (gyroDegS > maxRecSpeedDegS) maxRecSpeedDegS = gyroDegS;
                 if (imuWriter != null && (imuSampleCount % Math.max(1, imuSampleDiv) == 0)) {
@@ -1450,7 +2008,8 @@ public class NativeCamera2Controller implements SensorEventListener {
             lastAz = event.values[2];
             tiltDeg = (float) Math.toDegrees(Math.atan2(lastAx, Math.sqrt(lastAy * lastAy + lastAz * lastAz)));
             pitchDeg = (float) Math.toDegrees(Math.atan2(lastAz, lastAy));
-            if (recording && !hasHwStepDetector) {
+            accSteps.feed(lastAx, lastAy, lastAz, gyroDegS, System.currentTimeMillis());
+            if (recording && !hwStepsUsable) {
                 // EMA-smoothed high-pass peak + human walking cadence (420..1400 ms) rejects hand shakes!
                 float accMag = (float) Math.sqrt(lastAx * lastAx + lastAy * lastAy + lastAz * lastAz);
                 gravMagEma = gravMagEma * 0.92f + accMag * 0.08f;
@@ -1465,9 +2024,25 @@ public class NativeCamera2Controller implements SensorEventListener {
                 }
             }
         } else if (t == Sensor.TYPE_STEP_DETECTOR) {
+            hwSteps++;
             if (recording) walkSteps++;
+        } else if (t == Sensor.TYPE_GAME_ROTATION_VECTOR) {
+            SensorManager.getRotationMatrixFromVector(lookMat, event.values);
+            double[] look = CaptureMath.lookDirection(lookMat);
+            if (Double.isNaN(headingOffset) && !Double.isNaN(magneticAz)) headingOffset = magneticAz - look[0];
+            double off = Double.isNaN(headingOffset) ? 0 : headingOffset;
+            camAzDeg = (float) (((look[0] + off) % 360 + 360) % 360);
+            camElevDeg = (float) look[1];
+            camRollDeg = (float) look[2];
         } else if (t == Sensor.TYPE_ROTATION_VECTOR) {
             SensorManager.getRotationMatrixFromVector(rotMat, event.values);
+            double[] look = CaptureMath.lookDirection(rotMat);
+            if (Math.abs(look[1]) < 60) magneticAz = look[0];
+            if (!useGameVec) {
+                camAzDeg = (float) look[0];
+                camElevDeg = (float) look[1];
+                camRollDeg = (float) look[2];
+            }
             // Zero-GC pre-allocated matrix remap to back camera look-out axes!
             SensorManager.remapCoordinateSystem(rotMat, SensorManager.AXIS_X, SensorManager.AXIS_Z, remapMat);
             SensorManager.getOrientation(remapMat, orientAngles);
