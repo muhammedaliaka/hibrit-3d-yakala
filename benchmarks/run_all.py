@@ -621,7 +621,9 @@ def main() -> None:
         import ast as _ast
         nb_master = json.loads((ROOT / "colab" / "TEK_TIK_3DGS.ipynb").read_text(encoding="utf-8"))
         nb_code = "\n".join("".join(c["source"]) for c in nb_master["cells"] if c["cell_type"] == "code")
-        assert "WAS_UNDISTORTED" in nb_code and "MAX_STEPS = 0" in nb_code and "MAX_SIDE = 2400" in nb_code
+        assert "WAS_UNDISTORTED" in nb_code and "MAX_STEPS = 0" in nb_code and "MAX_SIDE = 1600" in nb_code
+        assert "[1600, 2000, 2400]" in nb_code and "USE_PACKED = True" in nb_code and "RESUME_CKPT = True" in nb_code
+        assert "--save-every 2500" in nb_code and "--packed" in nb_code
         assert "USE_ABSGRAD = True" in nb_code and "USE_RANDOM_BG = True" in nb_code
         assert "STRATEGY = \"mcmc\"" in nb_code and "USE_POSE_OPT = True" in nb_code and "USE_BILAGRID = True" in nb_code
         assert "--margin-ratio 0.62 --min-violations 4" in nb_code

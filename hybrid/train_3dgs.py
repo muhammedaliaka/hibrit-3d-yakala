@@ -669,10 +669,11 @@ def train(args) -> None:
     eff_strategy = "mcmc" if use_mcmc else "default"
     eff_steps = int(args.steps) if int(args.steps) > 0 else resolve_auto_steps(n_img, args.scene_type, eff_strategy)
     eff_cap_max = int(args.mcmc_cap_max) if int(args.mcmc_cap_max) > 0 else int(np.clip(n_img * 8000, 300_000, 900_000))
-    use_progressive = (not args.no_progressive) and (max(H, W) >= 1500)
+    use_progressive = (not args.no_progressive) and (max(H, W) >= 1200)
+    use_packed = bool(args.packed) and (not use_2dgs)
     print(
-        f"[v6.5] scene_type={args.scene_type} | strategy={eff_strategy} (cap={eff_cap_max:,}) | steps={eff_steps} | "
-        f"progressive={use_progressive} | pose_opt={args.pose_opt} | bilagrid={args.bilagrid} | "
+        f"[v6.6] scene_type={args.scene_type} | strategy={eff_strategy} (cap={eff_cap_max:,}) | steps={eff_steps} | "
+        f"progressive={use_progressive} | packed={use_packed} | pose_opt={args.pose_opt} | bilagrid={args.bilagrid} | "
         f"normal_reg={args.normal_reg} | random_bg={eff_random_bg}"
     )
 
@@ -825,12 +826,135 @@ def train(args) -> None:
     cur_stage_id = -1
     cur_gt_all, cur_mask_all, cur_depth_all, cur_Ks_t = gt_all, mask_all, depth_all, Ks_t
 
+    ckpt_dir = Path(args.ckpt_dir) if args.ckpt_dir else (out / "checkpoints")
+    ckpt_path = ckpt_dir / "ckpt_latest.pt"
+    ckpt_backup = Path(args.ckpt_backup) if args.ckpt_backup else None
+
+    def _to_cpu_tree(obj):
+        if isinstance(obj, torch.Tensor):
+            return obj.detach().cpu()
+        if isinstance(obj, dict):
+            return {k: _to_cpu_tree(v) for k, v in obj.items()}
+        if isinstance(obj, list):
+            return [_to_cpu_tree(v) for v in obj]
+        if isinstance(obj, tuple):
+            return tuple(_to_cpu_tree(v) for v in obj)
+        return obj
+
+    def _to_dev_tree(obj):
+        if isinstance(obj, torch.Tensor):
+            return obj.to(device)
+        if isinstance(obj, dict):
+            return {k: _to_dev_tree(v) for k, v in obj.items()}
+        if isinstance(obj, list):
+            return [_to_dev_tree(v) for v in obj]
+        if isinstance(obj, tuple):
+            return tuple(_to_dev_tree(v) for v in obj)
+        return obj
+
+    def _save_ckpt(cur_step: int, rng_obj, order_arr, ptr_val: int, elapsed_s: float) -> None:
+        if int(args.save_every) <= 0:
+            return
+        ckpt_dir.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "v": 1,
+            "step": int(cur_step),
+            "eff_steps": int(eff_steps),
+            "scene_type": args.scene_type,
+            "resolution": [W, H],
+            "elapsed_s": float(elapsed_s),
+            "params": {k: v.detach().cpu() for k, v in params.items()},
+            "optimizers": {k: _to_cpu_tree(v.state_dict()) for k, v in optimizers.items()},
+            "sched": sched.state_dict(),
+            "pose": (
+                {
+                    "delta_rot": delta_rot.detach().cpu(),
+                    "delta_trans": delta_trans.detach().cpu(),
+                    "opt": _to_cpu_tree(pose_opt.state_dict()),
+                    "sched": pose_sched.state_dict(),
+                }
+                if pose_opt is not None
+                else None
+            ),
+            "bilagrid": (
+                {"grids": bilagrid.grids.detach().cpu(), "opt": _to_cpu_tree(bg_opt.state_dict())}
+                if bilagrid is not None
+                else None
+            ),
+            "exp": (
+                {
+                    "gain": exp_gain.detach().cpu(),
+                    "bias": exp_bias.detach().cpu(),
+                    "opt": _to_cpu_tree(exp_opt.state_dict()),
+                }
+                if exp_opt is not None
+                else None
+            ),
+            "strategy_state": _to_cpu_tree(state),
+            "order": order_arr,
+            "ptr": int(ptr_val),
+            "rng_state": rng_obj.bit_generator.state,
+        }
+        tmp_p = ckpt_dir / "ckpt_latest.pt.tmp"
+        torch.save(payload, str(tmp_p))
+        tmp_p.replace(ckpt_path)
+        if ckpt_backup is not None:
+            try:
+                ckpt_backup.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(str(ckpt_path), str(ckpt_backup))
+            except Exception as exc:
+                print(f"[ckpt] yedek kopya atlandi: {exc}")
+        print(f"[ckpt] kaydedildi: step={cur_step} ({ckpt_path.stat().st_size/1048576:.1f} MB)", flush=True)
+
+    # Restore from local or Drive backup checkpoint when --resume is set
+    start_step = 0
+    prior_elapsed = 0.0
     rng = np.random.default_rng(0)
     order = rng.permutation(train_idx)
     ptr = 0
-    t0 = time.perf_counter()
-    t_tick = t0
-    for step in range(eff_steps):
+    resume_src = ckpt_path if ckpt_path.is_file() else (ckpt_backup if (ckpt_backup is not None and ckpt_backup.is_file()) else None)
+    if args.resume and resume_src is not None:
+        try:
+            ck = torch.load(str(resume_src), map_location="cpu", weights_only=False)
+            if ck.get("scene_type") == args.scene_type and ck.get("resolution") == [W, H] and int(ck.get("eff_steps", -1)) == int(eff_steps):
+                for k in list(params.keys()):
+                    params[k] = torch.nn.Parameter(ck["params"][k].to(device))
+                    optimizers[k] = torch.optim.Adam([{"params": params[k], "lr": lrs[k], "name": k}], eps=1e-15)
+                    optimizers[k].load_state_dict(ck["optimizers"][k])
+                sched = torch.optim.lr_scheduler.ExponentialLR(optimizers["means"], gamma=0.01 ** (1.0 / eff_steps))
+                sched.load_state_dict(ck["sched"])
+                if pose_opt is not None and ck.get("pose") is not None:
+                    delta_rot = torch.nn.Parameter(ck["pose"]["delta_rot"].to(device))
+                    delta_trans = torch.nn.Parameter(ck["pose"]["delta_trans"].to(device))
+                    pose_opt = torch.optim.Adam([delta_rot, delta_trans], lr=1e-4)
+                    pose_opt.load_state_dict(ck["pose"]["opt"])
+                    pose_sched = torch.optim.lr_scheduler.ExponentialLR(pose_opt, gamma=0.05 ** (1.0 / eff_steps))
+                    pose_sched.load_state_dict(ck["pose"]["sched"])
+                if bilagrid is not None and ck.get("bilagrid") is not None:
+                    bilagrid.grids = torch.nn.Parameter(ck["bilagrid"]["grids"].to(device))
+                    bg_opt = torch.optim.Adam([bilagrid.grids], lr=2e-3)
+                    bg_opt.load_state_dict(ck["bilagrid"]["opt"])
+                if exp_opt is not None and ck.get("exp") is not None:
+                    exp_gain = torch.nn.Parameter(ck["exp"]["gain"].to(device))
+                    exp_bias = torch.nn.Parameter(ck["exp"]["bias"].to(device))
+                    exp_opt = torch.optim.Adam([exp_gain, exp_bias], lr=2e-3)
+                    exp_opt.load_state_dict(ck["exp"]["opt"])
+                if ck.get("strategy_state") is not None:
+                    state = _to_dev_tree(ck["strategy_state"])
+                rng.bit_generator.state = ck["rng_state"]
+                order = ck["order"]
+                ptr = int(ck["ptr"])
+                start_step = int(ck["step"]) + 1
+                prior_elapsed = float(ck.get("elapsed_s") or 0.0)
+                print(f"[ckpt] DEVAM EDILIYOR: {resume_src.name} -> step={start_step}/{eff_steps} (gaussians={params['means'].shape[0]:,})", flush=True)
+            else:
+                print(f"[ckpt] uyumsuz checkpoint atlandi (meta={ck.get('scene_type')},{ck.get('resolution')},{ck.get('eff_steps')})")
+        except Exception as exc:
+            print(f"[ckpt] okunamadi, sifirdan baslaniyor: {exc}")
+
+    t0 = time.perf_counter() - prior_elapsed
+    t_tick = time.perf_counter()
+    for step in range(start_step, eff_steps):
         if use_progressive:
             want_stage = 0 if step < stage_cut_1 else (1 if step < stage_cut_2 else 2)
         else:
@@ -909,7 +1033,7 @@ def train(args) -> None:
                 width=w,
                 height=h,
                 sh_degree=sh_deg,
-                packed=False,
+                packed=use_packed,
                 absgrad=bool(args.absgrad),
                 near_plane=near_plane_val,
                 far_plane=1e10,
@@ -917,7 +1041,16 @@ def train(args) -> None:
             )
             if bg_t is not None:
                 r_kw["backgrounds"] = bg_t
-            renders, alphas, info = rasterization(**r_kw)
+            try:
+                renders, alphas, info = rasterization(**r_kw)
+            except Exception as exc:
+                if use_packed and step == start_step:
+                    print(f"[packed] devre disi birakildi ({exc}), packed=False devam ediliyor.")
+                    use_packed = False
+                    r_kw["packed"] = False
+                    renders, alphas, info = rasterization(**r_kw)
+                else:
+                    raise
         strategy.step_pre_backward(params, optimizers, state, step, info)
 
         pred = renders[..., :3]
@@ -1033,14 +1166,14 @@ def train(args) -> None:
         if "lr" in post_bw_sig:
             strategy.step_post_backward(params, optimizers, state, step, info, lr=optimizers["means"].param_groups[0]["lr"])
         elif "packed" in post_bw_sig:
-            strategy.step_post_backward(params, optimizers, state, step, info, packed=False)
+            strategy.step_post_backward(params, optimizers, state, step, info, packed=use_packed)
         else:
             strategy.step_post_backward(params, optimizers, state, step, info)
 
         if step % 500 == 0 or step == eff_steps - 1:
             now_t = time.perf_counter()
             dt_blk = max(now_t - t_tick, 1e-6)
-            its = (500.0 / dt_blk) if step > 0 and step % 500 == 0 else (1.0 / dt_blk)
+            its = (500.0 / dt_blk) if step > start_step and step % 500 == 0 else (1.0 / dt_blk)
             t_tick = now_t
             psnr = -10 * math.log10(max(float(torch.mean((pred.detach() - gt) ** 2)), 1e-10))
             print(
@@ -1048,6 +1181,8 @@ def train(args) -> None:
                 f"PSNR {psnr:5.2f} dB | gaussians {params['means'].shape[0]:,} | {now_t - t0:6.1f}s",
                 flush=True,
             )
+        if int(args.save_every) > 0 and step > start_step and step % int(args.save_every) == 0 and step < eff_steps - 1:
+            _save_ckpt(step, rng, order, ptr, time.perf_counter() - t0)
 
     if use_2dgs:
         # Collapse 3rd disk axis to razor-thin 0.08 mm so standard SuperSplat/3DGS viewers render crisp 2D surfels!
@@ -1178,6 +1313,11 @@ def main() -> None:
     ap.add_argument("--strategy", choices=["mcmc", "default"], default="mcmc", help="mcmc (3DGS-MCMC SOTA, otomatik fallback) veya default")
     ap.add_argument("--mcmc-cap-max", type=int, default=0, help="0=otomatik (kare*8000, 300k-900k), veya sabit Gaussian tavani")
     ap.add_argument("--no-progressive", action="store_true", help="Kaba-dan-inceye (0.5x->0.75x->1.0x) hizlandirmayi kapat")
+    ap.add_argument("--packed", action="store_true", help="gsplat packed=True bellek/hiz modu (hata olursa packed=False fallback)")
+    ap.add_argument("--save-every", type=int, default=0, help="Her N adimda kesintisiz checkpoint kaydet (0=kapali)")
+    ap.add_argument("--ckpt-dir", default="", help="Checkpoint klasoru (varsayilan: <out>/checkpoints)")
+    ap.add_argument("--ckpt-backup", default="", help="Opsiyonel Google Drive checkpoint yedek yolu (.pt)")
+    ap.add_argument("--resume", action="store_true", help="Varsa ckpt_latest.pt dosyasindan kaldigi adimdan devam et")
     ap.add_argument("--sh-degree", type=int, default=3)
     ap.add_argument("--ssim-lambda", type=float, default=0.2)
     ap.add_argument("--mode", choices=["3dgs", "2dgs"], default="3dgs", help="3dgs (surfel duzlestirmeli) veya 2dgs (native gsplat 2DGS + distort/normal loss)")
