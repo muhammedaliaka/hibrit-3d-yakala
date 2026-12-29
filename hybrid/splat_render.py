@@ -163,7 +163,8 @@ class SplatRenderer:
         rx, ry = 3 * torch.sqrt(C[:, 0, 0]), 3 * torch.sqrt(C[:, 1, 1])
         ok &= (u + rx > 0) & (u - rx < W) & (v + ry > 0) & (v - ry < H) & (rx < 2 * W) & (ry < 2 * H)
         idx = torch.nonzero(ok)[:, 0]
-        idx = idx[torch.argsort(z[idx])]
+        # stable: equally distant splats keep the file order on every platform, so before/after stay comparable
+        idx = idx[torch.argsort(z[idx], stable=True)]
         u, v, rx, ry, o = u[idx], v[idx], rx[idx], ry[idx], t["opacity"][idx]
         det = (C[idx, 0, 0] * C[idx, 1, 1] - C[idx, 0, 1] ** 2).clamp_min(1e-9)
         ia, ib, ic = C[idx, 1, 1] / det, -C[idx, 0, 1] / det, C[idx, 0, 0] / det
