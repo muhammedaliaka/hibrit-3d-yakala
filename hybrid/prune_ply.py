@@ -169,9 +169,11 @@ def prune_ply(
         if island_voxel > 0:
             vox = float(island_voxel)
         else:
-            # Auto voxel size ~ 3.5% of robust room radius (for a 3m room -> ~9-10 cm!)
-            span = float(np.percentile(np.linalg.norm(pts_k - np.median(pts_k, axis=0), axis=1), 90)) or 1.0
-            vox = max(1e-3, span * 0.045)
+            # Corridor-safe voxel size: use median axis span (p90-p10) instead of max radial length,
+            # so a 15 m long corridor doesn't bloat voxels to 25 cm and spare detached wall floaters!
+            axis_spans = np.percentile(pts_k, 90, axis=0) - np.percentile(pts_k, 10, axis=0)
+            ref_span = max(0.25, float(np.median(axis_spans)) * 0.5)
+            vox = max(1e-3, ref_span * 0.048)
         isl_keep, island_info = _connected_component_keep_mask(pts_k, voxel_size=vox)
         keep[k_idx[~isl_keep]] = False
 

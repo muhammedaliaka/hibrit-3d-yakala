@@ -569,6 +569,44 @@ def main() -> None:
         assert "sessions_root not in d.resolve().parents" in srv_src and "length > 4194304" in srv_src
         record("v56_turkish_and_edge_guards", True, "Turkish collation (booklet A-Z), trSlug+dedup IDs, Escape/campus reset, offline print parity, server 4MB+corrupt-JSON guards")
 
+        # v5.7 Corridor-First Core Pipeline (capture, clustering, sharpen/SR, 3D geometry)
+        sys.path.insert(0, str(ROOT / "enhancers"))
+        from enhance_frames import enhance_unsharp_safe
+        from smart_enhance import analyze_frame_metrics
+        # Sharp vertical corridor stripes vs horizontally smeared corridor stripes
+        sharp_wall = np.full((180, 240, 3), 205, dtype=np.uint8)
+        for x0 in (30, 90, 150, 210):
+            cv2.rectangle(sharp_wall, (x0, 20), (x0 + 18, 160), (95, 70, 55), -1)
+            cv2.rectangle(sharp_wall, (x0 + 2, 22), (x0 + 16, 158), (150, 120, 95), 2)
+        cv2.line(sharp_wall, (0, 162), (240, 162), (60, 60, 60), 3)
+        cv2.line(sharp_wall, (0, 18), (240, 18), (120, 120, 120), 2)
+        smear_k = np.zeros((1, 15), dtype=np.float32)
+        smear_k[0, :] = 1.0 / 15.0
+        smeared_wall = cv2.filter2D(sharp_wall, -1, smear_k)
+        m_sharp = analyze_frame_metrics(sharp_wall)
+        m_smear = analyze_frame_metrics(smeared_wall)
+        assert m_smear["sharpness"] < m_sharp["sharpness"] * 0.4, (m_sharp, m_smear)
+        assert "dir_blur_ratio" in m_sharp and m_smear["dir_blur_ratio"] < m_sharp["dir_blur_ratio"] * 1.1 or m_smear["motion_aniso"] > m_sharp["motion_aniso"], (m_sharp, m_smear)
+        # Halo-clamped unsharp keeps flat beige corridor walls flat (no banding/ringing!)
+        enh_wall = enhance_unsharp_safe(sharp_wall, strength=0.75, denoise=False)
+        flat_std_in = float(np.std(sharp_wall[70:110, 52:85]))
+        flat_std_out = float(np.std(enh_wall[70:110, 52:85]))
+        assert flat_std_out <= flat_std_in + 1.0, f"Flat wall noise amplified: {flat_std_in} -> {flat_std_out}"
+        # Corridor-safe source markers across all 4 stages
+        vis_src = (ROOT / "yakala_app" / "vision.js").read_text(encoding="utf-8")
+        sw_src = (ROOT / "yakala_app" / "sw.js").read_text(encoding="utf-8")
+        rvl_src = (ROOT / "hybrid" / "reconstruct_video_local.py").read_text(encoding="utf-8")
+        tsdf_src = (ROOT / "hybrid" / "tsdf_mesh.py").read_text(encoding="utf-8")
+        pr_src = (ROOT / "hybrid" / "prune_ply.py").read_text(encoding="utf-8")
+        nc_src = (ROOT / "android_apk" / "src" / "com" / "hibrit3d" / "yakala" / "NativeCamera2Controller.java").read_text(encoding="utf-8")
+        assert "const W = 160;" in vis_src and "motionBlur" in vis_src and "ch: 5" in vis_src and "earlier.length / 16" in vis_src
+        assert "yakala-3d-v15" in sw_src
+        assert "CONTROL_AE_ANTIBANDING_MODE_50HZ" in nc_src
+        assert "init_min_tri_angle = 8.0" in rvl_src and "Visual-Loop" in rvl_src
+        assert "aspect > 2.2" in tsdf_src and "vox_size * 2.6" in tsdf_src
+        assert "axis_spans = np.percentile" in pr_src
+        record("v57_corridor_pipeline_guards", True, f"50Hz antibanding, 160x120 chroma+dir-blur vision.js, Visual-Loop+8deg tri, halo-free enhance (flat std {flat_std_in:.1f}->{flat_std_out:.1f}), corridor TSDF & median-axis pruner")
+
     # 5) Collect real local artifacts summary if present
     artifact_rows = []
     sess_root = ROOT / "gelen_oturumlar"

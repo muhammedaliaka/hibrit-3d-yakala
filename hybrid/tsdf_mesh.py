@@ -150,11 +150,24 @@ def fuse_tsdf_to_glb(
     bmin = lo - pad
     bmax = hi + pad
     dims = bmax - bmin
-    vox_size = float(dims.max() / max(32, voxel_res - 1))
-    nx = int(np.clip(np.ceil(dims[0] / vox_size), 24, voxel_res))
-    ny = int(np.clip(np.ceil(dims[1] / vox_size), 24, voxel_res))
-    nz = int(np.clip(np.ceil(dims[2] / vox_size), 24, voxel_res))
-    trunc = max(vox_size * 3.5, 0.11)
+    # Corridor-aware voxel budget: elongated hallways (aspect > 2.2) scale resolution up safely
+    # so narrow side walls, doors, floor & ceiling never smear or collapse into <28 voxels!
+    aspect = float(dims.max() / max(float(dims.min()), 0.20))
+    eff_res = int(voxel_res)
+    if aspect > 2.2:
+        eff_res = min(220, max(eff_res, int(round(eff_res * min(1.5, np.sqrt(aspect / 2.2))))))
+    vox_size = float(dims.max() / max(32, eff_res - 1))
+    nx = int(np.clip(np.ceil(dims[0] / vox_size), 24, eff_res))
+    ny = int(np.clip(np.ceil(dims[1] / vox_size), 24, eff_res))
+    nz = int(np.clip(np.ceil(dims[2] / vox_size), 24, eff_res))
+    # Cap total voxels <= 3.8M for predictable laptop RAM usage
+    while nx * ny * nz > 3_800_000 and eff_res > 96:
+        eff_res -= 8
+        vox_size = float(dims.max() / max(32, eff_res - 1))
+        nx = int(np.clip(np.ceil(dims[0] / vox_size), 24, eff_res))
+        ny = int(np.clip(np.ceil(dims[1] / vox_size), 24, eff_res))
+        nz = int(np.clip(np.ceil(dims[2] / vox_size), 24, eff_res))
+    trunc = float(np.clip(vox_size * 2.6, 0.08, 0.18))
 
     xs = bmin[0] + (np.arange(nx, dtype=np.float32) + 0.5) * vox_size
     ys = bmin[1] + (np.arange(ny, dtype=np.float32) + 0.5) * vox_size

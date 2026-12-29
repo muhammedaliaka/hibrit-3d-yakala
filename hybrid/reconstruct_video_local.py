@@ -493,11 +493,37 @@ def main() -> None:
         except Exception as exc:
             print(f"      [IMU SO(3)] atlandi: {exc}")
     if not used_imu_pairs:
+        # Corridor-grade visual loop-closure pre-ranking:
+        # sequential ±12 + top-16 visually similar distant frames (catches corridor return passes!)
+        # + light safety stride so even blank-wall sections stay linked.
         for i in range(N):
-            for j in range(i + 1, min(N, i + 11)):
+            for j in range(i + 1, min(N, i + 13)):
                 pair_set.add((i, j))
-            for j in range(i + 11, N, 3):
-                if i % 2 == 0:
+        try:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            from adaptive_keyframes import _global_desc
+            gdescs = []
+            for p in frames:
+                gr = cv2.imread(str(p), cv2.IMREAD_GRAYSCALE)
+                gdescs.append(_global_desc(gr) if gr is not None else np.zeros(1728, dtype=np.float32))
+            Dmat = np.stack(gdescs, axis=0)
+            sim = Dmat @ Dmat.T
+            top_k = min(16, max(0, N - 13))
+            for i in range(N):
+                scores = sim[i].copy()
+                lo_s, hi_s = max(0, i - 12), min(N, i + 13)
+                scores[lo_s:hi_s] = -2.0
+                if top_k > 0:
+                    idxs = np.argpartition(scores, -top_k)[-top_k:]
+                    for j in idxs:
+                        if scores[j] > 0.15:
+                            pair_set.add((min(i, int(j)), max(i, int(j))))
+                for j in range(i + 13, N, 5):
+                    pair_set.add((i, j))
+            print(f"      [Visual-Loop] {len(pair_set)} dongu-destekli cift secildi (koridor donusu dahil!)")
+        except Exception:
+            for i in range(N):
+                for j in range(i + 13, N, 3):
                     pair_set.add((i, j))
     pairs = sorted(pair_set)
     print(f"      Eşleştirilecek çift: {len(pairs)}")
@@ -534,7 +560,12 @@ def main() -> None:
     # 4) COLMAP TwoViewGeometry + Incremental Mapping + FUSED Stage-C BA
     print("[4/5] pycolmap verify_matches + incremental_mapping...")
     pc.verify_matches(str(db_path), str(pairs_txt))
-    maps = pc.incremental_mapping(str(db_path), str(img_dir), str(sparse_raw))
+    inc_opts = pc.IncrementalPipelineOptions()
+    inc_opts.multiple_models = True
+    # Corridor forward-walk rescue: slightly lower init triangle angle (8 deg vs 16 deg) prevents splits
+    inc_opts.mapper.init_min_tri_angle = 8.0
+    inc_opts.mapper.max_reg_trials = 5
+    maps = pc.incremental_mapping(str(db_path), str(img_dir), str(sparse_raw), options=inc_opts)
     if not maps:
         raise RuntimeError("Kamera hizalama başarısız oldu!")
     best_id = max(maps, key=lambda k: maps[k].num_reg_images())

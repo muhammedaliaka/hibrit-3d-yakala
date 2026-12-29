@@ -118,6 +118,7 @@ public class NativeCamera2Controller implements SensorEventListener {
     private volatile float tofDistanceM = 0f;
     private volatile long lastDepthTsMs = 0L;
     private boolean hasOis = false;
+    private boolean hasAntibanding50Hz = false;
     private boolean has60fps = false;
     private boolean hasRaw = false;
     private boolean hasManualSensor = false;
@@ -606,6 +607,17 @@ public class NativeCamera2Controller implements SensorEventListener {
                     }
                 }
             }
+            // Prefer 50 Hz antibanding (Turkish indoor LED/fluorescent corridors) to avoid flicker bands!
+            hasAntibanding50Hz = false;
+            int[] abModes = cc.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_ANTIBANDING_MODES);
+            if (abModes != null) {
+                for (int m : abModes) {
+                    if (m == CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_50HZ) {
+                        hasAntibanding50Hz = true;
+                        break;
+                    }
+                }
+            }
             // Probe AF focus-distance calibration (powers FREE zero-FPS-cost optical wall distance meter!)
             Integer fcal = cc.get(CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION);
             if (fcal != null && fcal == CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION_CALIBRATED) {
@@ -766,7 +778,9 @@ public class NativeCamera2Controller implements SensorEventListener {
     private void applyPhotogrammetryControls(CaptureRequest.Builder b, boolean isStillPhoto) {
         // Turn OFF digital EIS so lens principal point & focal length stay rigidly fixed for COLMAP / 3DGS!
         b.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF);
-        b.set(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE, CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_AUTO);
+        b.set(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE,
+                hasAntibanding50Hz ? CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_50HZ
+                                   : CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_AUTO);
         if (!isStillPhoto) {
             // Locked constant FPS + FAST ISP modes guarantee zero frame drops during preview/video!
             b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, lockedFpsRange);

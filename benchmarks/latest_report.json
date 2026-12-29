@@ -118,5 +118,10 @@
     "check": "v56_turkish_and_edge_guards",
     "ok": true,
     "detail": "Turkish collation (booklet A-Z), trSlug+dedup IDs, Escape/campus reset, offline print parity, server 4MB+corrupt-JSON guards"
+  },
+  {
+    "check": "v57_corridor_pipeline_guards",
+    "ok": true,
+    "detail": "50Hz antibanding, 160x120 chroma+dir-blur vision.js, Visual-Loop+8deg tri, halo-free enhance (flat std 0.0->0.0), corridor TSDF & median-axis pruner"
   }
 ]

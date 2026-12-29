@@ -7,84 +7,110 @@
  */
 window.VisionAnalyzer = (() => {
   const workCanvas = document.createElement('canvas');
-  const W = 96;
-  const H = 72;
+  const W = 160;
+  const H = 120;
   workCanvas.width = W;
   workCanvas.height = H;
   const ctx = workCanvas.getContext('2d', { willReadFrequently: true });
 
-  function extractGray(source) {
+  function extractFrame(source) {
     ctx.drawImage(source, 0, 0, W, H);
     const { data } = ctx.getImageData(0, 0, W, H);
     const gray = new Float32Array(W * H);
+    const cb = new Float32Array(W * H);
+    const cr = new Float32Array(W * H);
     let dark = 0;
     let bright = 0;
     let sum = 0;
     for (let i = 0, p = 0; i < gray.length; i++, p += 4) {
-      const g = 0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2];
+      const r = data[p], gr = data[p + 1], b = data[p + 2];
+      const g = 0.299 * r + 0.587 * gr + 0.114 * b;
       gray[i] = g;
+      cb[i] = -0.1687 * r - 0.3313 * gr + 0.5 * b;
+      cr[i] = 0.5 * r - 0.4187 * gr - 0.0813 * b;
       sum += g;
       if (g < 18) dark++;
       else if (g > 242) bright++;
     }
-    return { gray, mean: sum / gray.length, darkRatio: dark / gray.length, brightRatio: bright / gray.length };
+    return { gray, cb, cr, data, mean: sum / gray.length, darkRatio: dark / gray.length, brightRatio: bright / gray.length };
   }
 
-  function laplacianVariance(gray) {
-    let sum = 0;
-    let sq = 0;
-    let count = 0;
+  function laplacianStats(gray) {
+    let sum = 0, sq = 0, count = 0;
+    let lxSq = 0, lySq = 0;
     for (let y = 1; y < H - 1; y++) {
       for (let x = 1; x < W - 1; x++) {
         const i = y * W + x;
-        const v = -4 * gray[i] + gray[i - 1] + gray[i + 1] + gray[i - W] + gray[i + W];
+        const dx2 = gray[i - 1] - 2 * gray[i] + gray[i + 1];
+        const dy2 = gray[i - W] - 2 * gray[i] + gray[i + W];
+        const v = dx2 + dy2;
         sum += v;
         sq += v * v;
+        lxSq += dx2 * dx2;
+        lySq += dy2 * dy2;
         count++;
       }
     }
     const mean = sum / count;
-    return Math.max(0, sq / count - mean * mean);
+    const variance = Math.max(0, sq / count - mean * mean);
+    const hi = Math.max(lxSq, lySq, 1e-6);
+    const lo = Math.min(lxSq, lySq);
+    const dirRatio = lo / hi; // <0.38 indicates strong directional smear/motion blur
+    const motionAniso = (hi - lo) / (hi + lo + 1e-6);
+    return { variance, dirRatio, motionAniso };
   }
 
-  function buildPatchDescriptor(gray) {
-    // Downsample to 24x18 and store L2-normalized gradient+intensity vector
-    const pw = 24, ph = 18;
-    const grid = new Float32Array(pw * ph);
+  function buildPatchDescriptor(gray, cb, cr) {
+    // Downsample to 24x18 and store L2-normalized [luma, signed gx, signed gy, chroma]
+    // Signed gradients + chroma prevent false corridor aliasing between plain beige doors/walls!
+    const pw = 24, ph = 18, cells = pw * ph;
+    const grid = new Float32Array(cells);
+    const cbG = new Float32Array(cells);
+    const crG = new Float32Array(cells);
     const bx = W / pw, by = H / ph;
     for (let y = 0; y < ph; y++) {
+      const y0 = Math.floor(y * by), y1 = Math.floor((y + 1) * by);
       for (let x = 0; x < pw; x++) {
-        let s = 0, n = 0;
-        for (let yy = Math.floor(y * by); yy < Math.floor((y + 1) * by); yy++) {
-          for (let xx = Math.floor(x * bx); xx < Math.floor((x + 1) * bx); xx++) {
-            s += gray[yy * W + xx];
-            n++;
+        const x0 = Math.floor(x * bx), x1 = Math.floor((x + 1) * bx);
+        let s = 0, scb = 0, scr = 0, n = 0;
+        for (let yy = y0; yy < y1; yy++) {
+          for (let xx = x0; xx < x1; xx++) {
+            const idx = yy * W + xx;
+            s += gray[idx]; scb += cb[idx]; scr += cr[idx]; n++;
           }
         }
-        grid[y * pw + x] = s / Math.max(1, n);
+        const invN = 1 / Math.max(1, n);
+        const ci = y * pw + x;
+        grid[ci] = s * invN;
+        cbG[ci] = scb * invN;
+        crG[ci] = scr * invN;
       }
     }
     let mean = 0;
-    for (let i = 0; i < grid.length; i++) mean += grid[i];
-    mean /= grid.length;
+    for (let i = 0; i < cells; i++) mean += grid[i];
+    mean /= cells;
 
-    const vec = new Float32Array(grid.length * 2);
+    const vec = new Float32Array(cells * 5);
     let norm = 0;
     for (let y = 0; y < ph; y++) {
       for (let x = 0; x < pw; x++) {
         const i = y * pw + x;
-        const g = grid[i] - mean;
+        const g = (grid[i] - mean) * 0.75;
         const gx = (x + 1 < pw ? grid[i + 1] : grid[i]) - (x > 0 ? grid[i - 1] : grid[i]);
         const gy = (y + 1 < ph ? grid[i + pw] : grid[i]) - (y > 0 ? grid[i - pw] : grid[i]);
-        const grad = Math.hypot(gx, gy);
+        const cbi = cbG[i] * 0.45;
+        const cri = crG[i] * 0.45;
         vec[i] = g;
-        vec[grid.length + i] = grad;
-        norm += g * g + grad * grad;
+        vec[cells + i] = gx;
+        vec[2 * cells + i] = gy;
+        vec[3 * cells + i] = cbi;
+        vec[4 * cells + i] = cri;
+        norm += g * g + gx * gx + gy * gy + cbi * cbi + cri * cri;
       }
     }
     const inv = 1 / Math.sqrt(norm + 1e-8);
     for (let i = 0; i < vec.length; i++) vec[i] *= inv;
-    return { vec, grid, pw, ph };
+    return { vec, grid, pw, ph, ch: 5 };
   }
 
   function cosine(a, b) {
@@ -93,9 +119,13 @@ window.VisionAnalyzer = (() => {
     return dot;
   }
 
-  // Shift-tolerant horizontal overlap score (detects 30%-85% overlap even after panning!)
+  // Shift-tolerant horizontal overlap score (handles 5-channel signed-gradient + chroma descriptors!)
   function panOverlapScore(descA, descB) {
-    const pw = descA.pw, ph = descA.ph;
+    const pw = descA.pw, ph = descA.ph, cells = pw * ph;
+    const ch = descA.ch || Math.round(descA.vec.length / cells);
+    if (descA.vec.length !== descB.vec.length) {
+      return { score: 0, direct: 0, shiftRatio: 0 };
+    }
     const direct = Math.max(0, cosine(descA.vec, descB.vec));
     let best = direct;
     let bestShift = 0;
@@ -103,7 +133,7 @@ window.VisionAnalyzer = (() => {
     // Test horizontal shifts (left/right panning up to 65% of frame width)
     for (let shift = -14; shift <= 14; shift += 2) {
       if (shift === 0) continue;
-      let num = 0, na = 0, nb = 0, cols = 0;
+      let num = 0, na = 0, nb = 0;
       const xStart = Math.max(0, shift);
       const xEnd = Math.min(pw, pw + shift);
       if (xEnd - xStart < 6) continue;
@@ -111,12 +141,12 @@ window.VisionAnalyzer = (() => {
         for (let x = xStart; x < xEnd; x++) {
           const ia = y * pw + x;
           const ib = y * pw + (x - shift);
-          const a = descA.vec[ia], b = descB.vec[ib];
-          num += a * b; na += a * a; nb += b * b;
-          const ga = descA.vec[pw * ph + ia], gb = descB.vec[pw * ph + ib];
-          num += ga * gb; na += ga * ga; nb += gb * gb;
+          for (let c = 0; c < ch; c++) {
+            const off = c * cells;
+            const a = descA.vec[off + ia], b = descB.vec[off + ib];
+            num += a * b; na += a * a; nb += b * b;
+          }
         }
-        cols++;
       }
       const sim = num / (Math.sqrt(na * nb) + 1e-8);
       if (sim > best) {
@@ -128,31 +158,43 @@ window.VisionAnalyzer = (() => {
   }
 
   function analyzeFrame(source) {
-    const { gray, mean, darkRatio, brightRatio } = extractGray(source);
-    const sharpness = laplacianVariance(gray);
-    const desc = buildPatchDescriptor(gray);
+    const { gray, cb, cr, data, mean, darkRatio, brightRatio } = extractFrame(source);
+    const lap = laplacianStats(gray);
+    const sharpness = lap.variance;
+    const desc = buildPatchDescriptor(gray, cb, cr);
 
     let exposureLabel = 'ok';
     if (darkRatio > 0.45 || mean < 38) exposureLabel = 'dark';
     else if (brightRatio > 0.35 || mean > 218) exposureLabel = 'bright';
 
-    // Simple texture richness check (flags blank white walls!)
+    // Texture richness check from signed gradient channels (flags blank white/beige corridor walls!)
+    const cells = desc.pw * desc.ph;
     let gradSum = 0;
-    for (let i = desc.pw * desc.ph; i < desc.vec.length; i++) gradSum += Math.abs(desc.vec[i]);
-    const textureScore = Math.min(100, Math.round(gradSum * 4.2));
+    for (let i = 0; i < cells; i++) {
+      gradSum += Math.hypot(desc.vec[cells + i], desc.vec[2 * cells + i]);
+    }
+    const textureScore = Math.min(100, Math.round(gradSum * 5.2));
+    // Directional streak blur detection (forward corridor walk / fast pan smear!)
+    const motionBlur = sharpness < 140 && lap.motionAniso > 0.46 && lap.dirRatio < 0.37 && textureScore >= 14;
 
-    // Bottom-edge finger/case occluder check (skin-warm + blurry/out-of-focus bottom 16% band!)
-    const { data: rgba } = ctx.getImageData(0, Math.floor(H * 0.84), W, H - Math.floor(H * 0.84));
-    let skinPixels = 0;
-    const bandTotal = rgba.length / 4;
-    for (let p = 0; p < rgba.length; p += 4) {
-      const r = rgba[p], g = rgba[p + 1], b = rgba[p + 2];
-      const cr = 128 + 0.5 * r - 0.4187 * g - 0.0813 * b;
-      const cb = 128 - 0.1687 * r - 0.3313 * g + 0.5 * b;
-      const y = 0.299 * r + 0.587 * g + 0.114 * b;
-      if (y > 65 && cr >= 133 && cr <= 175 && cb >= 77 && cb <= 128 && r > b + 8) skinPixels++;
+    // Bottom-edge finger/case occluder check (tight skin chroma spread avoids false alarms on wooden floors!)
+    const yBand = Math.floor(H * 0.84);
+    let skinPixels = 0, bandTotal = 0, crSum = 0, crSq = 0;
+    for (let y = yBand; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const idx = y * W + x;
+        const lum = gray[idx], cbi = cb[idx] + 128, cri = cr[idx] + 128;
+        const r = data[idx * 4], b = data[idx * 4 + 2];
+        bandTotal++;
+        if (lum > 65 && cri >= 135 && cri <= 173 && cbi >= 80 && cbi <= 126 && r > b + 14) {
+          skinPixels++;
+          crSum += cri;
+          crSq += cri * cri;
+        }
+      }
     }
     const fingerRatio = skinPixels / Math.max(1, bandTotal);
+    const crStd = skinPixels > 10 ? Math.sqrt(Math.max(0, crSq / skinPixels - (crSum / skinPixels) ** 2)) : 99;
     let bottomGrad = 0, bn = 0;
     for (let y = Math.floor(H * 0.85); y < H - 1; y++) {
       for (let x = 1; x < W - 1; x++) {
@@ -162,20 +204,24 @@ window.VisionAnalyzer = (() => {
       }
     }
     const bottomSharp = bn ? bottomGrad / bn : 50;
-    const fingerAlert = fingerRatio > 0.28 && bottomSharp < 18;
+    const fingerAlert = fingerRatio > 0.36 && crStd < 11.5 && bottomSharp < 14;
 
     return {
       sharpness: Math.round(sharpness),
+      motionAniso: Number(lap.motionAniso.toFixed(2)),
+      motionBlur,
       meanLuma: Math.round(mean),
       darkRatio: Number(darkRatio.toFixed(3)),
       brightRatio: Number(brightRatio.toFixed(3)),
       exposureLabel,
       textureScore,
+      lowTextureWall: textureScore < 18,
       fingerAlert,
       fingerRatio: Number(fingerRatio.toFixed(2)),
       desc: Array.from(desc.vec),
       pw: desc.pw,
-      ph: desc.ph
+      ph: desc.ph,
+      ch: desc.ch
     };
   }
 
@@ -193,8 +239,8 @@ window.VisionAnalyzer = (() => {
 
   function compareDescriptors(dA, dB) {
     if (!dA || !dB) return { score: 0, direct: 0, shiftRatio: 0, status: 'none' };
-    const a = { vec: dA.desc || dA, pw: dA.pw || 24, ph: dA.ph || 18 };
-    const b = { vec: dB.desc || dB, pw: dB.pw || 24, ph: dB.ph || 18 };
+    const a = { vec: dA.desc || dA, pw: dA.pw || 24, ph: dA.ph || 18, ch: dA.ch };
+    const b = { vec: dB.desc || dB, pw: dB.pw || 24, ph: dB.ph || 18, ch: dB.ch };
     const res = panOverlapScore(a, b);
     let status = 'disconnected';
     if (res.direct > 0.96 && res.shiftRatio < 0.05) status = 'duplicate';
@@ -226,7 +272,13 @@ window.VisionAnalyzer = (() => {
 
     let bestIntra = 0;
     let bestDirect = 0;
-    for (const p of clusterPhotos.slice(-12)) {
+    // Sample up to 32 photos across the ENTIRE cluster (not just last 12!) to detect corridor loop closures!
+    const recent = clusterPhotos.slice(-16);
+    const earlier = clusterPhotos.slice(0, Math.max(0, clusterPhotos.length - 16));
+    const stride = Math.max(1, Math.ceil(earlier.length / 16));
+    const sampleSet = recent.slice();
+    for (let i = 0; i < earlier.length; i += stride) sampleSet.push(earlier[i]);
+    for (const p of sampleSet) {
       const cmp = compareDescriptors(photoDesc, p.vision);
       if (cmp.score > bestIntra) bestIntra = cmp.score;
       if (cmp.direct > bestDirect) bestDirect = cmp.direct;

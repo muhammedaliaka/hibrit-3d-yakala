@@ -58,7 +58,8 @@ def analyze_frame_metrics(bgr: np.ndarray) -> dict[str, float]:
     resp = cv2.filter2D(gray, cv2.CV_32F, _NOISE_KERNEL)
     noise_sigma = float(np.median(np.abs(resp)) * (np.sqrt(0.5 * np.pi) / 6.0))
 
-    # Gradient structure-tensor anisotropy -> detects directional hand-pan motion blur!
+    # Gradient structure-tensor + directional Laplacian ratio (separates true hand-pan blur
+    # from straight corridor door frames & baseboards, which naturally have high anisotropy!)
     gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
     gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
     gmag = np.hypot(gx, gy)
@@ -71,12 +72,19 @@ def analyze_frame_metrics(bgr: np.ndarray) -> dict[str, float]:
     l1, l2 = 0.5 * (tr + disc), max(0.0, 0.5 * (tr - disc))
     motion_aniso = float((l1 - l2) / max(l1 + l2, 1e-6))
 
+    d2x = cv2.filter2D(gray, cv2.CV_32F, np.array([[1, -2, 1]], dtype=np.float32))
+    d2y = cv2.filter2D(gray, cv2.CV_32F, np.array([[1], [-2], [1]], dtype=np.float32))
+    lx_var = float(d2x.var())
+    ly_var = float(d2y.var())
+    dir_blur_ratio = float(min(lx_var, ly_var) / max(lx_var, ly_var, 1e-6))
+
     lab = cv2.cvtColor(small, cv2.COLOR_BGR2LAB)
     l_ch, a_ch, b_ch = cv2.split(lab)
     return {
         "sharpness": round(lap_var, 2),
         "noise_sigma": round(noise_sigma, 2),
         "motion_aniso": round(motion_aniso, 3),
+        "dir_blur_ratio": round(dir_blur_ratio, 3),
         "texture": round(texture_energy, 2),
         "luma_mean": round(float(l_ch.mean()), 2),
         "a_mean": round(float(a_ch.mean()), 2),
@@ -252,7 +260,13 @@ def run_smart_enhance(
     for idx, (p, m) in enumerate(profiles):
         is_blank = m["texture"] < min(14.0, p_blank_tex)
         is_noisy = m["noise_sigma"] >= noise_thresh
-        is_motion = (m["sharpness"] < p_low_sharp) and (m["motion_aniso"] >= 0.22) and not is_blank
+        # Corridor-safe motion-blur gate: requires BOTH strong anisotropy AND collapsed orthogonal Laplacian
+        is_motion = (
+            (m["sharpness"] < p_low_sharp)
+            and (m["motion_aniso"] >= 0.42)
+            and (m.get("dir_blur_ratio", 1.0) < 0.55)
+            and not is_blank
+        )
         is_soft = (m["sharpness"] < p_high_sharp) and not is_blank and not is_motion
 
         if is_blank:
@@ -344,6 +358,7 @@ def run_smart_enhance(
         },
         "harmonize": bool(harmonize),
         "sr2x": bool(use_sr2x),
+        "sr_scale_factor": 2 if use_sr2x else 1,
         "sr_errors": sr_errors[:10],
         "median_sharp_before": round(float(np.median(sharp_before)), 2),
         "median_sharp_after": round(float(np.median(sharp_after)), 2),

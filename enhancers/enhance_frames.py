@@ -33,17 +33,12 @@ def lap_sharpness(bgr: np.ndarray) -> float:
 
 
 def enhance_unsharp_safe(bgr: np.ndarray, strength: float = 0.65, denoise: bool = True) -> np.ndarray:
-    """Geometry-preserving restoration: gentle bilateral denoise + luminance-only unsharp mask.
-    Never hallucinates fake pixels and preserves exact epipolar geometry!"""
+    """Geometry-preserving restoration: gentle bilateral denoise + noise-cored halo-clamped unsharp.
+    Delegates to smart_enhance.halo_clamped_unsharp so flat corridor walls never gain ringing/banding."""
+    from smart_enhance import halo_clamped_unsharp
+
     work = cv2.bilateralFilter(bgr, d=5, sigmaColor=22, sigmaSpace=22) if denoise else bgr
-    lab = cv2.cvtColor(work, cv2.COLOR_BGR2LAB)
-    l_ch, a_ch, b_ch = cv2.split(lab)
-    blur = cv2.GaussianBlur(l_ch, (0, 0), sigmaX=1.2)
-    sharp_l = cv2.addWeighted(l_ch, 1.0 + strength, blur, -strength, 0)
-    # Mild CLAHE for flat low-light indoor walls without blowing highlights
-    clahe = cv2.createCLAHE(clipLimit=1.4, tileGridSize=(8, 8))
-    l_out = cv2.addWeighted(sharp_l, 0.80, clahe.apply(sharp_l), 0.20, 0)
-    return cv2.cvtColor(cv2.merge((l_out, a_ch, b_ch)), cv2.COLOR_LAB2BGR)
+    return halo_clamped_unsharp(work, strength=strength, sigma=1.15)
 
 
 def run_realesrgan(img_paths: list[Path], out_dir: Path, scale: int, model_path: Path | None) -> tuple[list[float], list[float]]:

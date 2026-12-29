@@ -55,7 +55,7 @@ def evaluate_tracks(
     img_dir: Path,
     max_points: int = 1200,
     max_err_px: float = 1.5,
-) -> tuple[dict[str, float], dict[str, list[float]]]:
+) -> tuple[dict[str, float], dict[str, list[float]], dict[str, list[float]]]:
     """Compute cross-view photometric & gradient inconsistency across shared COLMAP 3D tracks."""
     pids = [
         pid
@@ -72,11 +72,12 @@ def evaluate_tracks(
     luma_stds_pct: list[float] = []
     grad_cvs: list[float] = []
     per_frame_devs: dict[str, list[float]] = {}
+    per_frame_gdevs: dict[str, list[float]] = {}
 
     for pid in pids:
         p3d = rec.point3D(pid)
         obs_l: list[tuple[str, float]] = []
-        obs_g: list[float] = []
+        obs_g: list[tuple[str, float]] = []
         for el in p3d.track.elements:
             im = rec.image(el.image_id)
             cam = rec.camera(im.camera_id)
@@ -90,7 +91,7 @@ def evaluate_tracks(
             if samp is None:
                 continue
             obs_l.append((im.name, samp[0]))
-            obs_g.append(samp[1])
+            obs_g.append((im.name, samp[1]))
 
         if len(obs_l) < 3:
             continue
@@ -99,10 +100,12 @@ def evaluate_tracks(
         denom_l = max(med_l, 25.0)
         luma_stds_pct.append(float(np.std(vals_l) / denom_l * 100.0))
 
-        vals_g = np.array(obs_g, dtype=np.float32)
+        vals_g = np.array([v for _, v in obs_g], dtype=np.float32)
         med_g = float(np.median(vals_g))
         if med_g > 8.0:
             grad_cvs.append(float(np.std(vals_g) / med_g * 100.0))
+            for nm, vg in obs_g:
+                per_frame_gdevs.setdefault(nm, []).append(abs(vg - med_g) / med_g * 100.0)
 
         for nm, vl in obs_l:
             per_frame_devs.setdefault(nm, []).append(abs(vl - med_l) / denom_l * 100.0)
@@ -116,7 +119,7 @@ def evaluate_tracks(
         "p90_luma_flicker_pct": round(float(np.percentile(luma_stds_pct, 90)), 3),
         "median_grad_cv_pct": round(float(np.median(grad_cvs)), 3) if grad_cvs else 0.0,
     }
-    return stats, per_frame_devs
+    return stats, per_frame_devs, per_frame_gdevs
 
 
 def check_multiview_consistency(
@@ -128,19 +131,22 @@ def check_multiview_consistency(
     frame_delta_limit_pct: float = 2.0,
 ) -> dict:
     rec = pc.Reconstruction(str(sparse_dir))
-    bef_stats, bef_devs = evaluate_tracks(rec, before_dir, max_points=max_points)
-    aft_stats, aft_devs = evaluate_tracks(rec, after_dir, max_points=max_points)
+    bef_stats, bef_devs, bef_gdevs = evaluate_tracks(rec, before_dir, max_points=max_points)
+    aft_stats, aft_devs, aft_gdevs = evaluate_tracks(rec, after_dir, max_points=max_points)
 
     flagged: dict[str, float] = {}
     for nm, a_list in aft_devs.items():
         b_list = bef_devs.get(nm)
         if not b_list:
             continue
-        b_med = float(np.median(b_list))
-        a_med = float(np.median(a_list))
-        delta = a_med - b_med
-        if delta > frame_delta_limit_pct:
-            flagged[nm] = round(delta, 3)
+        delta_l = float(np.median(a_list)) - float(np.median(b_list))
+        bg = bef_gdevs.get(nm)
+        ag = aft_gdevs.get(nm)
+        # Detect ringing/double-edge sharpening artifacts even when brightness didn't shift!
+        delta_g = (float(np.median(ag)) - float(np.median(bg))) if (bg and ag) else 0.0
+        eff_delta = max(delta_l, delta_g * 0.35)
+        if eff_delta > frame_delta_limit_pct:
+            flagged[nm] = round(eff_delta, 3)
 
     blended_count = 0
     if blend_out is not None:
@@ -174,7 +180,7 @@ def check_multiview_consistency(
         "flagged_frames": flagged,
         "flagged_count": len(flagged),
         "blended_count": blended_count,
-        "consistent_pass": delta_flicker <= 2.0,
+        "consistent_pass": delta_flicker <= 2.0 and delta_grad <= 8.0,
     }
 
 

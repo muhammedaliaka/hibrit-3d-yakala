@@ -26,6 +26,7 @@
 | `v54_glossary_and_booklet` | ✅ | glossary=48 terms, A4 booklet=39.5 KB (SVG map + quiz key), timeline + print UI OK |
 | `v55_pano_depth_align` | ✅ | indoor8 seam/pole err 0.978->0.001 (6 ring + 12 pole edges) |
 | `v56_turkish_and_edge_guards` | ✅ | Turkish collation (booklet A-Z), trSlug+dedup IDs, Escape/campus reset, offline print parity, server 4MB+corrupt-JSON guards |
+| `v57_corridor_pipeline_guards` | ✅ | 50Hz antibanding, 160x120 chroma+dir-blur vision.js, Visual-Loop+8deg tri, halo-free enhance (flat std 0.0->0.0), corridor TSDF & median-axis pruner |
 
 ## Yerel Gerçek Veri Sonuçları
 

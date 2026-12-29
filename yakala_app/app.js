@@ -510,6 +510,7 @@
 
       if (state.rotSpeed <= 35 && Math.abs(state.tiltDeg) <= 22) {
         if (v.fingerAlert) setAlert('✋ Parmağın alt kenarda (0.6x) — biraz aşağı çek!', 'danger');
+        else if (v.motionBlur) setAlert('💨 Yönlü hareket bulanıklığı! Yürüme/dönme hızını yavaşlat', 'danger');
         else if (v.exposureLabel === 'dark') setAlert('💡 Ortam çok karanlık — biraz daha ışığa dön', 'warn');
         else if (v.exposureLabel === 'bright') setAlert('☀️ Aşırı parlama — pencereden hafif açı değiştir', 'warn');
         else if (v.textureScore < 18) setAlert('🧱 Düz/boş duvar! Köşe, tablo veya eşya da kadraja girsin', 'warn');
@@ -530,6 +531,7 @@
 
     const warnings = [];
     if (vision.sharpness < 35) warnings.push('bulanık');
+    if (vision.motionBlur) warnings.push('hareket_bulanikligi');
     if (state.rotSpeed > 45) warnings.push('hızlı_dönüş');
     if (health.level === 'danger') warnings.push('kopuk_küme');
     if (vision.textureScore < 18) warnings.push('düz_duvar');
@@ -733,6 +735,7 @@
 
         const warnings = [];
         if ((d.sharpness || 0) < 30) warnings.push('bulanık');
+        if (vision.motionBlur) warnings.push('hareket_bulanikligi');
         if ((d.gyroDegS || 0) > 45) warnings.push('hızlı_dönüş');
         if (health.level === 'danger') warnings.push('kopuk_küme');
         if (vision.textureScore < 18) warnings.push('düz_duvar');
