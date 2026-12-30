@@ -607,6 +607,16 @@ def train(args) -> None:
     mask_dir, depth_dir = _resolve_sync_dirs(args, data, root)
     images, masks, depths, viewmats, Ks, names, pts, cols, scene_scale = load_scene(root, args.max_side, mask_dir, depth_dir)
     n_img = len(images)
+    # Possible hands, feet and visitors (find_people.py) stay hidden until the model can judge them
+    cand_labels: list[np.ndarray | None] = [None] * len(images)
+    masks_before = list(masks)
+    if args.mask_candidates:
+        for i, nm in enumerate(names):
+            lab = cv2.imread(str(Path(args.mask_candidates) / f"{Path(nm).stem}.png"), cv2.IMREAD_GRAYSCALE)
+            if lab is not None and lab.any():
+                cand_labels[i] = cv2.resize(lab, images[i].shape[1::-1], interpolation=cv2.INTER_NEAREST)
+                masks[i] = ((cand_labels[i] == 0) & (masks[i] > 0 if masks[i] is not None else True)).astype(np.uint8)
+        print(f"[aday] {sum(c is not None for c in cand_labels)} fotografta el/ayak/kisi adayi var; simdilik gizli, karari model verecek")
     n_masked = sum(1 for m in masks if m is not None)
     n_depth = sum(1 for d in depths if d is not None)
     H, W = images[0].shape[:2]
@@ -864,6 +874,43 @@ def train(args) -> None:
             return tuple(_to_dev_tree(v) for v in obj)
         return obj
 
+    judged: dict | None = None
+    judge_step = min(2500, int(eff_steps * 0.4))
+
+    def _apply_judged() -> None:
+        """Show the candidates again that the other photos confirmed."""
+        for i, lab in enumerate(cand_labels):
+            if lab is not None:
+                hide = [int(k) for k, v in judged.get(names[i], {}).items() if v["hide"]]
+                free = ~np.isin(lab, hide)
+                masks[i] = (free & (masks_before[i] > 0 if masks_before[i] is not None else True)).astype(np.uint8)
+                mask_all[i] = torch.from_numpy(masks[i]).to(device)
+
+    def _judge_candidates(gts, Ks_cur) -> dict:
+        from find_people import judge
+
+        res = {}
+        with torch.no_grad():
+            for i, lab in enumerate(cand_labels):
+                if lab is None:
+                    continue
+                g = gts[i].float() / 255.0
+                hh, ww = g.shape[:2]
+                vm = apply_pose_delta(viewmats_t[i], delta_rot, delta_trans, i, scene_scale) if pose_opt is not None else viewmats_t[i]
+                r, a, _ = rasterization(
+                    means=params["means"], quats=params["quats"], scales=torch.exp(params["scales"]), opacities=torch.sigmoid(params["opacities"]),
+                    colors=params["sh0"], viewmats=vm[None], Ks=Ks_cur[i : i + 1], width=ww, height=hh, sh_degree=0, packed=False, near_plane=0.05,
+                )
+                r = r[0, ..., :3]
+                keep = torch.from_numpy(cv2.resize(masks[i], (ww, hh), interpolation=cv2.INTER_NEAREST)).to(device) > 0
+                gain = ((r * g)[keep].sum(0) / (r * r)[keep].sum(0).clamp_min(1e-6)).clamp(0.7, 1.4)
+                err = torch.nn.functional.avg_pool2d((r * gain - g).abs().mean(-1)[None, None], 9, 1, 4)[0, 0]
+                res[names[i]] = judge(err.cpu().numpy(), a[0, ..., 0].cpu().numpy(), cv2.resize(lab, (ww, hh), interpolation=cv2.INTER_NEAREST), keep.cpu().numpy())
+        flat = [v["hide"] for d in res.values() for v in d.values()]
+        (out / "candidate_verdict.json").write_text(json.dumps(res, indent=1), encoding="utf-8")
+        print(f"[aday] karar: {sum(flat)} el/ayak/kisi gizli kaldi, {len(flat) - sum(flat)} gercek esya geri acildi", flush=True)
+        return res
+
     # A checkpoint made with another recipe or other photos must never be continued (v6.6: 0.01 opacity penalty)
     recipe = ckpt_recipe(args, names, viewmats)
 
@@ -874,6 +921,7 @@ def train(args) -> None:
         payload = {
             "v": 2,
             "recipe": recipe,
+            "judged": judged,
             "step": int(cur_step),
             "eff_steps": int(eff_steps),
             "scene_type": args.scene_type,
@@ -962,6 +1010,9 @@ def train(args) -> None:
                 ptr = int(ck["ptr"])
                 start_step = int(ck["step"]) + 1
                 prior_elapsed = float(ck.get("elapsed_s") or 0.0)
+                judged = ck.get("judged")
+                if judged is not None:
+                    _apply_judged()
                 print(f"[ckpt] DEVAM EDILIYOR: {resume_src.name} -> step={start_step}/{eff_steps} (gaussians={params['means'].shape[0]:,})", flush=True)
             else:
                 print(f"[ckpt] uyumsuz checkpoint atlandi, sifirdan baslaniyor (meta={ck.get('scene_type')},{ck.get('resolution')},{ck.get('eff_steps')}, tarif={ck.get('recipe')} != {recipe})")
@@ -985,6 +1036,11 @@ def train(args) -> None:
             cur_stage_id = want_stage
             sh_st, sw_st = cur_gt_all[0].shape[:2]
             print(f"[stage] step={step} -> {sw_st}x{sh_st} ({'0.50x' if want_stage==0 else ('0.75x' if want_stage==1 else '1.00x')})", flush=True)
+
+        if judged is None and step >= judge_step and any(c is not None for c in cand_labels):
+            judged = _judge_candidates(cur_gt_all, cur_Ks_t)
+            _apply_judged()
+            cur_mask_all = _build_stage((0.50, 0.75, 1.0)[cur_stage_id])[1]
 
         if ptr >= len(order):
             order = rng.permutation(train_idx)
@@ -1397,6 +1453,7 @@ def main() -> None:
     ap.add_argument("--seed-ply", default="", help="Opsiyonel seed_densify.py yogun duvar/tavan baslangic .ply dosyasi")
     ap.add_argument("--no-prune", action="store_true", help="Otomatik hayalet Gaussian temizligini kapat")
     ap.add_argument("--mask-dir", default="", help="Opsiyonel ikili maske klasoru (255=oda, 0=el/parmak engeli)")
+    ap.add_argument("--mask-candidates", default="", help="find_people.py labels klasoru: el/ayak/kisi adaylari, karari model verir")
     ap.add_argument("--depth-dir", default="", help="Opsiyonel Depth Anything V2 ters-derinlik prior (.npy) klasoru")
     ap.add_argument("--depth-weight", type=float, default=0.05, help="Olcek-bagimsiz derinlik korelasyon kayip agirligi")
     ap.add_argument("--exposure-comp", action="store_true", help="Kare bazli pozlama/parlaklik dengeleme (sifir-ortalama kilitli, PLY kararmaz!)")
