@@ -115,6 +115,17 @@ def run(record, tp: Path) -> None:
     assert rep["needle_spikes_tamed"] == 1 and s[-1].max() < 0.02, rep
     record("v68_repair_keeps_walls", True, "6/6 buyuk duvar diski korundu, 1/1 gercek igne kisaltildi")
 
+    # Thin disks (60:1) and strong view-dependent colour are normal in a trained model: repair must not touch them
+    live = arr[:n_wall].copy()
+    live[:, IX["scale_2"]] = live[:, IX["scale_0"]] - np.log(60.0)
+    live[:, IX["f_rest_0"] : IX["f_rest_44"] + 1] = r.normal(0, 0.09, (n_wall, 45))  # length about 0.6
+    _write_ply_vertices(tp / "live.ply", PROPS, live)
+    rep = repair_ply(tp / "live.ply", tp / "live_r.ply", yup=False)
+    a0, a1 = (_read_ply_vertices(tp / n)[2] for n in ("live.ply", "live_r.ply"))
+    moved = float(np.abs(a1 - a0)[:, IX["f_rest_0"] : IX["scale_2"] + 1].max())
+    assert rep["thin_disks_thickened"] == rep["sh_rest_spikes_capped"] == 0 and moved < 1e-4, (moved, rep)
+    record("v68_repair_leaves_trained_splats", True, f"{n_wall} ince disk ve aciya bagli renk degismedi (fark {moved:.0e})")
+
     # 5) Pruning by visible weight keeps a faint but visible wall that an opacity limit would delete
     faint = arr.copy()
     faint[:n_wall, IX["opacity"]] = -3.0  # opacity 0.047

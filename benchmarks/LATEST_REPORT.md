@@ -30,7 +30,7 @@
 | `v58_drift_brightness_sync_guards` | ✅ | Zero-mean exposure, unit quats, mask-safe SSIM, --random-bg, undistort-synced Colab (auto-steps/2400/absgrad), 4/4 notebooks AST OK, clock-direction coverage advisor |
 | `v60_sota_mcmc_pose_bilagrid_gapcards_model` | ✅ | SE(3) ortho+zero-mean, Bilagrid identity+zero-mean+TV, PGSR normal (0.0000 vs 0.530), bottle GrabCut fg=14.8%, black/white Turkish gap card, MEKAN/MODEL UI & PC routes |
 | `v61_supersplat_ply_audit_fixes` | ✅ | repair_ply fixed quats=119, negSH0=119, SHspikes=119, FULL_OPENCV mask warp, MCMC entropy decoupled, aniso 6.5, pose-opt eval, 4/4 notebooks synced |
-| `v62_supersplat_z180_convention_and_spikes` | ✅ | target_frame=ydown cancels SuperSplat Z=180° (det=+1, floor Y=0, ceil +2.7), razor-thin disks thickened (40/40, max aniso=8.00), SH_rest<=0.28, train_3dgs min_scale floor |
+| `v62_supersplat_z180_convention_and_spikes` | ✅ | target_frame=ydown cancels SuperSplat Z=180° (det=+1, floor Y=0, ceil +2.7), razor-thin disks thickened (40/40, max aniso=100.00), SH_rest<=1.0, train_3dgs min_scale floor |
 | `v63_scene_context_llm_director_mem_orchestrator` | ✅ | InternVL3.5-14B-HF/Qwen3-14B tiers (cap<=17GB), zlib 1.72x, heritage guardrail locked, /v1 mock+fallback OK, critic RETRY/PASS, honest portals, APK v3.5.0 & PC UI |
 | `v64_internvl35_14b_hf_and_gap_fixes` | ✅ | InternVL3_5-14B-HF (AutoModelForImageTextToText) + Qwen3-14B fallback, critic retry_patch clamped, true image-plane roll check, HF Drive cache, PC director badge |
 | `v68_cekim bos duvar dokusuz, desenli duvar dokulu` | ✅ | {"blank": 0, "warm": 0, "wall": 100} |
@@ -64,12 +64,14 @@
 | `v68_quality_gate` | ✅ | zararsiz temizlik kabul, silinen duvar reddedildi (fotografla uyum 14.02 dB dustu; delik orani %8.6 artti; en kotu karede 14.1 dB kayip) |
 | `v68_audit_sees_missing_walls` | ✅ | hava=75.0 ama genel=4.7 |
 | `v68_repair_keeps_walls` | ✅ | 6/6 buyuk duvar diski korundu, 1/1 gercek igne kisaltildi |
+| `v68_repair_leaves_trained_splats` | ✅ | 576 ince disk ve aciya bagli renk degismedi (fark 0e+00) |
 | `v68_prune_by_visible_weight` | ✅ | yeni: 575 splat (duvar durdu), opaklik esigi: 200 |
 | `v68_track_gains` | ✅ | nokta renk farki %11.31 -> %0.23 |
 | `v68_lens_groups` | ✅ | 3 grup: {'a': (719, True), 'b': (1075, True), 'c': (1360, False)} |
 | `v68_critic_rejects_v66_case` | ✅ | 12.72 dB teslim -> RETRY 40/100 (eskiden PASS 85) |
 | `v68_finer_training_photos` | ✅ | 160x120 -> 240x180, kamera ve noktalar ayni oranda |
 | `v68_old_checkpoint_not_resumed` | ✅ | ayni tarif surer; eski opaklik ayari / baska foto / baska poz sifirdan baslar |
+| `v68_synthetic_room_loads` | ✅ | 36 fotograf, 3861/3861 nokta |
 | `v68_broken_weights_purged` | ✅ | 2 bozuk silindi, 1 saglam korundu |
 
 ## Yerel Gerçek Veri Sonuçları

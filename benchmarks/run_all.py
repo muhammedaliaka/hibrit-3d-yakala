@@ -817,7 +817,7 @@ def main() -> None:
         rgb_fx = 0.5 + 0.28209479177387814 * a_fx[:, [it["f_dc_0"], it["f_dc_1"], it["f_dc_2"]]]
         assert float(rgb_fx.min()) >= -1e-5 and float(rgb_fx.max()) <= 1.021, f"SH0 gamut leak: [{rgb_fx.min()}, {rgb_fx.max()}]"
         fr_fx = np.linalg.norm(a_fx[:, [it[f"f_rest_{i}"] for i in range(6)]], axis=1)
-        assert float(fr_fx.max()) <= 0.281, f"f_rest spike leak: {fr_fx.max()}"
+        assert float(fr_fx.max()) <= 1.001, f"f_rest spike leak: {fr_fx.max()}"
 
         # Verify train_3dgs.py & all 4 notebooks carry v6.1 fixes
         assert "elif args.opacity_entropy > 0 and step >= 500:" in t3_src, "opacity_entropy still colliding with MCMC!"
@@ -831,7 +831,7 @@ def main() -> None:
 
         # v6.2 SuperSplat Live-Browser Inspection Fixes:
         #   - SuperSplat v3.10+ auto-applies Rotation(0,0,180) on .ply import -> target_frame='ydown' cancels it EXACTLY upright on Y=0!
-        #   - Tame 1.5e-5 razor-thin black needle spikes -> anisotropy <= 8.0, SH_rest <= 0.28
+        #   - Tame 1.5e-5 razor-thin black needle spikes -> longest/middle <= 8, longest/shortest <= 100, SH_rest <= 1.0
         sp_ply = tp / "needle_test.ply"
         sp_out = tp / "needle_fixed.ply"
         arr_n = np.zeros((40, len(props_t)), dtype=np.float32)
@@ -844,11 +844,11 @@ def main() -> None:
         arr_n[:, it["scale_2"]] = np.log(0.08)
         arr_n[:, it["rot_0"]] = 1.0
         _wpv(sp_ply, props_t, arr_n)
-        rr_n = _repair_ply(sp_ply, sp_out, yup=False, target_frame="ydown", max_aniso_clamp=8.0, max_sh_rest_norm=0.28)
+        rr_n = _repair_ply(sp_ply, sp_out, yup=False, target_frame="ydown", max_aniso_clamp=8.0)
         _, _, a_n = _rpv(sp_out)
         sc_n = np.exp(a_n[:, [it["scale_0"], it["scale_1"], it["scale_2"]]])
         aniso_after = float((sc_n.max(1) / sc_n.min(1)).max())
-        assert aniso_after <= 8.01 and rr_n["thin_disks_thickened"] >= 35 and rr_n["needle_spikes_tamed"] == 0, (aniso_after, rr_n)  # 0.25/0.08/1.5e-5 is a wall disk, not a needle
+        assert aniso_after <= 100.1 and rr_n["thin_disks_thickened"] >= 35 and rr_n["needle_spikes_tamed"] == 0, (aniso_after, rr_n)  # 0.25/0.08/1.5e-5 is a wall disk, not a needle
         # Verify R_z(180) * R_z(180) = Identity (right-handed det=+1, floor Y=0 stays Y=0, ceiling -2.7 -> +2.7!)
         Rz180 = np.diag([-1.0, -1.0, 1.0])
         assert abs(float(np.linalg.det(Rz180)) - 1.0) < 1e-9
@@ -857,7 +857,7 @@ def main() -> None:
         assert abs((Rz180 @ pt_floor_ydown)[1] - 0.0) < 1e-9 and abs((Rz180 @ pt_ceil_ydown)[1] - 2.7) < 1e-9
         assert "--target-frame ydown" in nb_code and "--target-frame yup" in nb_code
         assert "min_sc_floor" in t3_src and "3e-4 * params[\"shN\"].pow(2).mean()" in t3_src
-        record("v62_supersplat_z180_convention_and_spikes", True, f"target_frame=ydown cancels SuperSplat Z=180° (det=+1, floor Y=0, ceil +2.7), razor-thin disks thickened ({rr_n['thin_disks_thickened']}/40, max aniso={aniso_after:.2f}), SH_rest<=0.28, train_3dgs min_scale floor")
+        record("v62_supersplat_z180_convention_and_spikes", True, f"target_frame=ydown cancels SuperSplat Z=180° (det=+1, floor Y=0, ceil +2.7), razor-thin disks thickened ({rr_n['thin_disks_thickened']}/40, max aniso={aniso_after:.2f}), SH_rest<=1.0, train_3dgs min_scale floor")
 
         # v6.3 Scene Knowledge Pool + RAM/VRAM-aware LLM/VLM Director + Honest Portal Cap + OpenAI-compat /v1 mock test
         import threading as _thr

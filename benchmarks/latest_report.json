@@ -142,7 +142,7 @@
   {
     "check": "v62_supersplat_z180_convention_and_spikes",
     "ok": true,
-    "detail": "target_frame=ydown cancels SuperSplat Z=180° (det=+1, floor Y=0, ceil +2.7), razor-thin disks thickened (40/40, max aniso=8.00), SH_rest<=0.28, train_3dgs min_scale floor"
+    "detail": "target_frame=ydown cancels SuperSplat Z=180° (det=+1, floor Y=0, ceil +2.7), razor-thin disks thickened (40/40, max aniso=100.00), SH_rest<=1.0, train_3dgs min_scale floor"
   },
   {
     "check": "v63_scene_context_llm_director_mem_orchestrator",
@@ -310,6 +310,11 @@
     "detail": "6/6 buyuk duvar diski korundu, 1/1 gercek igne kisaltildi"
   },
   {
+    "check": "v68_repair_leaves_trained_splats",
+    "ok": true,
+    "detail": "576 ince disk ve aciya bagli renk degismedi (fark 0e+00)"
+  },
+  {
     "check": "v68_prune_by_visible_weight",
     "ok": true,
     "detail": "yeni: 575 splat (duvar durdu), opaklik esigi: 200"
@@ -338,6 +343,11 @@
     "check": "v68_old_checkpoint_not_resumed",
     "ok": true,
     "detail": "ayni tarif surer; eski opaklik ayari / baska foto / baska poz sifirdan baslar"
+  },
+  {
+    "check": "v68_synthetic_room_loads",
+    "ok": true,
+    "detail": "36 fotograf, 3861/3861 nokta"
   },
   {
     "check": "v68_broken_weights_purged",
