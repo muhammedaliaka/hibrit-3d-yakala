@@ -243,7 +243,7 @@ def fill_missing(params, cloud: dict, cams: list[dict], deg: int, max_new: int =
     return {"added": int(n), "cell": round(cell, 4)}
 
 
-def refine(params, gts, masks, viewmats, Ks, train_idx: list[int], ssim, deg: int, steps: int = 4000, w_free: float = 0.5, w_depth: float = 0.2, w_alpha: float = 0.05, fill: bool = True, reach: float = 0.25, seed: int = 0, log=print) -> tuple[dict, dict]:
+def refine(params, gts, masks, viewmats, Ks, train_idx: list[int], ssim, deg: int, steps: int = 4000, w_free: float = 0.5, w_depth: float = 0.3, w_alpha: float = 0.2, fill: bool = True, reach: float = 0.25, seed: int = 0, log=print) -> tuple[dict, dict]:
     """Returns new parameters (the input is not changed). Photos decide the detail, shifted cameras the shape."""
     import torch
 
@@ -261,7 +261,7 @@ def refine(params, gts, masks, viewmats, Ks, train_idx: list[int], ssim, deg: in
     if fill:
         rep.update(fill_missing(P, cloud, pool[:: max(1, len(pool) // 200)], deg))
     P = {k: torch.nn.Parameter(v) for k, v in P.items()}
-    lr = {"means": 2e-5 * size, "scales": 2e-3, "quats": 5e-4, "opacities": 1.5e-2, "sh0": 1.5e-3, "shN": 7e-5}
+    lr = {"means": 2e-5 * size, "scales": 2e-3, "quats": 5e-4, "opacities": 2.5e-2, "sh0": 1.5e-3, "shN": 7e-5}
     opt = torch.optim.Adam([{"params": [P[k]], "lr": v} for k, v in lr.items()], eps=1e-15)
     sched = torch.optim.lr_scheduler.ExponentialLR(opt, 0.1 ** (1.0 / max(1, steps)))
     rng, order = np.random.default_rng(seed), []
@@ -285,7 +285,7 @@ def refine(params, gts, masks, viewmats, Ks, train_idx: list[int], ssim, deg: in
         if ok.sum() > 500:
             r, a, _ = _raster(P, cam["vm"], cam["K"], cam["w"], cam["h"], deg)
             p, d, al = (r[0, ..., :3] + bg * (1 - a[0]))[ok], r[0, ..., 3][ok], a[0, ..., 0][ok]
-            loss = loss + w_free * (p - col[ok]).abs().mean() + w_depth * (d / zb[ok] - 1).abs().clamp_max(0.3).mean() + w_alpha * (1 - al).mean()
+            loss = loss + w_free * (p - col[ok]).abs().mean() + w_depth * (1 - torch.minimum(d / zb[ok], zb[ok] / d.clamp_min(1e-3))).mean() + w_alpha * (1 - al).mean()
         s = torch.exp(P["scales"])
         loss = loss + 0.01 * torch.relu(s.max(1).values / s.median(1).values.clamp_min(1e-8) - 5.0).mean()
         loss.backward()
