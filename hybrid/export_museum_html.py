@@ -116,11 +116,22 @@ def _align_splat_to_mesh(g: dict, tr: dict, frame: dict) -> tuple[bool, dict]:
     so a report or camera set from another reconstruction is caught instead of shifting every pin.
     """
     k = frame["s"] / tr["s"]
-    field = NearField(k * g["xyz"][g["alpha"] >= 0.3], cell=0.025)
     pts = frame["points"][:: max(1, len(frame["points"]) // 20000)]
     q = k * (tr["s"] * pts @ tr["R"].T + tr["t"])
-    support = field.fraction(q)
-    gain = alignment_gain(field, q, support)
+    # Only the space around the points: a few far-away splats used to blow the grid up to 5 cm cells, and with 400,000
+    # splats a cell that coarse is full everywhere (right place 0.87, 10 cm off 0.87). Measured on the real corridor
+    # with 1.5 cm: right place gain -0.062, twelve wrong places +0.02 or more.
+    xyz = k * g["xyz"][g["alpha"] >= 0.3]
+    lo, hi = np.percentile(q, [1, 99], axis=0)
+    near = np.all((xyz > lo - 0.3) & (xyz < hi + 0.3), axis=1)
+    if near.sum() < 200:
+        return False, {"mesh_support": frame["support"], "mesh_gain": frame["gain"], "splat_support": 0.0, "splat_gain": 0.0}
+    fits = []
+    for cell in (0.025, 0.015):  # sparse models need the wider cell, dense ones the finer
+        field = NearField(xyz[near], cell=cell)
+        s0 = field.fraction(q)
+        fits.append((alignment_gain(field, q, s0), s0))
+    gain, support = min((f for f in fits if f[1] >= 0.35), default=max(fits, key=lambda f: f[1]))
     ok = bool(frame["proven"] and support >= 0.35 and gain <= -0.015)
     if ok:
         R = frame["R"] @ tr["R"].T

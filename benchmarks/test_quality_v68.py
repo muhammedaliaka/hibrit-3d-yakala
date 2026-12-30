@@ -165,6 +165,9 @@ def run(record, tp: Path) -> None:
     cr = rule_based_critic(ctx)
     v = validate_critic_output({"verdict": "PASS", "quality_score_est": 95}, ctx)
     assert cr["verdict"] == "RETRY" and v["verdict"] == "RETRY" and v["quality_score_est"] < 50, (cr, v)
+    good = {"steps": 26000, "test_psnr_db": 20.96, "test_psnr_fair_db": 26.7, "clean_psnr_db": 28.7, "luma_ratio": 0.986, "final_gaussians": 536000}
+    fair = rule_based_critic({"post_training": {"train_report": good, "audit_report": {"air_cleanliness_score": 96.8}}})
+    assert not any("PSNR" in x for x in fair["defects_tr"]), fair
     record("v68_critic_rejects_v66_case", True, f"12.72 dB teslim -> {cr['verdict']} {cr['quality_score_est']}/100 (eskiden PASS 85)")
 
     # Alignment at 1600 px, training photos finer: camera and measured points must grow by exactly the same factor
@@ -236,6 +239,22 @@ def run(record, tp: Path) -> None:
     on_gone = float((np.abs(pw[:, 0] + 2) < 0.05).mean())
     assert mrep["fused_views"] >= 30 and fr["proven"] and np.median(off) < 2.0 and np.percentile(off, 95) < 6.0 and on_gone < 0.02, (mrep["fused_views"], fr["support"], fr["gain"], np.percentile(off, [50, 95]), on_gone)
     record("v68_mesh_from_model_depth", True, f"duvara uzaklik ortanca {np.median(off):.1f} cm, %95 {np.percentile(off, 95):.1f} cm, destek {fr['support']}, kapsanmayan duvarda %{100 * on_gone:.1f} yuzey")
+
+    # A dense model with a few splats far away: the museum still tells the right place from one that is 10-18 cm off
+    from export_museum_html import _align_splat_to_mesh
+
+    rng = np.random.default_rng(1)
+    surf = pw[rng.integers(0, len(pw), 150_000)] + rng.normal(0, 0.012, (150_000, 3))
+    stray = rng.uniform(-9, 9, (300, 3))
+    xyz_s = np.r_[surf, stray]
+    keep_pts = fr["points"][np.abs(fr["points"][:, 0] + 2) > 0.1]  # no mesh was built on that wall
+    ident = {"s": 1.0, "R": np.eye(3), "t": np.zeros(3)}
+    seen_ok = []
+    for d in ([0, 0, 0], [0.18, 0, 0], [0, 0.13, 0.12], [0.1, 0, -0.1]):
+        g_s = {"xyz": xyz_s + d, "alpha": np.ones(len(xyz_s)), "lsc": np.zeros((len(xyz_s), 3)), "quat": np.tile([1.0, 0, 0, 0], (len(xyz_s), 1))}
+        seen_ok.append(_align_splat_to_mesh(g_s, ident, {**fr, "points": keep_pts}))
+    assert [x[0] for x in seen_ok] == [True, False, False, False], seen_ok
+    record("v68_museum_alignment_dense_model", True, f"dogru yer kazanc {seen_ok[0][1]['splat_gain']}, kaymis yerler {[x[1]['splat_gain'] for x in seen_ok[1:]]}")
 
     # A warm blurry patch at the bottom edge is a finger only when it holds no triangulated 3D points
     from mask_occluders import build_per_frame_mask

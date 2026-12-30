@@ -472,13 +472,17 @@ def rule_based_critic(ctx: dict[str, Any]) -> dict[str, Any]:
         patch["bilagrid"] = True
         patch["sh_degree"] = 2
         score -= 14
-    psnr = tr.get("test_psnr_db")
-    if psnr is not None and psnr < 19.0:
+    # The fair score (camera refined, exposure matched, hands left out) says what the model can do; the raw one also
+    # counts camera shift and automatic exposure, about 2-4 dB lower on the same corridor model (20.96 / 24.69).
+    fair = tr.get("test_psnr_fair_db")
+    psnr = fair if fair is not None else tr.get("test_psnr_db")
+    low, mid = (21.5, 24.0) if fair is not None else (19.0, 22.5)
+    if psnr is not None and psnr < low:
         defects.append(f"Düşük test PSNR: {psnr} dB (kayma veya eksik kapsama)")
         patch["pose_opt"] = True
         patch["steps"] = min(30000, int(tr.get("steps") or 18000) + 6000)
         score -= 16
-    elif psnr is not None and psnr < 22.5:
+    elif psnr is not None and psnr < mid:
         defects.append(f"Orta test PSNR: {psnr} dB (ek adım keskinlik kazandırır)")
         patch["steps"] = min(28000, int(tr.get("steps") or 18000) + 4000)
         score -= 7

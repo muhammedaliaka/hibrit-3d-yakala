@@ -73,6 +73,7 @@
 | `v68_old_checkpoint_not_resumed` | ✅ | ayni tarif surer; eski opaklik ayari / baska foto / baska poz sifirdan baslar |
 | `v68_synthetic_room_loads` | ✅ | 36 fotograf, 3861/3861 nokta |
 | `v68_mesh_from_model_depth` | ✅ | duvara uzaklik ortanca 0.3 cm, %95 1.2 cm, destek 0.753, kapsanmayan duvarda %0.4 yuzey |
+| `v68_museum_alignment_dense_model` | ✅ | dogru yer kazanc -0.101, kaymis yerler [0.024, 0.525, 0.552] |
 | `v68_warm_wall_is_not_a_finger` | ✅ | 3B noktasiz leke maskelendi (%13), noktali duvar korundu |
 | `v68_people_detector_plus_model` | ✅ | el gizli kaldi, askidaki mont geri acildi, hic gorulmeyen yer uydurulmadi |
 | `v68_fixed_details_mean_real_object` | ✅ | sabit desen 771 nokta, hareketli desen 0 |
