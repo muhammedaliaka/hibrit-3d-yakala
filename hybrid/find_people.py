@@ -33,7 +33,13 @@ class FixedDetails:
     """Counts picture details that three photos place at the same 3D point: an object does that, a moving hand cannot."""
 
     def __init__(self, img_dir: Path, sparse_dir: Path | None, long_side: int = 1200, n_neighbours: int = 8):
-        self.dir, self.side, self.nn, self.cams, self.feats = Path(img_dir), long_side, n_neighbours, {}, {}
+        self.dir, self.side, self.nn, self.cams, self.feats, self.gpu = Path(img_dir), long_side, n_neighbours, {}, {}, None
+        try:
+            import torch
+
+            self.gpu = torch if torch.cuda.is_available() else None
+        except ImportError:
+            pass
         if sparse_dir is None or not Path(sparse_dir).is_dir():
             return
         import pycolmap as pc
@@ -64,6 +70,11 @@ class FixedDetails:
             self.feats[name] = (p, d, K)
         return self.feats[name]
 
+    def _dot(self, a: np.ndarray, b: np.ndarray) -> np.ndarray:
+        if self.gpu is None:
+            return a @ b.T
+        return (self.gpu.from_numpy(a).cuda() @ self.gpu.from_numpy(b).cuda().T).cpu().numpy()
+
     def count(self, name: str, mask: np.ndarray) -> int:
         """`mask`: bool outline at this class' picture size."""
         if name not in self.cams:
@@ -76,7 +87,7 @@ class FixedDetails:
         inside = np.flatnonzero(inner[np.clip(p[:, 1].astype(int), 0, mask.shape[0] - 1), np.clip(p[:, 0].astype(int), 0, mask.shape[1] - 1)])
         if len(inside) < 6:
             return 0
-        inside = inside[:: max(1, len(inside) // 1500)]
+        inside = inside[:: max(1, len(inside) // 700)]
         P, D, rows = p[inside], d[inside], np.arange(len(inside))
         ray = np.c_[(P - K[[0, 1], [2, 2]]) / K[[0, 1], [0, 1]], np.ones(len(P))]
         depth = []
@@ -90,10 +101,13 @@ class FixedDetails:
             E = np.array([[0, -t[2], t[1]], [t[2], 0, -t[0]], [-t[1], t[0], 0]]) @ R
             line = ray @ E.T @ np.linalg.inv(K2)
             line /= np.linalg.norm(line[:, :2], axis=1, keepdims=True) + 1e-12
-            sim = D @ d2.T
-            sim[np.abs(line @ np.c_[p2, np.ones(len(p2))].T) > 2.0] = -1  # the match must lie on the line the camera positions allow
+            far = np.abs(line @ np.c_[p2, np.ones(len(p2))].T) > 2.0  # the match must lie on the line the camera positions allow
+            sim = self._dot(D, d2)
+            sim[far] = -1
             j = sim.argmax(1)
-            ok = (sim[rows, j] > 0.86) & ((d2[j] @ d.T).argmax(1) == inside)
+            ok = sim[rows, j] > 0.86
+            if ok.any():
+                ok[ok] = self._dot(d2[j[ok]], d).argmax(1) == inside[ok]  # and the match must choose this detail back
             x2 = np.c_[(p2[j] - K2[[0, 1], [2, 2]]) / K2[[0, 1], [0, 1]], np.ones(len(P))]
             A, B = np.cross(x2, ray @ R.T), -np.cross(x2, np.tile(t, (len(P), 1)))
             z = (A * B).sum(1) / np.maximum((A * A).sum(1), 1e-12)
@@ -156,9 +170,9 @@ def label_map(shape: tuple[int, int], found: list[tuple[np.ndarray, float, str]]
             continue
         if any((m & k).sum() > 0.7 * (m | k).sum() for k, _, _ in kept):
             continue
-        if fixed is not None and fixed(m) >= min_fixed:
-            continue
         kept.append((m, s, name))
+    if fixed is not None:  # the expensive question, asked once per spot
+        kept = [k for k in kept if fixed(k[0]) < min_fixed]
     for m, s, name in sorted(kept, key=lambda k: -k[0].sum())[:250]:  # small ones on top of large ones
         i = len(info) + 1
         lab[cv2.dilate(m.astype(np.uint8), grow) > 0] = i
