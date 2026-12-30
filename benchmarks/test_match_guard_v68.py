@@ -1,0 +1,94 @@
+"""Repeating patterns must not put photos in the wrong place (hybrid/match_guard.py). Known answers, CPU, seconds."""
+
+import json
+import sys
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "hybrid"))
+import match_guard as mg  # noqa: E402
+
+
+def cam(yaw, elev=0.0, roll=0.0):
+    """world_from_camera (east, north, up) of a camera looking to compass 'yaw', with the phone rolled."""
+    y, e, r = np.radians([yaw, elev, roll])
+    f = np.array([np.sin(y) * np.cos(e), np.cos(y) * np.cos(e), np.sin(e)])
+    right = np.array([np.cos(y), -np.sin(y), 0.0])
+    down = np.cross(f, right)
+    return np.stack([np.cos(r) * right + np.sin(r) * down, -np.sin(r) * right + np.cos(r) * down, f], axis=1)
+
+
+def camera2_meta(R, yaw):
+    """What the phone app stores for that camera: gravity as pitch and tilt, the look direction as heading."""
+    up = R[2]
+    dev = np.array([up[0], -up[1], -up[2]])
+    return {"source": "camera2", "telemetry": {"pitchDeg": float(np.degrees(np.arctan2(dev[2], dev[1]))), "tiltDeg": float(np.degrees(np.arctan2(dev[0], np.hypot(dev[1], dev[2])))), "alphaDeg": yaw}}
+
+
+def main():
+    rng = np.random.default_rng(3)
+    # 1. The phone angles give back the camera, held upright or sideways, looking up or down; v3.6 fields say the same
+    worst = 0.0
+    for yaw, e, r in [(0, 0, 0), (75, 10, 0), (200, -40, 0), (310, 35, 90), (120, -30, -90), (45, 55, 180)]:
+        R = cam(yaw, e, r)
+        worst = max(worst, mg._deg(mg.phone_rotation(camera2_meta(R, yaw)).T @ R))
+        up = R[2]
+        roll = np.degrees(np.arctan2(up[0], -up[1]))
+        worst = max(worst, mg._deg(mg.phone_rotation({"telemetry": {"camAzDeg": yaw, "camElevDeg": e, "camRollDeg": roll}}).T @ R))
+        k = mg.quarter_turns(up)
+        pic = np.zeros((40, 30), np.uint8)
+        pic[7, 21] = 255
+        yy, xx = np.argwhere(np.rot90(pic, k) == 255)[0]
+        assert np.allclose(mg.unturn(np.array([[xx + 0.5, yy + 0.5]]), k, 30, 40), [[21.5, 7.5]])
+        c, s = np.cos(np.pi / 2 * k), np.sin(np.pi / 2 * k)
+        turned_up = np.array([c * up[0] + s * up[1], -s * up[0] + c * up[1]])  # np.rot90 turns the picture counter-clockwise
+        assert turned_up[1] < 0 and abs(turned_up[0]) <= abs(turned_up[1]) + 1e-6, (yaw, e, r, k, turned_up)
+    assert worst < 0.5 and mg.phone_rotation({"source": "web", "telemetry": {"pitchDeg": 80, "tiltDeg": 0, "alphaDeg": 3}}) is None
+    print(f"[PASS] v684_phone_direction: yatik/egik {worst:.2f} derece hata, tarayici acilari kullanilmadi")
+
+    # 2. A pair of true neighbours is kept, the same pair on a repeating pattern is not, and a pair the phone contradicts neither
+    f, c = 730.0, np.array([600.0, 800.0])
+    Ra, Rb, Cb = cam(10), cam(35), np.array([0.6, 0.1, 0.0])
+    X = np.c_[rng.uniform(-3, 4, 4000), rng.uniform(3, 6, 4000), rng.uniform(-2, 2, 4000)]
+    pa, pb = X @ Ra, (X - Cb) @ Rb
+    ok = (pa[:, 2] > 1) & (pb[:, 2] > 1)
+    xa, xb = pa[ok, :2] / pa[ok, 2:] * f + c, pb[ok, :2] / pb[ok, 2:] * f + c
+    inside = (np.abs(xa - c) < c).all(1) & (np.abs(xb - c) < c).all(1)
+    xa, xb = xa[inside][:400], xb[inside][:400]
+    bad = np.arange(len(xa)) % 5 == 0
+    xb[bad] += rng.uniform(60, 200, (bad.sum(), 2))
+    own, rep = np.full(len(xa), 0.6), np.full(len(xa), 0.9)
+    args = (f, f, c, c)
+    kept, why = mg.guard_pair(xa, xb, np.full(len(xa), 0.92), own, *args, Ra, Rb)
+    assert why == "tamam" and len(kept) > 0.75 * len(xa) and bad[kept].mean() < 0.06, (why, None if kept is None else len(kept))
+    assert mg.guard_pair(xa, xb, np.full(len(xa), 0.67), rep, *args, Ra, Rb) == (None, "desen")
+    assert mg.guard_pair(xa, xb, np.full(len(xa), 0.92), own, *args, Ra, cam(105))[1] in ("yon", "donus") and mg.guard_pair(xa, xb, np.full(len(xa), 0.92), own, *args, Ra, cam(200))[1] == "yon"
+    print(f"[PASS] v684_pair_guard: {len(kept)}/{len(xa)} dogru eslesme kaldi, tekrar eden desen ve ters yon elendi")
+
+    # 3. 40 photos around a room with a slowly drifting compass; 7..17 were solved facing the opposite wall
+    names = [f"photo_{i:04d}.jpg" for i in range(40)]
+    rots, cams, shared = {}, {}, {}
+    for i, n in enumerate(names):
+        rots[n] = cam((i * 9 + i * 0.7) % 360, 4)
+        cams[n] = cam((i * 9 + (150 if 7 <= i <= 17 else 0)) % 360, 4).T
+    for i in range(39):
+        shared[(names[i], names[i + 1])] = 0 if i in (6, 17) else 200
+    shared[(names[0], names[39])] = 150  # the round closes
+    shared[(names[9], names[30])] = 90  # the false links that hold the block there
+    shared[(names[12], names[33])] = 45
+    groups, cut = mg.split_by_phone(cams, rots, shared, names)
+    assert [len(g) for g in groups] == [29, 11] and groups[1] == set(names[7:18])
+    assert set(cut) == {(names[9], names[30]), (names[12], names[33])}
+    good = {n: cam((i * 9) % 360, 4).T for i, n in enumerate(names)}
+    assert len(mg.split_by_phone(good, rots, shared, names)[0]) == 1
+    print("[PASS] v684_misplaced_photos: ters duvara yerlesen 11 fotograf ve onlari tutan 2 sahte bag bulundu, dogru dizide alarm yok")
+    out = ROOT / "benchmarks" / "v684_match_guard_report.json"
+    if "--json" in sys.argv:
+        out.write_text(json.dumps({"direction_deg": worst, "kept": len(kept), "of": len(xa)}), encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()
