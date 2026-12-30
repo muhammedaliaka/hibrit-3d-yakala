@@ -1525,7 +1525,7 @@ def main() -> None:
     ap.add_argument("--mask-candidates", default="", help="find_people.py labels klasoru: el/ayak/kisi adaylari, karari model verir")
     ap.add_argument("--depth-dir", default="", help="Opsiyonel Depth Anything V2 ters-derinlik prior (.npy) klasoru")
     ap.add_argument("--depth-weight", type=float, default=0.05, help="Olcek-bagimsiz derinlik korelasyon kayip agirligi")
-    ap.add_argument("--colour-bake-steps", type=int, default=1200, help="Egitim sonunda sekil dondurulup renkler izgarasiz oturtulur (0 = kapali)")
+    ap.add_argument("--colour-bake-steps", type=int, default=3000, help="Egitim sonunda sekil dondurulup renkler izgarasiz oturtulur (0 = kapali)")
     ap.add_argument("--exposure-comp", action="store_true", help="Kare bazli pozlama/parlaklik dengeleme (sifir-ortalama kilitli, PLY kararmaz!)")
     ap.add_argument("--absgrad", action="store_true", help="Mutlak gradyan yogunlastirma (detayli kenarlar icin)")
     ap.add_argument("--random-bg", action="store_true", help="Rastgele arka plan rengiyle egit (siyah bosluk/yarim-seffaf karanlik duvarlari onler!)")

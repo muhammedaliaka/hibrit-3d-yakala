@@ -38,7 +38,7 @@ def photo_scores(params, gts: list, masks: list, viewmats, Ks, idx: list[int], s
     return out
 
 
-def bake_colours(params, gts: list, masks: list, viewmats, Ks, train_idx: list[int], ssim, sh_degree: int, steps: int = 1200, seed: int = 0) -> dict:
+def bake_colours(params, gts: list, masks: list, viewmats, Ks, train_idx: list[int], ssim, sh_degree: int, steps: int = 3000, seed: int = 0) -> dict:
     """Changes params["sh0"] and params["shN"] in place. `gts`: HxWx3 uint8 tensors, `masks`: HxW (0 = ignore) or None."""
     import torch
     from gsplat import rasterization
