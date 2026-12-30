@@ -70,10 +70,21 @@ class FixedDetails:
             self.feats[name] = (p, d, K)
         return self.feats[name]
 
-    def _dot(self, a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    def _best(self, a: np.ndarray, b: np.ndarray, line: np.ndarray | None = None, pb: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+        """Most similar row of b for every row of a (at most 2 px from `line`): index, similarity."""
+        hp = None if line is None else np.c_[pb, np.ones(len(pb))].astype(np.float32)
         if self.gpu is None:
-            return a @ b.T
-        return (self.gpu.from_numpy(a).cuda() @ self.gpu.from_numpy(b).cuda().T).cpu().numpy()
+            sim = a @ b.T
+            if hp is not None:
+                sim[np.abs(line.astype(np.float32) @ hp.T) > 2.0] = -1
+            j = sim.argmax(1)
+            return j, sim[np.arange(len(a)), j]
+        up = lambda x: self.gpu.from_numpy(np.ascontiguousarray(x)).float().cuda()  # noqa: E731
+        sim = up(a) @ up(b).T
+        if hp is not None:
+            sim[(up(line) @ up(hp).T).abs() > 2.0] = -1
+        v, j = sim.max(1)
+        return j.cpu().numpy(), v.cpu().numpy()
 
     def count(self, name: str, mask: np.ndarray) -> int:
         """`mask`: bool outline at this class' picture size."""
@@ -88,7 +99,7 @@ class FixedDetails:
         if len(inside) < 6:
             return 0
         inside = inside[:: max(1, len(inside) // 700)]
-        P, D, rows = p[inside], d[inside], np.arange(len(inside))
+        P, D = p[inside], d[inside]
         ray = np.c_[(P - K[[0, 1], [2, 2]]) / K[[0, 1], [0, 1]], np.ones(len(P))]
         depth = []
         for other in sorted((n for n in self.cams if n != name), key=lambda n: -len(self.cams[n][3] & seen))[: self.nn]:
@@ -101,13 +112,10 @@ class FixedDetails:
             E = np.array([[0, -t[2], t[1]], [t[2], 0, -t[0]], [-t[1], t[0], 0]]) @ R
             line = ray @ E.T @ np.linalg.inv(K2)
             line /= np.linalg.norm(line[:, :2], axis=1, keepdims=True) + 1e-12
-            far = np.abs(line @ np.c_[p2, np.ones(len(p2))].T) > 2.0  # the match must lie on the line the camera positions allow
-            sim = self._dot(D, d2)
-            sim[far] = -1
-            j = sim.argmax(1)
-            ok = sim[rows, j] > 0.86
+            j, score = self._best(D, d2, line, p2)  # the match must lie on the line the camera positions allow
+            ok = score > 0.86
             if ok.any():
-                ok[ok] = self._dot(d2[j[ok]], d).argmax(1) == inside[ok]  # and the match must choose this detail back
+                ok[ok] = self._best(d2[j[ok]], d)[0] == inside[ok]  # and the match must choose this detail back
             x2 = np.c_[(p2[j] - K2[[0, 1], [2, 2]]) / K2[[0, 1], [0, 1]], np.ones(len(P))]
             A, B = np.cross(x2, ray @ R.T), -np.cross(x2, np.tile(t, (len(P), 1)))
             z = (A * B).sum(1) / np.maximum((A * A).sum(1), 1e-12)
