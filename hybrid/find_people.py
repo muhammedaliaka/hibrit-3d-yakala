@@ -176,6 +176,8 @@ def label_map(shape: tuple[int, int], found: list[tuple[np.ndarray, float, str]]
         area = float(m.mean())
         if not min_area <= area <= max_area or is_real_surface(m.astype(np.uint8), pts):
             continue
+        if area > 0.12 and s < 0.30:  # a plain carpet scored 0.23-0.27 as "trousers" in 8 photos, real big arms 0.32-0.34
+            continue
         if any((m & k).sum() > 0.7 * (m | k).sum() for k, _, _ in kept):
             continue
         kept.append((m, s, name))

@@ -303,6 +303,14 @@ def run(record, tp: Path) -> None:
     assert same == (0, 3) and once == (3, 0) and blocked == (0, 0), (same, once, blocked)
     record("v68_people_detector_plus_model", True, "el gizli kaldi, askidaki mont geri acildi, hic gorulmeyen yer uydurulmadi")
 
+    # A whole carpet marked with a low score is not a person; an arm of the same size with a fair score is
+    from find_people import label_map
+
+    rug = np.zeros((400, 300), bool)
+    rug[230:] = True
+    assert label_map(rug.shape, [(rug, 0.26, "trousers")], None)[1] == [] and len(label_map(rug.shape, [(rug, 0.33, "a person")], None)[1]) == 1
+    record("v684_carpet_is_not_a_person", True, "0.26 puanli hali elendi, 0.33 puanli kol kaldi")
+
     # Details that stay at one 3D place in three photos = real object; a thing that moves between the photos = not
     from find_people import FixedDetails
 
