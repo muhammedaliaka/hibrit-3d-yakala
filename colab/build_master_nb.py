@@ -468,7 +468,13 @@ if Path('/content/oda_depths').is_dir():
     if not (d_sp_m / 'cameras.bin').exists() and not (d_sp_m / 'cameras.txt').exists():
         d_sp_m = (TRAIN_DATA / 'sparse' / '0') if (TRAIN_DATA / 'sparse' / '0').is_dir() else (TRAIN_DATA / 'sparse')
     d_img_m = OUT_3DGS / 'undistorted' / 'images' if (OUT_3DGS / 'undistorted' / 'images').is_dir() else (TRAIN_DATA / 'images')
-    !python /content/hibrit/hybrid/tsdf_mesh.py --sparse "{d_sp_m}" --images "{d_img_m}" --depths /content/oda_depths --out "{OUT_3DGS}/ODA_TSDF_MESH.glb" --floor-to-ceiling-m {scale_m if scale_m > 0 else 2.70} --voxel-res 148 --min-weight 2.0 {FINAL_MASKS}
+    # Derinlik tek fotoğraftan tahmin edilmez, eğitilmiş modelin kendisinden alınır: ağ modelle aynı yerde durur, görülmeyen yer boş kalır
+    _md, _poz = OUT_3DGS / 'depths_model', (f'--poses "{OUT_3DGS}/refined_poses.json"' if (OUT_3DGS / 'refined_poses.json').is_file() else '')
+    _kaynak = clean_ply if clean_ply.exists() else raw_ply
+    !rm -rf "{_md}"
+    !python /content/hibrit/hybrid/model_depths.py "{_kaynak}" --data "{GATE_DATA}" --out "{_md}" {_poz}
+    _derinlik = f'--depths "{_md}" --model-depths {_poz}' if any(_md.glob('*.npy')) else '--depths /content/oda_depths'
+    !python /content/hibrit/hybrid/tsdf_mesh.py --sparse "{d_sp_m}" --images "{d_img_m}" {_derinlik} --out "{OUT_3DGS}/ODA_TSDF_MESH.glb" --floor-to-ceiling-m {scale_m if scale_m > 0 else 2.70} --voxel-res 148 --min-weight 2.0 {FINAL_MASKS}
     MUZE_H = scale_m if scale_m > 0 else 2.70
     _p_glb = f'--glb "{OUT_3DGS}/ODA_TSDF_MESH.glb" --sparse "{d_sp_m}" --floor-to-ceiling-m {MUZE_H}' if (OUT_3DGS / 'ODA_TSDF_MESH.glb').is_file() else ''
     !python /content/hibrit/hybrid/portal_cap.py --recon-dir "{RECON_DIR}" --mode {PORTAL_MODE} --out "{OUT_3DGS}/unseen_portals.json" {_p_glb}

@@ -206,6 +206,37 @@ def run(record, tp: Path) -> None:
     assert len(images) == len(vms) == 36 and len(xyz) >= 0.95 * made["points"] > 1000, (len(images), len(xyz), made)
     record("v68_synthetic_room_loads", True, f"{len(images)} fotograf, {len(xyz)}/{made['points']} nokta")
 
+    # The museum mesh built from the model's own depth lies on the true walls and keeps the uncovered part empty
+    import pycolmap
+    from floorplan_svg import read_glb_verts_and_colors
+    from make_synthetic_room import BOX_HI, BOX_LO, HALF, cast
+    from museum_curator import recover_mesh_frame
+    from tsdf_mesh import fuse_tsdf_to_glb
+
+    sp = tp / "room" / "sparse" / "0"
+    rec = pycolmap.Reconstruction(str(sp))
+    (tp / "md").mkdir()
+    for iid in rec.reg_image_ids():
+        im = rec.image(iid)
+        M = (im.cam_from_world() if callable(im.cam_from_world) else im.cam_from_world).matrix()
+        Kr = np.array(rec.camera(im.camera_id).calibration_matrix())
+        px = np.stack(np.meshgrid(np.arange(240) + 0.5, np.arange(180) + 0.5), -1).reshape(-1, 2)
+        ray = np.c_[(px - Kr[:2, 2]) / Kr[[0, 1], [0, 1]], np.ones(len(px))] @ M[:, :3]
+        o = -M[:, :3].T @ M[:, 3]
+        z, _ = cast(np.repeat(o[None], len(ray), 0), ray)
+        gone = (o + z[:, None] * ray)[:, 0] < -1.99  # the model never covered this wall
+        np.save(tp / "md" / f"{Path(im.name).stem}.npy", np.where(gone, 0, 1 / z).reshape(180, 240).astype(np.float16))
+    mrep = fuse_tsdf_to_glb(sp, tp / "room" / "images", tp / "md", tp / "m.glb", model_depths=True)
+    vx = read_glb_verts_and_colors(tp / "m.glb")[0].astype(np.float64)
+    fr = recover_mesh_frame(vx, sp)
+    pw = (vx + [0, fr["floor_y"], 0]) @ fr["R"] / fr["s"]
+    to_wall = np.abs(HALF - np.abs(pw)).min(1)
+    out_box = np.linalg.norm(np.maximum(np.maximum(BOX_LO - pw, pw - BOX_HI), 0), axis=1)
+    off = 100 * np.minimum(to_wall, np.where(out_box > 0, out_box, np.minimum(pw - BOX_LO, BOX_HI - pw).min(1).clip(0)))
+    on_gone = float((np.abs(pw[:, 0] + 2) < 0.05).mean())
+    assert mrep["fused_views"] >= 30 and fr["proven"] and np.median(off) < 2.0 and np.percentile(off, 95) < 6.0 and on_gone < 0.02, (mrep["fused_views"], fr["support"], fr["gain"], np.percentile(off, [50, 95]), on_gone)
+    record("v68_mesh_from_model_depth", True, f"duvara uzaklik ortanca {np.median(off):.1f} cm, %95 {np.percentile(off, 95):.1f} cm, destek {fr['support']}, kapsanmayan duvarda %{100 * on_gone:.1f} yuzey")
+
     # A warm blurry patch at the bottom edge is a finger only when it holds no triangulated 3D points
     from mask_occluders import build_per_frame_mask
 

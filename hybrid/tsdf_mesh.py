@@ -123,7 +123,11 @@ def fuse_tsdf_to_glb(
     glare_weight: float = 0.35,
     close_holes: bool = True,
     smooth_iters: int = 4,
+    model_depths: bool = False,
+    poses: Path | None = None,
 ) -> dict:
+    """`model_depths`: depth_dir holds true inverse depth from model_depths.py (0 = empty), so nothing is fitted.
+    `poses`: refined_poses.json of the training those depths belong to."""
     from scipy.ndimage import binary_closing, gaussian_filter
     from skimage.measure import marching_cubes
 
@@ -182,6 +186,7 @@ def fuse_tsdf_to_glb(
     col_acc = np.zeros((len(vox_col), 3), dtype=np.float32)
     col_w = np.zeros(len(vox_col), dtype=np.float32)
 
+    refined = json.loads(Path(poses).read_text(encoding="utf-8")) if poses is not None else {}
     fused_views = 0
     glare_px_total = 0
     valid_px_total = 0
@@ -200,7 +205,7 @@ def fuse_tsdf_to_glb(
         sc = min(1.0, float(work_max_side) / max(cam.width, cam.height))
         w = max(32, int(round(cam.width * sc)))
         h = max(32, int(round(cam.height * sc)))
-        inv_map = cv2.resize(d_raw, (w, h), interpolation=cv2.INTER_LINEAR)
+        inv_map = cv2.resize(d_raw, (w, h), interpolation=cv2.INTER_NEAREST if model_depths else cv2.INTER_LINEAR)
         rgb_small = cv2.cvtColor(cv2.resize(bgr, (w, h), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2RGB).astype(np.float32)
         luma = 0.299 * rgb_small[:, :, 0] + 0.587 * rgb_small[:, :, 1] + 0.114 * rgb_small[:, :, 2]
         # Downweight clipped lamp highlights (>251) & pitch-black glossy screens (<14) without punching holes in sunlit white plaster!
@@ -219,11 +224,11 @@ def fuse_tsdf_to_glb(
         K[0, :] *= w / cam.width
         K[1, :] *= h / cam.height
         cfw = im.cam_from_world() if callable(im.cam_from_world) else im.cam_from_world
-        M = cfw.matrix()
+        M = np.asarray(refined.get(im.name) or cfw.matrix(), dtype=np.float64)
         R, t = M[:3, :3], M[:3, 3]
 
         ps, cs = [], []
-        for p2d in im.points2D:
+        for p2d in im.points2D if not model_depths else ():
             if not p2d.has_point3D():
                 continue
             p3d = rec.point3D(p2d.point3D_id)
@@ -238,10 +243,16 @@ def fuse_tsdf_to_glb(
                 ps.append(float(inv_map[vv, uu]))
                 cs.append(1.0 / float(xc[2]))
 
-        fit = fit_scale_shift_robust(np.asarray(ps), np.asarray(cs))
-        if fit is None:
-            continue
-        a, b, _ = fit
+        if model_depths:
+            a, b = 1.0, 0.0
+            # An edge between near and far is a mix of both depths and would hang in the air as a thin skin
+            k3 = np.ones((3, 3), np.uint8)
+            m_valid &= cv2.dilate(inv_map, k3) - cv2.erode(inv_map, k3) < 0.15 * inv_map
+        else:
+            fit = fit_scale_shift_robust(np.asarray(ps), np.asarray(cs))
+            if fit is None:
+                continue
+            a, b, _ = fit
         inv_m = (a * inv_map + b) / s_fac  # real metric inverse depth (1/m)!
         valid_d = (inv_m > 0.08) & (inv_m < 4.5) & m_valid
         glare_px_total += int(np.sum(valid_d & is_glare))
@@ -327,13 +338,22 @@ def fuse_tsdf_to_glb(
                 cvol[:, :, :, ch] = np.where(gap & (c_den > 1e-4), c_num / np.maximum(c_den, 1e-4), cvol[:, :, :, ch])
             valid_mask = valid_mask | (gap & (den > 1e-4))
 
-    verts, faces, normals, _ = marching_cubes(vol, level=0.0, spacing=(vox_size, vox_size, vox_size), mask=valid_mask)
-    verts = verts.astype(np.float32) + bmin.astype(np.float32)[None, :]
+    # marching_cubes looks at one corner of a cell only. A cell with an unmeasured corner (value +1 = "air") would draw a
+    # second, false wall behind the real one, so all eight corners must be measured.
+    full = np.ones(tuple(n - 1 for n in valid_mask.shape), bool)
+    for dx, dy, dz in np.ndindex(2, 2, 2):
+        full &= valid_mask[dx : nx - 1 + dx, dy : ny - 1 + dy, dz : nz - 1 + dz]
+    cell_mask = np.zeros_like(valid_mask)
+    cell_mask[1:, 1:, 1:] = full
+    verts, faces, normals, _ = marching_cubes(vol, level=0.0, spacing=(vox_size, vox_size, vox_size), mask=cell_mask)
+    # marching_cubes counts from the first voxel centre, which lies half a voxel inside the box
+    first = (bmin + 0.5 * vox_size).astype(np.float32)
+    verts = verts.astype(np.float32) + first[None, :]
 
     # Sample interpolated vertex colors from voxel color volume
-    vi = np.clip(np.rint((verts[:, 0] - bmin[0]) / vox_size).astype(np.int32), 0, nx - 1)
-    vj = np.clip(np.rint((verts[:, 1] - bmin[1]) / vox_size).astype(np.int32), 0, ny - 1)
-    vk = np.clip(np.rint((verts[:, 2] - bmin[2]) / vox_size).astype(np.int32), 0, nz - 1)
+    vi = np.clip(np.rint((verts[:, 0] - first[0]) / vox_size).astype(np.int32), 0, nx - 1)
+    vj = np.clip(np.rint((verts[:, 1] - first[1]) / vox_size).astype(np.int32), 0, ny - 1)
+    vk = np.clip(np.rint((verts[:, 2] - first[2]) / vox_size).astype(np.int32), 0, nz - 1)
     cols_u8 = np.clip(cvol[vi, vj, vk], 0, 255).astype(np.uint8)
 
     # Remove all tiny disconnected floating sawtooth shards (keeps main room shell clean!)
@@ -368,6 +388,7 @@ def fuse_tsdf_to_glb(
     return {
         "engine": "tsdf-marching-cubes-v2.1",
         "fused_views": fused_views,
+        "depth_source": "model" if model_depths else "tek-foto-tahmini",
         "voxel_grid": [nx, ny, nz],
         "voxel_size_cm": round(vox_size * 100.0, 2),
         "glare_downweighted_pct": round(100.0 * glare_px_total / max(1, valid_px_total), 2),
@@ -398,6 +419,8 @@ def main() -> None:
     ap.add_argument("--no-close-holes", action="store_true")
     ap.add_argument("--smooth-iters", type=int, default=4)
     ap.add_argument("--masks", type=Path, default=None)
+    ap.add_argument("--model-depths", action="store_true", help="--depths klasoru model_depths.py ciktisi")
+    ap.add_argument("--poses", type=Path, default=None)
     args = ap.parse_args()
 
     rep = fuse_tsdf_to_glb(
@@ -410,6 +433,8 @@ def main() -> None:
         glare_weight=args.glare_weight,
         close_holes=not args.no_close_holes,
         smooth_iters=args.smooth_iters,
+        model_depths=args.model_depths,
+        poses=args.poses,
     )
     print(json.dumps(rep, indent=2))
 
