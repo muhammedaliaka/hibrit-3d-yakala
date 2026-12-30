@@ -692,8 +692,9 @@ def train(args) -> None:
     with torch.no_grad():
         # mean distance to 3 nearest neighbours (chunked, no scipy needed)
         d_all = []
-        for i in range(0, means.shape[0], 4096):
-            d = torch.cdist(means[i : i + 4096], means)
+        nn_step = max(1, min(4096, 2**28 // means.shape[0]))  # at most 1 GB at a time (4096 rows of 540,000 points need 8 GB)
+        for i in range(0, means.shape[0], nn_step):
+            d = torch.cdist(means[i : i + nn_step], means)
             d_all.append(d.topk(4, largest=False).values[:, 1:].mean(1))
         dist = torch.cat(d_all).clamp_min(1e-7)
     scales = torch.log(dist * args.init_scale)[:, None].repeat(1, 3)
