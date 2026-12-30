@@ -2,7 +2,7 @@
   {
     "check": "py_compile",
     "ok": true,
-    "detail": "59 Python files"
+    "detail": "61 Python files"
   },
   {
     "check": "colab_notebooks",
@@ -263,6 +263,11 @@
     "check": "v68_cekim Java canli kare, yon ve odak uzakligi",
     "ok": true,
     "detail": "200 60 100 160 / 0 0 0 0 40 / 3333 3400 3333"
+  },
+  {
+    "check": "v684_free_view",
+    "ok": true,
+    "detail": "tam 52.44 dB, delik %5.67 ve sis %3.26 goruldu, 256 eksik nokta yalniz delige eklendi"
   },
   {
     "check": "v68_museum_text",

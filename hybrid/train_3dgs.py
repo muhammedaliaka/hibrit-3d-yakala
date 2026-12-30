@@ -1280,13 +1280,35 @@ def train(args) -> None:
         # Collapse 3rd disk axis to razor-thin 0.08 mm so standard SuperSplat/3DGS viewers render crisp 2D surfels!
         with torch.no_grad():
             params["scales"][:, 2].clamp_(max=-9.5)
+    with torch.no_grad():
+        vm_all = torch.stack([apply_pose_delta(viewmats_t[i], delta_rot, delta_trans, i, scene_scale) if pose_opt is not None else viewmats_t[i] for i in range(n_img)])
+    judge_idx = eval_idx or train_idx[:: max(1, len(train_idx) // 8)]
+    free_rep = None
+    if args.free_view_steps > 0 and not is_object_mode and not use_2dgs:
+        # The model must also hold up half a step beside the photos. Kept only when photos and confirmed points that
+        # training never saw agree that it got better.
+        from colour_bake import photo_scores
+        from free_view import build_cloud, evaluate as free_score, make_cameras, refine
+
+        torch.cuda.empty_cache()
+        moved, free_rep = refine(params, gt_all, mask_all, vm_all, Ks_t, train_idx, ssim, args.sh_degree, min(args.free_view_steps, eff_steps))
+        if free_rep["steps"] > 0:
+            unseen = build_cloud(params, gt_all, mask_all, vm_all, Ks_t, args.sh_degree, sources=judge_idx)
+            side = make_cameras(unseen, vm_all, Ks_t, [g.shape[:2] for g in gt_all], judge_idx, fixed=True)
+            b_f, a_f = free_score(params, unseen, side, args.sh_degree), free_score(moved, unseen, side, args.sh_degree)
+            b_p, a_p = (float(np.mean(photo_scores(q, gt_all, mask_all, vm_all, Ks_t, judge_idx, args.sh_degree))) for q in (params, moved))
+            ok_f = side and a_f["db"] >= b_f["db"] and a_f["hole_pct"] + a_f["front_pct"] <= b_f["hole_pct"] + b_f["front_pct"] + 0.5 and a_p >= b_p - 0.2
+            free_rep.update(before=b_f, after=a_f, photo_before_db=round(b_p, 2), photo_after_db=round(a_p, 2), accepted=bool(ok_f))
+            if ok_f:
+                params = torch.nn.ParameterDict({k: torch.nn.Parameter(v) for k, v in moved.items()})
+            print(f"[serbest] {'KABUL' if ok_f else 'GERI ALINDI'}: yandan bakis {b_f['db']} -> {a_f['db']} dB, delik %{b_f['hole_pct']} -> %{a_f['hole_pct']}, onde ucusan %{b_f['front_pct']} -> %{a_f['front_pct']}, fotograf {b_p:.2f} -> {a_p:.2f} dB", flush=True)
+            del unseen, side
+        del moved
+        torch.cuda.empty_cache()
     bake_rep = None
     if args.colour_bake_steps > 0 and (bilagrid is not None or exp_opt is not None) and not is_object_mode:
         from colour_bake import bake_colours, photo_scores
 
-        with torch.no_grad():
-            vm_all = torch.stack([apply_pose_delta(viewmats_t[i], delta_rot, delta_trans, i, scene_scale) if pose_opt is not None else viewmats_t[i] for i in range(n_img)])
-        judge_idx = eval_idx or train_idx[:: max(1, len(train_idx) // 8)]
         old = {k: params[k].detach().clone() for k in ("sh0", "shN")}
         before = photo_scores(params, gt_all, mask_all, vm_all, Ks_t, judge_idx, args.sh_degree)
         bake_rep = bake_colours(params, gt_all, mask_all, vm_all, Ks_t, train_idx, ssim, args.sh_degree, min(args.colour_bake_steps, eff_steps))
@@ -1450,6 +1472,7 @@ def train(args) -> None:
         "exposure_comp": bool(args.exposure_comp and not args.bilagrid),
         "bilagrid": bool(args.bilagrid),
         "colour_bake": bake_rep,
+        "free_view": free_rep,
         "pose_opt": bool(args.pose_opt),
         "pose_rot_max_deg": pose_rot_max_deg,
         "pose_trans_max": pose_trans_max,
@@ -1526,6 +1549,7 @@ def main() -> None:
     ap.add_argument("--depth-dir", default="", help="Opsiyonel Depth Anything V2 ters-derinlik prior (.npy) klasoru")
     ap.add_argument("--depth-weight", type=float, default=0.05, help="Olcek-bagimsiz derinlik korelasyon kayip agirligi")
     ap.add_argument("--colour-bake-steps", type=int, default=3000, help="Egitim sonunda sekil dondurulup renkler izgarasiz oturtulur (0 = kapali)")
+    ap.add_argument("--free-view-steps", type=int, default=4000, help="Egitim sonunda fotograf cekilmemis acilardan da duzeltme (0 = kapali)")
     ap.add_argument("--exposure-comp", action="store_true", help="Kare bazli pozlama/parlaklik dengeleme (sifir-ortalama kilitli, PLY kararmaz!)")
     ap.add_argument("--absgrad", action="store_true", help="Mutlak gradyan yogunlastirma (detayli kenarlar icin)")
     ap.add_argument("--random-bg", action="store_true", help="Rastgele arka plan rengiyle egit (siyah bosluk/yarim-seffaf karanlik duvarlari onler!)")

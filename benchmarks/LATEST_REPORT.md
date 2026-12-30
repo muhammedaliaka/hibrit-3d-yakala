@@ -2,7 +2,7 @@
 
 | Kontrol | Durum | Detay |
 |---|---|---|
-| `py_compile` | ✅ | 59 Python files |
+| `py_compile` | ✅ | 61 Python files |
 | `colab_notebooks` | ✅ | 4 notebooks valid JSON |
 | `js_syntax` | ✅ | 6 JS files |
 | `metric_scale_ransac` | ✅ | RMSE=0.0 cm, inliers=120 |
@@ -55,6 +55,7 @@
 | `v68_cekim Java en net kare secimi` | ✅ | 2 1 2 / 4 5 6 |
 | `v68_cekim Java isik kilidi, bolge ve adim` | ✅ | kilit karesi 31, bolge false false false true, adim 0 6 |
 | `v68_cekim Java canli kare, yon ve odak uzakligi` | ✅ | 200 60 100 160 / 0 0 0 0 40 / 3333 3400 3333 |
+| `v684_free_view` | ✅ | tam 52.44 dB, delik %5.67 ve sis %3.26 goruldu, 256 eksik nokta yalniz delige eklendi |
 | `v68_museum_text` | ✅ | 3 özet cümle ortasında kesilmiyor, sözlük 6 yanlış eşleşmeyi eliyor, 7 doğruyu buluyor |
 | `v68_museum_old_browser` | ✅ | 2017 sonrası sözdizimi/CSS yok; ana betik çalışmazsa sade sayfa eserleri ve boşlukları gösteriyor |
 | `v68_museum_no_invented_content` | ✅ | gerçek oturumda 0/5 örnek eser, 5 taslak nokta, 2 oda geçişi yalnızca listede |
