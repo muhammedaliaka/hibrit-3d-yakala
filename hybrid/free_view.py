@@ -70,8 +70,10 @@ def project(pts, K, vm):
     return K[0, 0] * p[..., 0] / zc + K[0, 2], K[1, 1] * p[..., 1] / zc + K[1, 2], z
 
 
-def build_cloud(params, gts, masks, viewmats, Ks, deg: int, long_side: int = 640, neighbours: int = 8, need: int = 2, depth_tol: float = 0.03, colour_tol: float = 0.09, max_points: int = 4_000_000, seed: int = 0) -> dict:
-    """Pixels that `need` other photos confirm: same distance (3%) and same colour, after one gain per photo."""
+def build_cloud(params, gts, masks, viewmats, Ks, deg: int, long_side: int = 640, neighbours: int = 8, need: int = 2, depth_tol: float = 0.03, colour_tol: float = 0.09, max_points: int = 4_000_000, seed: int = 0, sources: list[int] | None = None) -> dict:
+    """Pixels that `need` other photos confirm: same distance (3%) and same colour, after one gain per photo.
+
+    `sources`: take the points of these photos only (for an honest score: photos that training never saw)."""
     import torch
 
     n = len(gts)
@@ -95,7 +97,7 @@ def build_cloud(params, gts, masks, viewmats, Ks, deg: int, long_side: int = 640
         fwd = torch.stack([viewmats[i][2, :3] for i in range(n)])
         size = (cen - cen.mean(0)).norm(dim=1).max().clamp_min(1e-6)
         pts, cols, kept = [], [], []
-        for i in range(n):
+        for i in sources if sources is not None else range(n):
             canon, ok, _ = small[i]
             ok = ok & normal_ok[i]
             X, C = world[i][ok], canon[ok]
@@ -327,17 +329,18 @@ def main() -> None:
     ap.add_argument("--model", action="append", required=True, help="isim=klasor")
     ap.add_argument("--ply", default="ODA_3DGS_TEMIZ.ply")
     ap.add_argument("--reach", type=float, action="append", default=None)
-    ap.add_argument("--every", type=int, default=3)
+    ap.add_argument("--held-out", type=int, default=8, help="Yalnizca egitimde kullanilmayan her N. fotografin noktalari (0 = hepsi)")
     ap.add_argument("--json", type=Path, default=None)
     a = ap.parse_args()
     gts, masks, vm, Ks, names = load_photos(a.data, a.masks, a.ref / "refined_poses.json", 800)
     P, deg = load_params(a.ref / a.ply)
-    cloud = build_cloud(P, gts, masks, vm, Ks, deg)
+    src = list(range(0, len(gts), a.held_out)) if a.held_out else list(range(len(gts)))
+    cloud = build_cloud(P, gts, masks, vm, Ks, deg, sources=src)
     print(f"dogrulanmis nokta {len(cloud['pts'])}, piksellerin %{cloud['confirmed_pct']}'i, orta uzaklik {cloud['median_depth']:.2f}", flush=True)
     del P
     res = {}
     sizes = [g.shape[:2] for g in gts]
-    sets = {r: make_cameras(cloud, vm, Ks, sizes, list(range(0, len(gts), a.every)), reach=r, fixed=True) for r in (a.reach or [0.1, 0.25, 0.4])}
+    sets = {r: make_cameras(cloud, vm, Ks, sizes, src, reach=r, fixed=True) for r in (a.reach or [0.1, 0.25, 0.4])}
     for spec in a.model:
         name, folder = spec.split("=", 1)
         P, deg = load_params(Path(folder) / a.ply)
