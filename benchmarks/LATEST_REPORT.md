@@ -2,7 +2,7 @@
 
 | Kontrol | Durum | Detay |
 |---|---|---|
-| `py_compile` | ✅ | 58 Python files |
+| `py_compile` | ✅ | 59 Python files |
 | `colab_notebooks` | ✅ | 4 notebooks valid JSON |
 | `js_syntax` | ✅ | 6 JS files |
 | `metric_scale_ransac` | ✅ | RMSE=0.0 cm, inliers=120 |

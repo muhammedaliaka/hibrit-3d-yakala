@@ -11,6 +11,33 @@ from __future__ import annotations
 import numpy as np
 
 
+def _matched(pred, gt, keep):
+    """One gain per colour channel for the whole photo."""
+    p, g = pred[keep], gt[keep]
+    return ((p * g).sum(0) / (p * p).sum(0).clamp_min(1e-6)).clamp(0.7, 1.4)
+
+
+def photo_scores(params, gts: list, masks: list, viewmats, Ks, idx: list[int], sh_degree: int) -> list[float]:
+    """PSNR of the plain model (no colour grid) against these photos, one gain per photo, masked pixels left out."""
+    import torch
+    from gsplat import rasterization
+
+    out = []
+    with torch.no_grad():
+        for i in idx:
+            gt = gts[i].float() / 255.0
+            r, _, _ = rasterization(
+                means=params["means"], quats=params["quats"], scales=torch.exp(params["scales"]), opacities=torch.sigmoid(params["opacities"]),
+                colors=torch.cat([params["sh0"], params["shN"]], 1), viewmats=viewmats[i : i + 1], Ks=Ks[i : i + 1],
+                width=gt.shape[1], height=gt.shape[0], sh_degree=sh_degree, packed=False, near_plane=0.05,
+            )
+            keep = (masks[i] > 0) if masks[i] is not None else torch.ones(gt.shape[:2], dtype=torch.bool, device=gt.device)
+            pred = r[0, ..., :3]
+            mse = (((pred * _matched(pred, gt, keep)).clamp(0, 1) - gt)[keep] ** 2).mean()
+            out.append(float(-10 * torch.log10(mse.clamp_min(1e-10))))
+    return out
+
+
 def bake_colours(params, gts: list, masks: list, viewmats, Ks, train_idx: list[int], ssim, sh_degree: int, steps: int = 1200, seed: int = 0) -> dict:
     """Changes params["sh0"] and params["shN"] in place. `gts`: HxWx3 uint8 tensors, `masks`: HxW (0 = ignore) or None."""
     import torch
@@ -35,8 +62,7 @@ def bake_colours(params, gts: list, masks: list, viewmats, Ks, train_idx: list[i
         pred = r[0, ..., :3]
         keep = (masks[i] > 0) if masks[i] is not None else torch.ones(gt.shape[:2], dtype=torch.bool, device=gt.device)
         with torch.no_grad():
-            p, g = pred[keep], gt[keep]
-            gain = ((p * g).sum(0) / (p * p).sum(0).clamp_min(1e-6)).clamp(0.7, 1.4)
+            gain = _matched(pred, gt, keep)
         pred = torch.where(keep[..., None], pred * gain, gt)
         l1 = (pred - gt).abs().sum() / (3 * keep.sum().clamp_min(1))
         loss = 0.8 * l1 + 0.2 * (1.0 - ssim(pred.permute(2, 0, 1)[None], gt.permute(2, 0, 1)[None]))

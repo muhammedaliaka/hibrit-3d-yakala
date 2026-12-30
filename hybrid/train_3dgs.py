@@ -1280,6 +1280,23 @@ def train(args) -> None:
         # Collapse 3rd disk axis to razor-thin 0.08 mm so standard SuperSplat/3DGS viewers render crisp 2D surfels!
         with torch.no_grad():
             params["scales"][:, 2].clamp_(max=-9.5)
+    bake_rep = None
+    if args.colour_bake_steps > 0 and (bilagrid is not None or exp_opt is not None) and not is_object_mode:
+        from colour_bake import bake_colours, photo_scores
+
+        with torch.no_grad():
+            vm_all = torch.stack([apply_pose_delta(viewmats_t[i], delta_rot, delta_trans, i, scene_scale) if pose_opt is not None else viewmats_t[i] for i in range(n_img)])
+        judge_idx = eval_idx or train_idx[:: max(1, len(train_idx) // 8)]
+        old = {k: params[k].detach().clone() for k in ("sh0", "shN")}
+        before = photo_scores(params, gt_all, mask_all, vm_all, Ks_t, judge_idx, args.sh_degree)
+        bake_rep = bake_colours(params, gt_all, mask_all, vm_all, Ks_t, train_idx, ssim, args.sh_degree, min(args.colour_bake_steps, eff_steps))
+        after = photo_scores(params, gt_all, mask_all, vm_all, Ks_t, judge_idx, args.sh_degree)
+        bake_rep.update(before_db=round(float(np.mean(before)), 2), after_db=round(float(np.mean(after)), 2), accepted=bool(np.mean(after) >= np.mean(before)))
+        if not bake_rep["accepted"]:
+            with torch.no_grad():
+                for k, v in old.items():
+                    params[k].copy_(v)
+        print(f"[renk] {'KABUL' if bake_rep['accepted'] else 'GERI ALINDI'}: {bake_rep['before_db']} -> {bake_rep['after_db']} dB ({len(judge_idx)} {'test' if eval_idx else 'egitim'} fotografi)", flush=True)
     ply_path = out / "ODA_3DGS_MODELI.ply"
     n_final = export_ply(params, ply_path)
 
@@ -1432,6 +1449,7 @@ def train(args) -> None:
         "depth_frames": n_depth,
         "exposure_comp": bool(args.exposure_comp and not args.bilagrid),
         "bilagrid": bool(args.bilagrid),
+        "colour_bake": bake_rep,
         "pose_opt": bool(args.pose_opt),
         "pose_rot_max_deg": pose_rot_max_deg,
         "pose_trans_max": pose_trans_max,
@@ -1507,6 +1525,7 @@ def main() -> None:
     ap.add_argument("--mask-candidates", default="", help="find_people.py labels klasoru: el/ayak/kisi adaylari, karari model verir")
     ap.add_argument("--depth-dir", default="", help="Opsiyonel Depth Anything V2 ters-derinlik prior (.npy) klasoru")
     ap.add_argument("--depth-weight", type=float, default=0.05, help="Olcek-bagimsiz derinlik korelasyon kayip agirligi")
+    ap.add_argument("--colour-bake-steps", type=int, default=1200, help="Egitim sonunda sekil dondurulup renkler izgarasiz oturtulur (0 = kapali)")
     ap.add_argument("--exposure-comp", action="store_true", help="Kare bazli pozlama/parlaklik dengeleme (sifir-ortalama kilitli, PLY kararmaz!)")
     ap.add_argument("--absgrad", action="store_true", help="Mutlak gradyan yogunlastirma (detayli kenarlar icin)")
     ap.add_argument("--random-bg", action="store_true", help="Rastgele arka plan rengiyle egit (siyah bosluk/yarim-seffaf karanlik duvarlari onler!)")

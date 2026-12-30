@@ -2,7 +2,7 @@
   {
     "check": "py_compile",
     "ok": true,
-    "detail": "58 Python files"
+    "detail": "59 Python files"
   },
   {
     "check": "colab_notebooks",
