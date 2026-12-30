@@ -1193,7 +1193,7 @@ def train(args) -> None:
         if step % 500 == 0 or step == eff_steps - 1:
             now_t = time.perf_counter()
             dt_blk = max(now_t - t_tick, 1e-6)
-            its = (500.0 / dt_blk) if step > start_step and step % 500 == 0 else (1.0 / dt_blk)
+            its = min(step % 500 or 500, max(1, step - start_step)) / dt_blk  # steps since the last line
             t_tick = now_t
             psnr = -10 * math.log10(max(float(torch.mean((pred.detach() - gt) ** 2)), 1e-10))
             print(
