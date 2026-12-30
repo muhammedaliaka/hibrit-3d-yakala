@@ -16,7 +16,7 @@ import cv2
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path[:0] = [str(ROOT / "hybrid"), str(ROOT / "enhancers")]
+sys.path[:0] = [str(ROOT / "hybrid"), str(ROOT / "enhancers"), str(ROOT / "benchmarks")]
 
 PROPS = ["x", "y", "z", "nx", "ny", "nz", "f_dc_0", "f_dc_1", "f_dc_2", *[f"f_rest_{i}" for i in range(45)],
          "opacity", "scale_0", "scale_1", "scale_2", "rot_0", "rot_1", "rot_2", "rot_3"]
@@ -182,6 +182,18 @@ def run(record, tp: Path) -> None:
     other = {ckpt_recipe(SimpleNamespace(**{**vars(ar), "opacity_reg": 0.01}), ["a", "b"], vm), ckpt_recipe(ar, ["a", "c"], vm), ckpt_recipe(ar, ["a", "b"], moved)}
     assert same == ckpt_recipe(ar, ["a", "b"], [v.copy() for v in vm]) and same not in other and len(other) == 3
     record("v68_old_checkpoint_not_resumed", True, "ayni tarif surer; eski opaklik ayari / baska foto / baska poz sifirdan baslar")
+
+    # A made-up room package loads with all photos and nearly all points, also when every point has the same error value
+    import zipfile
+
+    from make_synthetic_room import build
+    from train_3dgs import load_scene
+
+    made = build(tp / "room.zip", w=240, h=180)
+    zipfile.ZipFile(tp / "room.zip").extractall(tp / "room")
+    images, _, _, vms, _, _, xyz, _, _ = load_scene(tp / "room", 1600)
+    assert len(images) == len(vms) == 36 and len(xyz) >= 0.95 * made["points"] > 1000, (len(images), len(xyz), made)
+    record("v68_synthetic_room_loads", True, f"{len(images)} fotograf, {len(xyz)}/{made['points']} nokta")
 
     # 9) Only the half-written weight file is removed
     snap = tp / "hf" / "hub" / "models--org--m" / "snapshots" / "x"

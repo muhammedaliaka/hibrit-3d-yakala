@@ -165,7 +165,7 @@ def load_scene(root: Path, max_side: int, mask_dir: Path | None = None, depth_di
     errs = np.array([p.error for p in rec.points3D.values()], dtype=np.float32)
     if len(pts) == 0 or len(images) == 0:
         raise RuntimeError(f"Gecersiz COLMAP modeli: {len(images)} kare, {len(pts)} 3D nokta")
-    keep = errs < np.percentile(errs, 98) if len(errs) > 50 else np.ones(len(errs), bool)
+    keep = errs <= np.percentile(errs, 98) if len(errs) > 50 else np.ones(len(errs), bool)
     pts, cols = pts[keep], cols[keep]
 
     centers = np.array([-(M[:3, :3].T @ M[:3, 3]) for M in viewmats])
