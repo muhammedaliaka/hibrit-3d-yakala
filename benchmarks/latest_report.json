@@ -2,7 +2,7 @@
   {
     "check": "py_compile",
     "ok": true,
-    "detail": "55 Python files"
+    "detail": "56 Python files"
   },
   {
     "check": "colab_notebooks",
@@ -353,6 +353,16 @@
     "check": "v68_warm_wall_is_not_a_finger",
     "ok": true,
     "detail": "3B noktasiz leke maskelendi (%13), noktali duvar korundu"
+  },
+  {
+    "check": "v68_people_detector_plus_model",
+    "ok": true,
+    "detail": "el gizli kaldi, askidaki mont geri acildi, hic gorulmeyen yer uydurulmadi"
+  },
+  {
+    "check": "v68_fixed_details_mean_real_object",
+    "ok": true,
+    "detail": "sabit desen 1542 nokta, hareketli desen 0"
   },
   {
     "check": "v68_broken_weights_purged",

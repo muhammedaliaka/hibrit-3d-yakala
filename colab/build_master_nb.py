@@ -116,7 +116,7 @@ if _iz.is_file() and _iz.read_text(encoding='utf-8') != _bu:
         _eski = Path(f"/content/oda_3dgs_out_eski_{int(_iz.stat().st_mtime)}")
         Path('/content/oda_3dgs_out').rename(_eski)
         print(f"📦 Önceki odanın sonucu saklandı: {_eski}")
-    for _d in ('oda_restored', 'oda_depths', 'oda_masks'):
+    for _d in ('oda_restored', 'oda_depths', 'oda_masks', 'oda_people'):
         shutil.rmtree(f'/content/{_d}', ignore_errors=True)
     for _f in ('dense_seeds.ply', 'smart_enhance_preview.jpg', 'depth_preview.jpg', 'multiview_report.json', 'audit_preview.jpg', 'kapi_onizleme.jpg'):
         Path('/content', _f).unlink(missing_ok=True)
@@ -207,6 +207,19 @@ elif AUTO_MASK_HAND:
     MASK_ARG = '--mask-dir /content/oda_masks'
     print("✅ Undistort-senkron el/parmak maskeleri hazır (sıfır duvar kayması, 3000K LED korumalı)!")
 
+# El, ayak, ziyaretçi: hazır bir bulucu yalnızca ADAY gösterir; gerçek eşya mı, el mi olduğuna eğitim sırasında model karar verir.
+PEOPLE_ARG, SEED_MASKS = "", MASK_ARG.replace('--mask-dir', '--masks')
+if RESOLVED_SCENE == "space" and AUTO_MASK_HAND:
+    !pip install -q --no-warn-conflicts transformers pillow
+    _sabit = MASK_ARG.replace('--mask-dir', '--base-masks')
+    !rm -rf /content/oda_people
+    !python /content/hibrit/hybrid/find_people.py "{SYNC_IMGS}" /content/oda_people --sparse "{SYNC_SPARSE}" {_sabit}
+    if Path('/content/oda_people/candidates.json').is_file():
+        PEOPLE_ARG, SEED_MASKS = '--mask-candidates /content/oda_people/labels', '--masks /content/oda_people/keep'
+        print("✅ El/ayak/kişi adayları işaretlendi (son kararı eğitim verecek)!")
+    else:
+        print("⚠️ El/ayak bulucu çalışmadı; yalnızca renk kuralıyla devam ediliyor.")
+
 ALREADY_ENHANCED = (RECON_DIR / 'v3_package_report.json').is_file() or (RECON_DIR / 'smart_enhance_report.json').is_file() or ('V3' in ZIP_PATH.name and (RECON_DIR / 'depths').is_dir())
 if USE_SMART_ENHANCE and ALREADY_ENHANCED and not USE_SR_2X:
     print("⏩ Görseller V3 paketinde zaten SmartEnhance + Çok-Açılı Tutarlılık işleminden geçmiş (çift keskinleştirme atlandı)!")
@@ -258,8 +271,7 @@ if USE_DEPTH_PRIOR and RESOLVED_SCENE == "space":
     else:
         d_src = (TRAIN_DATA / 'images') if (TRAIN_DATA / 'images').is_dir() else SYNC_IMGS
         d_sp = SYNC_SPARSE
-        seed_mask_arg = '--masks /content/oda_masks' if MASK_ARG == '--mask-dir /content/oda_masks' else (f'--masks "{RECON_DIR}/masks"' if (not WAS_UNDISTORTED and (RECON_DIR / 'masks').is_dir()) else '')
-        !python /content/hibrit/hybrid/seed_densify.py --sparse "{d_sp}" --images "{d_src}" --depths /content/oda_depths --out /content/dense_seeds.ply {seed_mask_arg}
+        !python /content/hibrit/hybrid/seed_densify.py --sparse "{d_sp}" --images "{d_src}" --depths /content/oda_depths --out /content/dense_seeds.ply {SEED_MASKS}
         if Path('/content/dense_seeds.ply').is_file():
             SEED_ARG = '--seed-ply /content/dense_seeds.ply'
     print("✅ Derinlik priorları ve yoğun duvar/tavan tohum bulutu hazır!")"""
@@ -364,7 +376,7 @@ W_ARG = f'--weights-json "{W_JSON}"' if W_JSON.is_file() else ""
     --aniso-cap {EFF_ANISO_CAP} \\
     --sh-degree {EFF_SH_DEG} \\
     --eval-every 8 \\
-    {MODE_ARG} {POSE_ARG} {BILA_ARG} {PACK_ARG} {CKPT_ARG} {MASK_ARG} {EFF_DEPTH_ARG} {EFF_SEED_ARG} {ABS_ARG} {BG_ARG} {W_ARG}"""
+    {MODE_ARG} {POSE_ARG} {BILA_ARG} {PACK_ARG} {CKPT_ARG} {MASK_ARG} {PEOPLE_ARG} {EFF_DEPTH_ARG} {EFF_SEED_ARG} {ABS_ARG} {BG_ARG} {W_ARG}"""
     ),
     code(
         """#@title 6) Metrik Ölçek, Eksiklik Analizi, Önizleme ve Temiz .ply İndir
@@ -382,7 +394,9 @@ if not ply.exists():
 
 # Tüm temizlik adımları gerçek kamera açılarından ölçülür; fotoğrafa uyumu düşüren adım kabul edilmez.
 GATE_DATA = TRAIN_DATA if (TRAIN_DATA / 'images').is_dir() and (TRAIN_DATA != RECON_DIR or not WAS_UNDISTORTED) else UNDIST_DIR
-GATE_MASK = '--masks /content/oda_masks' if Path('/content/oda_masks').is_dir() else ''
+# Eğitimin son maskeleri (el/ayak/kişi kararı dahil); yoksa 4. adımın maskeleri
+FINAL_MASKS = f'--masks "{OUT_3DGS}/masks_final"' if (OUT_3DGS / 'masks_final').is_dir() else MASK_ARG.replace('--mask-dir', '--masks')
+GATE_MASK = FINAL_MASKS
 if (OUT_3DGS / 'refined_poses.json').is_file():
     GATE_MASK += f' --poses "{OUT_3DGS}/refined_poses.json"'
 
@@ -441,8 +455,7 @@ if scale_m > 0 and sp_dir.is_dir():
     !python /content/hibrit/hybrid/metric_scale.py --sparse-in "{sp_dir}" --sparse-out "{OUT_3DGS}/sparse_metric" --floor-to-ceiling-m {scale_m} --yup --report "{OUT_3DGS}/metric_scale_report.json"
 
 # Eksik kartları ve dürüst "Taranmamış Alan" etiketleri müze/kitapçık/kat planından ÖNCE hazırlanır ki çıktılarda görünsün
-gap_mask_arg = '--masks /content/oda_masks' if MASK_ARG == '--mask-dir /content/oda_masks' else ''
-!python /content/hibrit/hybrid/visual_gap_cards.py --recon-dir "{RECON_DIR}" --scene-type {RESOLVED_SCENE} --max-cards 6 {gap_mask_arg}
+!python /content/hibrit/hybrid/visual_gap_cards.py --recon-dir "{RECON_DIR}" --scene-type {RESOLVED_SCENE} --max-cards 6 {FINAL_MASKS}
 
 # Otomatik mobil <15MB .splat sıkıştırma + .glb üçgen mesh dışa aktarım (Y-up Three.js/PlayCanvas uyumlu!)
 kompakt_splat = OUT_3DGS / 'ODA_3DGS_KOMPAKT.splat'
@@ -455,8 +468,7 @@ if Path('/content/oda_depths').is_dir():
     if not (d_sp_m / 'cameras.bin').exists() and not (d_sp_m / 'cameras.txt').exists():
         d_sp_m = (TRAIN_DATA / 'sparse' / '0') if (TRAIN_DATA / 'sparse' / '0').is_dir() else (TRAIN_DATA / 'sparse')
     d_img_m = OUT_3DGS / 'undistorted' / 'images' if (OUT_3DGS / 'undistorted' / 'images').is_dir() else (TRAIN_DATA / 'images')
-    tsdf_mask_arg = '--masks /content/oda_masks' if MASK_ARG == '--mask-dir /content/oda_masks' else (f'--masks "{RECON_DIR}/masks"' if (RECON_DIR / 'masks').is_dir() else '')
-    !python /content/hibrit/hybrid/tsdf_mesh.py --sparse "{d_sp_m}" --images "{d_img_m}" --depths /content/oda_depths --out "{OUT_3DGS}/ODA_TSDF_MESH.glb" --floor-to-ceiling-m {scale_m if scale_m > 0 else 2.70} --voxel-res 148 --min-weight 2.0 {tsdf_mask_arg}
+    !python /content/hibrit/hybrid/tsdf_mesh.py --sparse "{d_sp_m}" --images "{d_img_m}" --depths /content/oda_depths --out "{OUT_3DGS}/ODA_TSDF_MESH.glb" --floor-to-ceiling-m {scale_m if scale_m > 0 else 2.70} --voxel-res 148 --min-weight 2.0 {FINAL_MASKS}
     MUZE_H = scale_m if scale_m > 0 else 2.70
     _p_glb = f'--glb "{OUT_3DGS}/ODA_TSDF_MESH.glb" --sparse "{d_sp_m}" --floor-to-ceiling-m {MUZE_H}' if (OUT_3DGS / 'ODA_TSDF_MESH.glb').is_file() else ''
     !python /content/hibrit/hybrid/portal_cap.py --recon-dir "{RECON_DIR}" --mode {PORTAL_MODE} --out "{OUT_3DGS}/unseen_portals.json" {_p_glb}

@@ -219,6 +219,60 @@ def run(record, tp: Path) -> None:
     assert finger > 0.1 and wall == 0.0, (finger, wall)
     record("v68_warm_wall_is_not_a_finger", True, f"3B noktasiz leke maskelendi (%{100 * finger:.0f}), noktali duvar korundu")
 
+    # Hands, feet, visitors: a detector proposes, the model (which saw that spot in other photos only) decides
+    from find_people import find_candidates, judge
+
+    def box(y0, y1, x0, x1):
+        m = np.zeros((300, 400), bool)
+        m[y0:y1, x0:x1] = True
+        return m
+
+    hand, coat, ghost = box(220, 300, 300, 380), box(40, 140, 40, 100), box(180, 290, 60, 200)
+    (tp / "ph").mkdir()
+    cv2.imwrite(str(tp / "ph" / "a.png"), photo)
+    fake = lambda im: [(hand, 0.4, "a hand"), (hand, 0.3, "a finger"), (coat, 0.3, "a person"), (np.ones((300, 400), bool), 0.9, "a person")]  # noqa: E731
+    rep = find_candidates(tp / "ph", tp / "people", None, finder=fake)
+    lab = cv2.imread(str(tp / "people" / "labels" / "a.png"), 0)
+    assert rep["candidates"] == 2 and lab[260, 340] != lab[90, 70] != 0 and lab[10, 390] == 0, rep
+    lab[ghost] = 9
+    err, seen = np.full((300, 400), 0.02), np.ones((300, 400))
+    err[hand], seen[ghost] = 0.2, 0.1  # the model draws a wall where the hand is, the coat correctly, and never saw the last spot
+    v = judge(err, seen, lab, lab == 0)
+    assert v[lab[260, 340]]["hide"] and not v[lab[90, 70]]["hide"] and v[9]["hide"], v
+    # Three cameras in front of a flat wall 2 m away; the mark sits on the same wall spot in all photos (coat) or in one (hand)
+    from find_people import other_photos
+
+    Kc = np.array([[300.0, 0, 200], [0, 300, 150], [0, 0, 1]])
+    cams = np.stack([np.eye(4)] * 4)
+    cams[:, 0, 3] = [0, -0.2, -0.4, 0.3]
+    walls = [np.full((300, 400), 2.0)] * 4
+    spot = [np.roll(box(120, 170, 150, 200), int(round(300 * c[0, 3] / 2)), 1).astype(np.uint8) for c in cams]
+    same = other_photos(0, spot[0] == 1, walls, np.stack([Kc] * 4), cams, spot)
+    once = other_photos(0, spot[0] == 1, walls, np.stack([Kc] * 4), cams, [spot[0], None, None, None])
+    blocked = other_photos(0, spot[0] == 1, [walls[0], *[np.full((300, 400), 0.5)] * 3], np.stack([Kc] * 4), cams, [None] * 4)
+    assert same == (0, 3) and once == (3, 0) and blocked == (0, 0), (same, once, blocked)
+    record("v68_people_detector_plus_model", True, "el gizli kaldi, askidaki mont geri acildi, hic gorulmeyen yer uydurulmadi")
+
+    # Details that stay at one 3D place in three photos = real object; a thing that moves between the photos = not
+    from find_people import FixedDetails
+
+    sheet = cv2.resize(np.random.default_rng(3).integers(0, 255, (60, 60, 3), np.uint8), (240, 240), interpolation=cv2.INTER_CUBIC)
+    fx = tp / "fx"
+    fx.mkdir()
+    fd = FixedDetails(fx, None)
+    fd.sift = cv2.SIFT_create(nfeatures=4000, contrastThreshold=0.008)
+    for q, shift in enumerate((0, -30, -60, 45)):  # the wall moves with the camera, the hand does what it likes
+        view = np.full((600, 800, 3), 128, np.uint8)
+        view[60:300, 300 + shift : 540 + shift] = sheet
+        view[330 + 60 * (q % 3) : 570 + 60 * (q % 3) - 60 * (q % 3), 100 + 90 * q : 340 + 90 * q] = sheet[::-1][: 240 - 60 * (q % 3)]
+        cv2.imwrite(str(fx / f"{q}.png"), view)
+        fd.cams[f"{q}.png"] = (np.array([[600.0, 0, 400], [0, 600, 300], [0, 0, 1]]), 800, np.c_[np.eye(3), [shift / 300, 0, 0]], {1})
+    m_wall, m_hand = np.zeros((600, 800), bool), np.zeros((600, 800), bool)
+    m_wall[60:300, 300:540], m_hand[330:570, 100:340] = True, True
+    n_wall, n_hand = fd.count("0.png", m_wall), fd.count("0.png", m_hand)
+    assert n_wall > 50 and n_hand < 4, (n_wall, n_hand)
+    record("v68_fixed_details_mean_real_object", True, f"sabit desen {n_wall} nokta, hareketli desen {n_hand}")
+
     # 9) Only the half-written weight file is removed
     snap = tp / "hf" / "hub" / "models--org--m" / "snapshots" / "x"
     snap.mkdir(parents=True)

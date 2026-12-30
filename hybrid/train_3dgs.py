@@ -887,25 +887,34 @@ def train(args) -> None:
                 mask_all[i] = torch.from_numpy(masks[i]).to(device)
 
     def _judge_candidates(gts, Ks_cur) -> dict:
-        from find_people import judge
+        from find_people import judge, other_photos
 
-        res = {}
+        res, dmaps, vms = {}, [], []
+        labs = [cv2.resize(c, gts[i].shape[1::-1], interpolation=cv2.INTER_NEAREST) if c is not None else None for i, c in enumerate(cand_labels)]
         with torch.no_grad():
-            for i, lab in enumerate(cand_labels):
-                if lab is None:
-                    continue
+            for i, lab in enumerate(labs):
                 g = gts[i].float() / 255.0
                 hh, ww = g.shape[:2]
                 vm = apply_pose_delta(viewmats_t[i], delta_rot, delta_trans, i, scene_scale) if pose_opt is not None else viewmats_t[i]
                 r, a, _ = rasterization(
                     means=params["means"], quats=params["quats"], scales=torch.exp(params["scales"]), opacities=torch.sigmoid(params["opacities"]),
-                    colors=params["sh0"], viewmats=vm[None], Ks=Ks_cur[i : i + 1], width=ww, height=hh, sh_degree=0, packed=False, near_plane=0.05,
+                    colors=params["sh0"], viewmats=vm[None], Ks=Ks_cur[i : i + 1], width=ww, height=hh, sh_degree=0, packed=False, near_plane=0.05, render_mode="RGB+ED",
                 )
+                dmaps.append(r[0, ..., 3].cpu().numpy())
+                vms.append(vm.cpu().numpy())
+                if lab is None:
+                    continue
                 r = r[0, ..., :3]
                 keep = torch.from_numpy(cv2.resize(masks[i], (ww, hh), interpolation=cv2.INTER_NEAREST)).to(device) > 0
                 gain = ((r * g)[keep].sum(0) / (r * r)[keep].sum(0).clamp_min(1e-6)).clamp(0.7, 1.4)
                 err = torch.nn.functional.avg_pool2d((r * gain - g).abs().mean(-1)[None, None], 9, 1, 4)[0, 0]
-                res[names[i]] = judge(err.cpu().numpy(), a[0, ..., 0].cpu().numpy(), cv2.resize(lab, (ww, hh), interpolation=cv2.INTER_NEAREST), keep.cpu().numpy())
+                res[names[i]] = judge(err.cpu().numpy(), a[0, ..., 0].cpu().numpy(), lab, keep.cpu().numpy())
+        K_np = Ks_cur.cpu().numpy()
+        for i, nm in enumerate(names):
+            for k, v in res.get(nm, {}).items():
+                v["free"], v["marked"] = other_photos(i, labs[i] == k, dmaps, K_np, vms, labs)
+                if v["hide"] and v["seen"] >= 0.5 and v["free"] < 2 <= v["marked"]:
+                    v["hide"] = False  # marked at the same spot in every photo: a fixed object the model had no chance to learn
         flat = [v["hide"] for d in res.values() for v in d.values()]
         (out / "candidate_verdict.json").write_text(json.dumps(res, indent=1), encoding="utf-8")
         print(f"[aday] karar: {sum(flat)} el/ayak/kisi gizli kaldi, {len(flat) - sum(flat)} gercek esya geri acildi", flush=True)
@@ -1270,6 +1279,11 @@ def train(args) -> None:
     # Clean-up: nothing is deleted unless the photos, seen from the real cameras, stay as good as before.
     #   A) drop the tail of Gaussians that together carry <0.2% of the visible picture (measured, not guessed)
     #   B) near-camera floaters + detached islands, kept only when no wall disappears with them
+    if any(c is not None for c in cand_labels):
+        (out / "masks_final").mkdir(exist_ok=True)
+        for i, nm in enumerate(names):  # the same final masks for the quality gate, the mesh and the missing-area cards
+            fm = masks[i] if masks[i] is not None else np.ones(images[i].shape[:2], np.uint8)
+            cv2.imwrite(str(out / "masks_final" / f"{Path(nm).stem}.png"), (fm > 0).astype(np.uint8) * 255)
     clean_ply_path = out / "ODA_3DGS_TEMIZ.ply"
     prune_stats = None
     refined = {}

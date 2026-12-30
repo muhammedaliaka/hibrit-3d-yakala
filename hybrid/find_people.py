@@ -6,7 +6,9 @@ A detector alone is not trusted: on the real corridor it also marks a hanging co
      that spot in the *other* photos: can you draw what this photo shows here?
        yes -> it is a real object (coat, statue, portrait): shown again
        no  -> it was there in this photo only (hand, foot, visitor): stays hidden
-Marks holding triangulated 3D points are real objects from the start and are not even candidates.
+       cannot know, because the mark covers the same spot in the other photos too -> a fixed object: shown again
+Marks whose details stay at one 3D place in three photos (`FixedDetails`) are real objects from the start and are
+not even candidates. Measured on the corridor: waste bin 31-62 such details, slippers 9-25, hands and feet 0-3.
 
 Output: <out>/labels/<stem>.png (0 = nothing, 1..n = candidate id), <out>/keep/<stem>.png (255 = safe to use),
 <out>/candidates.json, <out>/preview.jpg
@@ -25,6 +27,82 @@ import numpy as np
 from mask_occluders import is_real_surface, load_point_positions
 
 PROMPT = "a hand. a finger. an arm. a foot. a sock. a leg. trousers. a person."
+
+
+class FixedDetails:
+    """Counts picture details that three photos place at the same 3D point: an object does that, a moving hand cannot."""
+
+    def __init__(self, img_dir: Path, sparse_dir: Path | None, long_side: int = 1200, n_neighbours: int = 8):
+        self.dir, self.side, self.nn, self.cams, self.feats = Path(img_dir), long_side, n_neighbours, {}, {}
+        if sparse_dir is None or not Path(sparse_dir).is_dir():
+            return
+        import pycolmap as pc
+
+        rec = pc.Reconstruction(str(sparse_dir))
+        for i in rec.reg_image_ids():
+            im = rec.image(i)
+            cam = rec.camera(im.camera_id)
+            if "PINHOLE" not in str(cam.model).upper():
+                self.cams = {}
+                return
+            M = (im.cam_from_world() if callable(im.cam_from_world) else im.cam_from_world).matrix()
+            self.cams[im.name] = (np.array(cam.calibration_matrix()), cam.width, np.asarray(M), {p.point3D_id for p in im.points2D if p.has_point3D()})
+        self.sift = cv2.SIFT_create(nfeatures=10000, contrastThreshold=0.008, edgeThreshold=20)
+
+    def _feat(self, name: str):
+        if name not in self.feats:
+            K, cw, _, _ = self.cams[name]
+            g = cv2.imread(str(self.dir / name), cv2.IMREAD_GRAYSCALE)
+            p, d, K = np.zeros((0, 2)), np.zeros((0, 128), np.float32), K.copy()
+            if g is not None:
+                f = min(1.0, self.side / max(g.shape))
+                g = cv2.createCLAHE(3, (8, 8)).apply(cv2.resize(g, None, fx=f, fy=f, interpolation=cv2.INTER_AREA))
+                K[:2] *= g.shape[1] / cw
+                kp, dd = self.sift.detectAndCompute(g, None)
+                if dd is not None:
+                    p, d = np.array([k.pt for k in kp]), np.sqrt(dd / np.maximum(dd.sum(1, keepdims=True), 1e-6)).astype(np.float32)
+            self.feats[name] = (p, d, K)
+        return self.feats[name]
+
+    def count(self, name: str, mask: np.ndarray) -> int:
+        """`mask`: bool outline at this class' picture size."""
+        if name not in self.cams:
+            return 0
+        p, d, K = self._feat(name)
+        _, _, M, seen = self.cams[name]
+        if len(p) == 0:
+            return 0
+        inner = cv2.erode(mask.astype(np.uint8), np.ones((9, 9), np.uint8))  # a detail on the outline may belong to the wall behind
+        inside = np.flatnonzero(inner[np.clip(p[:, 1].astype(int), 0, mask.shape[0] - 1), np.clip(p[:, 0].astype(int), 0, mask.shape[1] - 1)])
+        if len(inside) < 6:
+            return 0
+        inside = inside[:: max(1, len(inside) // 1500)]
+        P, D, rows = p[inside], d[inside], np.arange(len(inside))
+        ray = np.c_[(P - K[[0, 1], [2, 2]]) / K[[0, 1], [0, 1]], np.ones(len(P))]
+        depth = []
+        for other in sorted((n for n in self.cams if n != name), key=lambda n: -len(self.cams[n][3] & seen))[: self.nn]:
+            p2, d2, K2 = self._feat(other)
+            M2 = self.cams[other][2]
+            R = M2[:, :3] @ M[:, :3].T
+            t = M2[:, 3] - R @ M[:, 3]
+            if len(p2) < 2 or np.linalg.norm(t) < 1e-6:
+                continue
+            E = np.array([[0, -t[2], t[1]], [t[2], 0, -t[0]], [-t[1], t[0], 0]]) @ R
+            line = ray @ E.T @ np.linalg.inv(K2)
+            line /= np.linalg.norm(line[:, :2], axis=1, keepdims=True) + 1e-12
+            sim = D @ d2.T
+            sim[np.abs(line @ np.c_[p2, np.ones(len(p2))].T) > 2.0] = -1  # the match must lie on the line the camera positions allow
+            j = sim.argmax(1)
+            ok = (sim[rows, j] > 0.86) & ((d2[j] @ d.T).argmax(1) == inside)
+            x2 = np.c_[(p2[j] - K2[[0, 1], [2, 2]]) / K2[[0, 1], [0, 1]], np.ones(len(P))]
+            A, B = np.cross(x2, ray @ R.T), -np.cross(x2, np.tile(t, (len(P), 1)))
+            z = (A * B).sum(1) / np.maximum((A * A).sum(1), 1e-12)
+            depth.append(np.where(ok & (z > 0), np.log(np.maximum(z, 1e-9)), np.nan))
+        if len(depth) < 2:
+            return 0
+        Z = np.stack(depth, 1)
+        near = np.abs(Z[:, :, None] - Z[:, None, :]) < 0.08  # two other photos agree on the distance within 8%
+        return int((near.sum(2).max(1) >= 2).sum())
 
 
 class PersonFinder:
@@ -68,7 +146,7 @@ class PersonFinder:
         return [(ms[j][best[j]].astype(bool), float(s[j]), lab[j]) for j in range(len(b))]
 
 
-def label_map(shape: tuple[int, int], found: list[tuple[np.ndarray, float, str]], pts: np.ndarray | None, min_area: float = 0.0008, max_area: float = 0.45) -> tuple[np.ndarray, list[dict]]:
+def label_map(shape: tuple[int, int], found: list[tuple[np.ndarray, float, str]], pts: np.ndarray | None, min_area: float = 0.0008, max_area: float = 0.45, fixed=None, min_fixed: int = 4) -> tuple[np.ndarray, list[dict]]:
     """Merge outlines into one id map. Duplicates, giants, specks and spots holding 3D points are dropped."""
     lab, info, kept = np.zeros(shape, np.uint8), [], []
     grow = np.ones((max(3, shape[1] // 120) | 1,) * 2, np.uint8)  # SAM outlines end a little inside the blurry edge of a finger
@@ -78,6 +156,8 @@ def label_map(shape: tuple[int, int], found: list[tuple[np.ndarray, float, str]]
             continue
         if any((m & k).sum() > 0.7 * (m | k).sum() for k, _, _ in kept):
             continue
+        if fixed is not None and fixed(m) >= min_fixed:
+            continue
         kept.append((m, s, name))
     for m, s, name in sorted(kept, key=lambda k: -k[0].sum())[:250]:  # small ones on top of large ones
         i = len(info) + 1
@@ -86,7 +166,7 @@ def label_map(shape: tuple[int, int], found: list[tuple[np.ndarray, float, str]]
     return lab, info
 
 
-def judge(err: np.ndarray, alpha: np.ndarray, lab: np.ndarray, keep: np.ndarray, rel: float = 2.0, floor: float = 0.035) -> dict[int, dict]:
+def judge(err: np.ndarray, alpha: np.ndarray, lab: np.ndarray, keep: np.ndarray, rel: float = 2.0, floor: float = 0.06) -> dict[int, dict]:
     """Decide every candidate of one photo. `err`: |model - photo| per pixel, from a model that never saw these spots here.
 
     hide = the other photos show something else there, or never saw the spot at all (then nothing may be invented).
@@ -100,11 +180,39 @@ def judge(err: np.ndarray, alpha: np.ndarray, lab: np.ndarray, keep: np.ndarray,
     return out
 
 
-def find_candidates(img_dir: Path, out_dir: Path, sparse_dir: Path | None = None, max_side: int = 1200, finder=None) -> dict:
+def other_photos(i: int, m: np.ndarray, depths: list, Ks: np.ndarray, w2cs: np.ndarray, labs: list) -> tuple[int, int]:
+    """How many other photos see the spot under mark `m` of photo i: (without a mark there, with a mark there).
+
+    `labs[j]` is a label map or None (no marks), all at the size of `depths[j]`.
+    """
+    ys, xs = np.nonzero(m)
+    pick = np.linspace(0, len(ys) - 1, min(400, len(ys))).astype(int)
+    ys, xs = ys[pick], xs[pick]
+    z = depths[i][ys, xs]
+    world = (np.linalg.inv(Ks[i]) @ np.stack([(xs + 0.5) * z, (ys + 0.5) * z, z]) - w2cs[i][:3, 3:4]).T @ w2cs[i][:3, :3]
+    free = marked = 0
+    for j, dj in enumerate(depths):
+        if j == i:
+            continue
+        cam = world @ w2cs[j][:3, :3].T + w2cs[j][:3, 3]
+        uv = cam @ Ks[j].T
+        zc = np.maximum(cam[:, 2], 1e-6)
+        u, v = np.floor(uv[:, 0] / zc).astype(np.int64), np.floor(uv[:, 1] / zc).astype(np.int64)
+        ok = (cam[:, 2] > 0.05) & (u >= 0) & (u < dj.shape[1]) & (v >= 0) & (v < dj.shape[0])
+        ok[ok] = np.abs(dj[v[ok], u[ok]] - cam[ok, 2]) < 0.1 * cam[ok, 2]  # something else in front: this photo does not see it
+        if ok.sum() < 0.5 * len(z):
+            continue
+        covered = 0.0 if labs[j] is None else float((labs[j][v[ok], u[ok]] > 0).mean())
+        free, marked = free + (covered < 0.5), marked + (covered >= 0.5)
+    return free, marked
+
+
+def find_candidates(img_dir: Path, out_dir: Path, sparse_dir: Path | None = None, max_side: int = 1200, finder=None, base_masks: Path | None = None) -> dict:
     paths = sorted(p for p in Path(img_dir).iterdir() if p.suffix.lower() in {".jpg", ".jpeg", ".png"})
     for d in ("labels", "keep"):
         (out_dir / d).mkdir(parents=True, exist_ok=True)
     pts = load_point_positions(sparse_dir)
+    fixed = FixedDetails(img_dir, sparse_dir, max_side)
     finder = finder or PersonFinder()
     photos, tiles = {}, []
     for p in paths:
@@ -113,9 +221,13 @@ def find_candidates(img_dir: Path, out_dir: Path, sparse_dir: Path | None = None
             continue
         f = min(1.0, max_side / max(im.shape[:2]))
         im = cv2.resize(im, None, fx=f, fy=f, interpolation=cv2.INTER_AREA) if f < 1 else im
-        lab, info = label_map(im.shape[:2], finder(im), pts.get(p.name))
+        lab, info = label_map(im.shape[:2], finder(im), pts.get(p.name), fixed=(lambda m, n=p.name: fixed.count(n, m)) if fixed.cams else None)
         cv2.imwrite(str(out_dir / "labels" / f"{p.stem}.png"), lab)
-        cv2.imwrite(str(out_dir / "keep" / f"{p.stem}.png"), np.where(lab > 0, 0, 255).astype(np.uint8))
+        keep = lab == 0
+        base = cv2.imread(str(Path(base_masks) / f"{p.stem}.png"), cv2.IMREAD_GRAYSCALE) if base_masks is not None else None
+        if base is not None:
+            keep &= cv2.resize(base, keep.shape[::-1], interpolation=cv2.INTER_NEAREST) > 127
+        cv2.imwrite(str(out_dir / "keep" / f"{p.stem}.png"), keep.astype(np.uint8) * 255)
         if info:
             photos[p.name] = info
             vis = im.copy()
@@ -136,8 +248,9 @@ def main() -> None:
     ap.add_argument("out_dir", type=Path)
     ap.add_argument("--sparse", type=Path, default=None)
     ap.add_argument("--max-side", type=int, default=1200)
+    ap.add_argument("--base-masks", type=Path, default=None, help="Kesin maskeler (mask_occluders.py); keep klasorune de islenir")
     a = ap.parse_args()
-    rep = find_candidates(a.img_dir, a.out_dir, a.sparse, a.max_side)
+    rep = find_candidates(a.img_dir, a.out_dir, a.sparse, a.max_side, base_masks=a.base_masks)
     print(json.dumps({k: v for k, v in rep.items() if k != "photos"}, indent=2))
 
 
