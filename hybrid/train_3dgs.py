@@ -1376,6 +1376,33 @@ def train(args) -> None:
                 side = np.concatenate([images[i], prev], axis=1)
                 cv2.imwrite(str(out / "onizleme_gercek_vs_3dgs.jpg"), cv2.cvtColor(side, cv2.COLOR_RGB2BGR))
 
+    # Fair score for the held-out photos: training refined the camera of every other photo, so theirs is refined here too
+    # (the model itself stays fixed), exposure is matched, and hands/feet found in the photo are left out.
+    test_fair = []
+    for i in eval_idx if pose_opt is not None else []:
+        gt = gt_all[i].float() / 255.0
+        keep = mask_all[i] > 0 if mask_all[i] is not None else torch.ones(gt.shape[:2], dtype=torch.bool, device=device)
+        base = apply_pose_delta(viewmats_t[i], delta_rot, delta_trans, i, scene_scale).detach()
+        d_ev = torch.zeros((2, 3), device=device, requires_grad=True)
+        opt_ev = torch.optim.Adam([d_ev], lr=0.03)
+        best = 0.0
+        for it in range(81):
+            opt_ev.param_groups[0]["lr"] = 0.03 * (1.0 - it / 90.0)
+            # apply_pose_delta removes the average over all photos: a mirrored second row keeps that average at zero
+            vm_ev = apply_pose_delta(base, torch.stack([d_ev[0], -d_ev[0]]), torch.stack([d_ev[1], -d_ev[1]]), 0, scene_scale)[None]
+            r, _, _ = rasterization(
+                means=params["means"].detach(), quats=params["quats"].detach(), scales=sc_exp, opacities=opac_sig, colors=colors,
+                viewmats=vm_ev, Ks=Ks_t[i : i + 1], width=gt.shape[1], height=gt.shape[0], sh_degree=args.sh_degree, packed=False, near_plane=0.05,
+            )
+            p, g = r[0, ..., :3][keep], gt[keep]
+            gn = ((p * g).sum(0) / (p * p).sum(0).clamp_min(1e-6)).clamp(0.8, 1.25).detach()
+            best = max(best, -10 * math.log10(max(float((((p * gn).clamp(0, 1) - g) ** 2).mean()), 1e-10)))
+            if it < 80:
+                opt_ev.zero_grad()
+                (p * gn - g).abs().mean().backward()
+                opt_ev.step()
+        test_fair.append(best)
+
     pose_rot_max_deg = None
     pose_trans_max = None
     if delta_rot is not None and delta_trans is not None:
@@ -1415,6 +1442,8 @@ def train(args) -> None:
         "test_psnr_db": round(float(np.mean(test_psnrs)), 2) if test_psnrs else None,
         "test_ssim": round(float(np.mean(test_ssims)), 4) if test_ssims else None,
         "test_psnr_exposure_fit_db": round(float(np.mean(test_fit)), 2) if test_fit else None,
+        "test_psnr_fair_db": round(float(np.mean(test_fair)), 2) if test_fair else None,
+        "test_psnr_fair_each": dict(zip([names[i] for i in eval_idx], [round(v, 2) for v in test_fair])),
         "clean_psnr_db": prune_stats["shipped_eval"]["psnr_db"] if prune_stats else None,
         "clean_hole_pct": prune_stats["shipped_eval"]["hole_pct"] if prune_stats else None,
         "opacity_p50": round(float(opac_sig.median()), 3),
