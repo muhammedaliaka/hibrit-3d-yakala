@@ -72,6 +72,7 @@
 | `v68_finer_training_photos` | ✅ | 160x120 -> 240x180, kamera ve noktalar ayni oranda |
 | `v68_old_checkpoint_not_resumed` | ✅ | ayni tarif surer; eski opaklik ayari / baska foto / baska poz sifirdan baslar |
 | `v68_synthetic_room_loads` | ✅ | 36 fotograf, 3861/3861 nokta |
+| `v68_warm_wall_is_not_a_finger` | ✅ | 3B noktasiz leke maskelendi (%13), noktali duvar korundu |
 | `v68_broken_weights_purged` | ✅ | 2 bozuk silindi, 1 saglam korundu |
 
 ## Yerel Gerçek Veri Sonuçları

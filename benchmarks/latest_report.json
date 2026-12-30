@@ -350,6 +350,11 @@
     "detail": "36 fotograf, 3861/3861 nokta"
   },
   {
+    "check": "v68_warm_wall_is_not_a_finger",
+    "ok": true,
+    "detail": "3B noktasiz leke maskelendi (%13), noktali duvar korundu"
+  },
+  {
     "check": "v68_broken_weights_purged",
     "ok": true,
     "detail": "2 bozuk silindi, 1 saglam korundu"

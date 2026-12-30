@@ -61,7 +61,36 @@ def detect_persistent_bottom_band(paths: list[Path], ref_h: int, ref_w: int, max
     return safe_px, t_std
 
 
-def build_per_frame_mask(bgr: np.ndarray, bottom_band_px: int, skin_blur_guard: bool = True) -> np.ndarray:
+def load_point_positions(sparse_dir: Path | None) -> dict[str, np.ndarray]:
+    """`{image name: Nx2 positions (0..1) of its triangulated points}`, or {} when there is no readable model."""
+    if sparse_dir is None or not Path(sparse_dir).is_dir():
+        return {}
+    try:
+        import pycolmap as pc
+
+        rec = pc.Reconstruction(str(sparse_dir))
+        out = {}
+        for i in rec.reg_image_ids():
+            im = rec.image(i)
+            cam = rec.camera(im.camera_id)
+            xy = np.array([p.xy for p in im.points2D if p.has_point3D()], dtype=np.float64).reshape(-1, 2)
+            out[im.name] = np.clip(xy / [cam.width, cam.height], 0.0, 1.0 - 1e-9)
+        return out
+    except Exception as exc:
+        print(f"[maske] 3B noktalar okunamadi, yalniz renk/bulaniklik kullaniliyor: {exc}")
+        return {}
+
+
+def is_real_surface(region: np.ndarray, pts: np.ndarray | None) -> bool:
+    """A finger on the lens never gives triangulated 3D points (0 on every real finger so far); a warm wall does."""
+    if pts is None or len(pts) == 0:
+        return False
+    h, w = region.shape
+    inside = int((region[(pts[:, 1] * h).astype(int), (pts[:, 0] * w).astype(int)] > 0).sum())
+    return inside >= max(6.0, 0.1 * len(pts) * float((region > 0).mean()))
+
+
+def build_per_frame_mask(bgr: np.ndarray, bottom_band_px: int, skin_blur_guard: bool = True, pts: np.ndarray | None = None) -> np.ndarray:
     """Returns uint8 mask (255=keep, 0=mask out) for one frame."""
     h, w = bgr.shape[:2]
     mask = np.full((h, w), 255, dtype=np.uint8)
@@ -99,12 +128,14 @@ def build_per_frame_mask(bgr: np.ndarray, bottom_band_px: int, skin_blur_guard: 
             is_wall_slab = (bw >= roi_w * 0.80) and (area >= roi_area * 0.40)
             if touches_bottom and not is_wall_slab and (roi_area * 0.03 <= area <= roi_area * 0.55):
                 arm = (labels == lbl).astype(np.uint8) * 255
+                if pts is not None and is_real_surface(np.vstack([np.zeros((y0, w), np.uint8), arm]), pts):
+                    continue
                 arm = cv2.dilate(arm, np.ones((11, 11), np.uint8))
                 mask[y0:, :][arm > 0] = 0
     return mask
 
 
-def generate_masks(img_dir: Path, out_dir: Path, force_bottom_pct: float = 0.0) -> dict:
+def generate_masks(img_dir: Path, out_dir: Path, force_bottom_pct: float = 0.0, sparse_dir: Path | None = None) -> dict:
     paths = sorted(p for p in img_dir.iterdir() if p.suffix.lower() in {".jpg", ".jpeg", ".png"})
     if not paths:
         raise FileNotFoundError(f"Gorsel bulunamadi: {img_dir}")
@@ -113,6 +144,7 @@ def generate_masks(img_dir: Path, out_dir: Path, force_bottom_pct: float = 0.0) 
     if first is None:
         raise RuntimeError(f"Okunabilir gorsel bulunamadi: {img_dir}")
     h, w = first.shape[:2]
+    points = load_point_positions(sparse_dir)
 
     if force_bottom_pct > 0:
         band_pct = min(0.30, force_bottom_pct / 100.0)
@@ -120,6 +152,11 @@ def generate_masks(img_dir: Path, out_dir: Path, force_bottom_pct: float = 0.0) 
     else:
         band_px, _ = detect_persistent_bottom_band(paths, h, w, max_pct=0.20)
         band_pct = band_px / max(1, h)
+        if band_px and points:
+            strip = np.zeros((h, w), np.uint8)
+            strip[h - band_px :] = 255
+            if np.mean([is_real_surface(strip, q) for q in points.values()]) > 0.5:
+                band_pct = 0.0  # 3D points in the strip: it is the floor, not something stuck to the lens
         method = "temporal_persistence_auto"
 
     masked_pcts = []
@@ -134,7 +171,7 @@ def generate_masks(img_dir: Path, out_dir: Path, force_bottom_pct: float = 0.0) 
         processed += 1
         im_h = im.shape[0]
         local_band_px = int(im_h * band_pct)
-        m = build_per_frame_mask(im, local_band_px, skin_blur_guard=True)
+        m = build_per_frame_mask(im, local_band_px, skin_blur_guard=True, pts=points.get(p.name))
         cv2.imwrite(str(out_dir / f"{p.stem}.png"), m)
         mp = 100.0 * (1.0 - float((m > 0).mean()))
         masked_pcts.append(mp)
@@ -155,6 +192,7 @@ def generate_masks(img_dir: Path, out_dir: Path, force_bottom_pct: float = 0.0) 
         "frames": processed,
         "image_size": [w, h],
         "method": method,
+        "checked_with_3d_points": bool(points),
         "persistent_bottom_band_px": int(h * band_pct),
         "persistent_bottom_band_pct": round(100.0 * band_pct, 2),
         "avg_masked_pct": round(float(np.mean(masked_pcts)), 2) if masked_pcts else 0.0,
@@ -170,8 +208,9 @@ def main() -> None:
     ap.add_argument("img_dir", type=Path)
     ap.add_argument("out_dir", type=Path)
     ap.add_argument("--bottom-pct", type=float, default=0.0, help="Sabit alt kenar maske yuzdesi (0=otomatik)")
+    ap.add_argument("--sparse", type=Path, default=None, help="Ayni fotograflarin COLMAP modeli: 3B noktali duvar/zemin parmak sayilmaz")
     args = ap.parse_args()
-    print(json.dumps(generate_masks(args.img_dir.resolve(), args.out_dir.resolve(), args.bottom_pct), indent=2))
+    print(json.dumps(generate_masks(args.img_dir.resolve(), args.out_dir.resolve(), args.bottom_pct, args.sparse), indent=2))
 
 
 if __name__ == "__main__":

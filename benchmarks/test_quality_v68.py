@@ -206,6 +206,19 @@ def run(record, tp: Path) -> None:
     assert len(images) == len(vms) == 36 and len(xyz) >= 0.95 * made["points"] > 1000, (len(images), len(xyz), made)
     record("v68_synthetic_room_loads", True, f"{len(images)} fotograf, {len(xyz)}/{made['points']} nokta")
 
+    # A warm blurry patch at the bottom edge is a finger only when it holds no triangulated 3D points
+    from mask_occluders import build_per_frame_mask
+
+    photo = np.full((300, 400, 3), 120, np.uint8)
+    photo[200:, 120:260] = (110, 135, 190)  # skin-like colour (BGR)
+    gy, gx = np.mgrid[0.05:0.95:12j, 0.05:0.95:16j]
+    grid = np.c_[gx.ravel(), gy.ravel()]
+    on_patch = (grid[:, 0] > 0.29) & (grid[:, 0] < 0.66) & (grid[:, 1] > 0.65)
+    finger = float((build_per_frame_mask(photo, 0, pts=grid[~on_patch]) == 0).mean())
+    wall = float((build_per_frame_mask(photo, 0, pts=grid) == 0).mean())
+    assert finger > 0.1 and wall == 0.0, (finger, wall)
+    record("v68_warm_wall_is_not_a_finger", True, f"3B noktasiz leke maskelendi (%{100 * finger:.0f}), noktali duvar korundu")
+
     # 9) Only the half-written weight file is removed
     snap = tp / "hf" / "hub" / "models--org--m" / "snapshots" / "x"
     snap.mkdir(parents=True)

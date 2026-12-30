@@ -203,7 +203,7 @@ elif (not WAS_UNDISTORTED) and (RECON_DIR / 'masks').is_dir() and any((RECON_DIR
     print(f"✅ PINHOLE hazır el/parmak maskeleri bulundu ({len(list((RECON_DIR/'masks').glob('*.png')))} kare)!")
 elif AUTO_MASK_HAND:
     !rm -rf /content/oda_masks
-    !python /content/hibrit/hybrid/mask_occluders.py "{SYNC_IMGS}" /content/oda_masks
+    !python /content/hibrit/hybrid/mask_occluders.py "{SYNC_IMGS}" /content/oda_masks --sparse "{SYNC_SPARSE}"
     MASK_ARG = '--mask-dir /content/oda_masks'
     print("✅ Undistort-senkron el/parmak maskeleri hazır (sıfır duvar kayması, 3000K LED korumalı)!")
 
