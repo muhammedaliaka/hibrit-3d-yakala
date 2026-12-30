@@ -40,7 +40,7 @@ Bu **tek dosya** her iki paketi de **otomatik tanır**:
 > *Eski `huggingface-hub`, `datasets`, `viser`, `fused-bilagrid`, `simple_trainer.py`, `basicsr` çakışmalarının tamamı temizlendi.*"""
     ),
     code(
-        """#@title 1) GPU Kontrolü ve Temiz Kurulum (~1 dk, sıfır çakışma)
+        """#@title 1) GPU Kontrolü ve Temiz Kurulum (ilk seferde derleme: T4 ~15 dk)
 import os, sys, shutil, glob, json, zipfile, subprocess
 from pathlib import Path
 import torch
@@ -60,7 +60,9 @@ else:
 # Yalnızca gerekli paketler — huggingface_hub / datasets / viser / fused-bilagrid / basicsr YOK!
 !pip install -q --no-warn-conflicts gsplat pycolmap opencv-python-headless einops plyfile
 import gsplat, pycolmap, cv2
-print(f"✅ Hazır! gsplat={gsplat.__version__} | pycolmap={pycolmap.__version__} | OpenCV={cv2.__version__}")"""
+print(f"✅ Hazır! gsplat={gsplat.__version__} | pycolmap={pycolmap.__version__} | OpenCV={cv2.__version__}")
+print("⏳ gsplat bu ekran kartı için derleniyor: oturumda bir kez olur, T4'te yaklaşık 15 dk sürer. Takılmadı, bekle.")
+!python -c 'from gsplat.cuda._backend import _C; print("✅ gsplat derlemesi tamam")'"""
     ),
     code(
         """#@title 2) ZIP Dosyanı Seç (Drive varsa otomatik bulur, yoksa "Dosya Seç" açar)
@@ -106,6 +108,19 @@ else:
 
 with zipfile.ZipFile(ZIP_PATH, 'r') as zf:
     zf.extractall(RAW)
+
+# Aynı oturumda başka bir oda işlendiyse dosyaları karışmasın: eski sonuç kenara alınır, ara dosyalar silinir
+_iz, _bu = Path('/content/.son_zip'), f"{ZIP_PATH.name}|{ZIP_PATH.stat().st_size}"
+if _iz.is_file() and _iz.read_text(encoding='utf-8') != _bu:
+    if Path('/content/oda_3dgs_out').is_dir():
+        _eski = Path(f"/content/oda_3dgs_out_eski_{int(_iz.stat().st_mtime)}")
+        Path('/content/oda_3dgs_out').rename(_eski)
+        print(f"📦 Önceki odanın sonucu saklandı: {_eski}")
+    for _d in ('oda_restored', 'oda_depths', 'oda_masks'):
+        shutil.rmtree(f'/content/{_d}', ignore_errors=True)
+    for _f in ('dense_seeds.ply', 'smart_enhance_preview.jpg', 'depth_preview.jpg', 'multiview_report.json', 'audit_preview.jpg', 'kapi_onizleme.jpg'):
+        Path('/content', _f).unlink(missing_ok=True)
+_iz.write_text(_bu, encoding='utf-8')
 
 HAS_SPARSE = (
     ((RAW / 'sparse' / '0' / 'cameras.bin').exists() or (RAW / 'sparse' / '0' / 'cameras.txt').exists())

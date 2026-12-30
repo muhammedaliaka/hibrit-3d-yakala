@@ -1054,30 +1054,17 @@ def train(args) -> None:
                 far_plane=1e10,
                 render_mode="RGB+ED" if need_ed else "RGB",
             )
-            if bg_t is not None:
-                r_kw["backgrounds"] = bg_t
             try:
                 renders, alphas, info = rasterization(**r_kw)
             except Exception as exc:
-                if use_packed and step == start_step:
-                    if need_ed and bg_t is not None and "[1, 4]" in str(exc):
-                        try:
-                            r_kw["backgrounds"] = torch.cat([bg_t, torch.zeros((1, 1), device=device)], dim=-1)
-                            renders, alphas, info = rasterization(**r_kw)
-                            print("[packed] RGB+ED 4ch background uyarlandi, packed=True aktif!")
-                        except Exception as exc2:
-                            print(f"[packed] devre disi birakildi ({exc2}), packed=False devam ediliyor.")
-                            use_packed = False
-                            r_kw["packed"] = False
-                            r_kw["backgrounds"] = bg_t
-                            renders, alphas, info = rasterization(**r_kw)
-                    else:
-                        print(f"[packed] devre disi birakildi ({exc}), packed=False devam ediliyor.")
-                        use_packed = False
-                        r_kw["packed"] = False
-                        renders, alphas, info = rasterization(**r_kw)
-                else:
+                if not use_packed or step != start_step:
                     raise
+                print(f"[packed] devre disi birakildi ({exc}), packed=False devam ediliyor.")
+                use_packed = r_kw["packed"] = False
+                renders, alphas, info = rasterization(**r_kw)
+            if bg_t is not None:
+                # gsplat 1.5.3 refuses every `backgrounds` shape when packed=True, so the background is added here (same formula)
+                renders = torch.cat([renders[..., :3] + bg_t * (1.0 - alphas), renders[..., 3:]], -1)
         strategy.step_pre_backward(params, optimizers, state, step, info)
 
         pred = renders[..., :3]
