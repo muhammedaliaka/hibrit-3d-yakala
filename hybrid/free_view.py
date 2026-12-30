@@ -201,10 +201,11 @@ def evaluate(params, cloud: dict, cams: list[dict], deg: int) -> dict:
             t, z = col[ok], zb[ok]
             mse = (((p * _gain(p, t)).clamp(0, 1) - t) ** 2).mean()
             hole = (al < 0.5) | (d > 1.10 * z)
-            rows.append((float(-10 * torch.log10(mse.clamp_min(1e-10))), 100 * float(hole.float().mean()), 100 * float(((d < 0.90 * z) & (al >= 0.5)).float().mean()), 100 * float(ok.float().mean())))
-    a = np.array(rows) if rows else np.zeros((1, 4))
+            empty = 100 * float((al < 0.5).float().mean())
+            rows.append((float(-10 * torch.log10(mse.clamp_min(1e-10))), 100 * float(hole.float().mean()), 100 * float(((d < 0.90 * z) & (al >= 0.5)).float().mean()), 100 * float(ok.float().mean()), empty))
+    a = np.array(rows) if rows else np.zeros((1, 5))
     return {"views": len(rows), "db": round(float(a[:, 0].mean()), 2), "db_worst10": round(float(np.sort(a[:, 0])[: max(1, len(a) // 10)].mean()), 2),
-            "hole_pct": round(float(a[:, 1].mean()), 2), "front_pct": round(float(a[:, 2].mean()), 2), "covered_pct": round(float(a[:, 3].mean()), 1)}
+            "hole_pct": round(float(a[:, 1].mean()), 2), "empty_pct": round(float(a[:, 4].mean()), 2), "front_pct": round(float(a[:, 2].mean()), 2), "covered_pct": round(float(a[:, 3].mean()), 1)}
 
 
 def fill_missing(params, cloud: dict, cams: list[dict], deg: int, max_new: int = 60_000) -> dict:
@@ -331,6 +332,7 @@ def main() -> None:
     ap.add_argument("--reach", type=float, action="append", default=None)
     ap.add_argument("--held-out", type=int, default=8, help="Yalnizca egitimde kullanilmayan her N. fotografin noktalari (0 = hepsi)")
     ap.add_argument("--json", type=Path, default=None)
+    ap.add_argument("--sheet", type=Path, default=None, help="Yan yana: dogrulanmis noktalar | modeller")
     a = ap.parse_args()
     gts, masks, vm, Ks, names = load_photos(a.data, a.masks, a.ref / "refined_poses.json", 800)
     P, deg = load_params(a.ref / a.ply)
@@ -341,13 +343,23 @@ def main() -> None:
     res = {}
     sizes = [g.shape[:2] for g in gts]
     sets = {r: make_cameras(cloud, vm, Ks, sizes, src, reach=r, fixed=True) for r in (a.reach or [0.1, 0.25, 0.4])}
+    show = list(sets.values())[-1]
+    show = show[:: max(1, len(show) // 12)][:12]
+    pics = [[(cloud_view(cloud, c["K"], c["vm"], c["w"], c["h"])[0].clamp(0, 1) * 255).byte().cpu().numpy()] for c in show]
     for spec in a.model:
         name, folder = spec.split("=", 1)
         P, deg = load_params(Path(folder) / a.ply)
+        for row, c in zip(pics, show):
+            row.append((_raster(P, c["vm"], c["K"], c["w"], c["h"], deg, "RGB")[0][0, ..., :3].detach().clamp(0, 1) * 255).byte().cpu().numpy())
         res[name] = {str(r): evaluate(P, cloud, c, deg) for r, c in sets.items()}
         for r, v in res[name].items():
             print(name, "kayma", r, v, flush=True)
         del P
+    if a.sheet is not None:
+        import cv2
+
+        small = [np.hstack([cv2.resize(x, (240, 320), interpolation=cv2.INTER_AREA) for x in r] + [np.zeros((320, 8, 3), np.uint8)]) for r in pics]
+        cv2.imwrite(str(a.sheet), np.vstack([np.hstack(small[i : i + 2]) for i in range(0, len(small) // 2 * 2, 2)])[:, :, ::-1])
     if a.json is not None:
         a.json.write_text(json.dumps(res, indent=1), encoding="utf-8")
 
