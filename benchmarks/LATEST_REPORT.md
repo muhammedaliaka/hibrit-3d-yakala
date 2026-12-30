@@ -2,7 +2,7 @@
 
 | Kontrol | Durum | Detay |
 |---|---|---|
-| `py_compile` | ✅ | 56 Python files |
+| `py_compile` | ✅ | 57 Python files |
 | `colab_notebooks` | ✅ | 4 notebooks valid JSON |
 | `js_syntax` | ✅ | 6 JS files |
 | `metric_scale_ransac` | ✅ | RMSE=0.0 cm, inliers=120 |
@@ -74,7 +74,7 @@
 | `v68_synthetic_room_loads` | ✅ | 36 fotograf, 3861/3861 nokta |
 | `v68_warm_wall_is_not_a_finger` | ✅ | 3B noktasiz leke maskelendi (%13), noktali duvar korundu |
 | `v68_people_detector_plus_model` | ✅ | el gizli kaldi, askidaki mont geri acildi, hic gorulmeyen yer uydurulmadi |
-| `v68_fixed_details_mean_real_object` | ✅ | sabit desen 1542 nokta, hareketli desen 0 |
+| `v68_fixed_details_mean_real_object` | ✅ | sabit desen 771 nokta, hareketli desen 0 |
 | `v68_broken_weights_purged` | ✅ | 2 bozuk silindi, 1 saglam korundu |
 
 ## Yerel Gerçek Veri Sonuçları

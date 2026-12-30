@@ -179,6 +179,18 @@ def label_map(shape: tuple[int, int], found: list[tuple[np.ndarray, float, str]]
         if any((m & k).sum() > 0.7 * (m | k).sum() for k, _, _ in kept):
             continue
         kept.append((m, s, name))
+    if kept:
+        # The photographer's own hand or foot always enters from the picture edge. A mark in the middle must be a visitor,
+        # and those score high; the weak ones there were door handles and slippers.
+        union = np.any([k[0] for k in kept], axis=0).astype(np.uint8)
+        n, comp = cv2.connectedComponents(cv2.dilate(union, grow))
+        e = max(4, max(shape) // 150)
+        good = np.zeros(n, bool)
+        good[np.unique(np.concatenate([comp[:e].ravel(), comp[-e:].ravel(), comp[:, :e].ravel(), comp[:, -e:].ravel()]))] = True
+        for m, s, _ in kept:
+            if s >= 0.4:
+                good[np.unique(comp[m])] = True
+        kept = [k for k in kept if good[comp[k[0]]].any()]
     if fixed is not None:  # the expensive question, asked once per spot
         kept = [k for k in kept if fixed(k[0]) < min_fixed]
     for m, s, name in sorted(kept, key=lambda k: -k[0].sum())[:250]:  # small ones on top of large ones

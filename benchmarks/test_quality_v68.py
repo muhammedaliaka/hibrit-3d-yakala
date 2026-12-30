@@ -230,10 +230,10 @@ def run(record, tp: Path) -> None:
     hand, coat, ghost = box(220, 300, 300, 380), box(40, 140, 40, 100), box(180, 290, 60, 200)
     (tp / "ph").mkdir()
     cv2.imwrite(str(tp / "ph" / "a.png"), photo)
-    fake = lambda im: [(hand, 0.4, "a hand"), (hand, 0.3, "a finger"), (coat, 0.3, "a person"), (np.ones((300, 400), bool), 0.9, "a person")]  # noqa: E731
+    fake = lambda im: [(hand, 0.4, "a hand"), (hand, 0.3, "a finger"), (coat, 0.5, "a person"), (box(60, 80, 200, 220), 0.25, "an arm"), (np.ones((300, 400), bool), 0.9, "a person")]  # noqa: E731
     rep = find_candidates(tp / "ph", tp / "people", None, finder=fake)
     lab = cv2.imread(str(tp / "people" / "labels" / "a.png"), 0)
-    assert rep["candidates"] == 2 and lab[260, 340] != lab[90, 70] != 0 and lab[10, 390] == 0, rep
+    assert rep["candidates"] == 2 and lab[260, 340] != lab[90, 70] != 0 and lab[10, 390] == 0 == lab[70, 210], rep  # the weak mark in the middle is a door handle
     lab[ghost] = 9
     err, seen = np.full((300, 400), 0.02), np.ones((300, 400))
     err[hand], seen[ghost] = 0.2, 0.1  # the model draws a wall where the hand is, the coat correctly, and never saw the last spot

@@ -2,7 +2,7 @@
   {
     "check": "py_compile",
     "ok": true,
-    "detail": "56 Python files"
+    "detail": "57 Python files"
   },
   {
     "check": "colab_notebooks",
@@ -362,7 +362,7 @@
   {
     "check": "v68_fixed_details_mean_real_object",
     "ok": true,
-    "detail": "sabit desen 1542 nokta, hareketli desen 0"
+    "detail": "sabit desen 771 nokta, hareketli desen 0"
   },
   {
     "check": "v68_broken_weights_purged",
