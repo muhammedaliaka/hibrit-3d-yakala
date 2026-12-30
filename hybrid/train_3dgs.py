@@ -576,7 +576,10 @@ def ckpt_recipe(args, names: list[str], viewmats) -> str:
 
     poses = np.round(np.stack([np.asarray(v, dtype=np.float64) for v in viewmats]), 4) + 0.0
     keys = ("mode", "strategy", "opacity_reg", "aniso_mode", "sh_degree")
-    head = json.dumps([{k: getattr(args, k, None) for k in keys}, list(names)], sort_keys=True)
+    what = {k: getattr(args, k, None) for k in keys}
+    if getattr(args, "mask_candidates", ""):
+        what["people_hidden"] = True  # a model that already learned the hands cannot judge them any more
+    head = json.dumps([what, list(names)], sort_keys=True)
     return hashlib.sha1(head.encode() + poses.tobytes()).hexdigest()[:12]
 
 
@@ -874,15 +877,16 @@ def train(args) -> None:
             return tuple(_to_dev_tree(v) for v in obj)
         return obj
 
+    cand_sig = [int(c.sum(dtype=np.int64)) if c is not None else 0 for c in cand_labels]
     judged: dict | None = None
     judge_step = min(2500, int(eff_steps * 0.4))
 
     def _apply_judged() -> None:
-        """Show the candidates again that the other photos confirmed."""
+        """Show the candidates again that the other photos confirmed; anything without a verdict stays hidden."""
         for i, lab in enumerate(cand_labels):
             if lab is not None:
-                hide = [int(k) for k, v in judged.get(names[i], {}).items() if v["hide"]]
-                free = ~np.isin(lab, hide)
+                show = [int(k) for k, v in judged.get(names[i], {}).items() if not v["hide"]]
+                free = np.isin(lab, [0, *show])
                 masks[i] = (free & (masks_before[i] > 0 if masks_before[i] is not None else True)).astype(np.uint8)
                 mask_all[i] = torch.from_numpy(masks[i]).to(device)
 
@@ -931,6 +935,7 @@ def train(args) -> None:
             "v": 2,
             "recipe": recipe,
             "judged": judged,
+            "judged_marks": cand_sig,
             "step": int(cur_step),
             "eff_steps": int(eff_steps),
             "scene_type": args.scene_type,
@@ -1020,6 +1025,8 @@ def train(args) -> None:
                 start_step = int(ck["step"]) + 1
                 prior_elapsed = float(ck.get("elapsed_s") or 0.0)
                 judged = ck.get("judged")
+                if judged is not None and ck.get("judged_marks") != cand_sig:
+                    judged = {}  # the marks were made again and their numbers changed: keep them all hidden
                 if judged is not None:
                     _apply_judged()
                 print(f"[ckpt] DEVAM EDILIYOR: {resume_src.name} -> step={start_step}/{eff_steps} (gaussians={params['means'].shape[0]:,})", flush=True)
@@ -1279,8 +1286,9 @@ def train(args) -> None:
     # Clean-up: nothing is deleted unless the photos, seen from the real cameras, stay as good as before.
     #   A) drop the tail of Gaussians that together carry <0.2% of the visible picture (measured, not guessed)
     #   B) near-camera floaters + detached islands, kept only when no wall disappears with them
-    if any(c is not None for c in cand_labels):
-        (out / "masks_final").mkdir(exist_ok=True)
+    shutil.rmtree(out / "masks_final", ignore_errors=True)
+    if any(m is not None for m in masks):
+        (out / "masks_final").mkdir()
         for i, nm in enumerate(names):  # the same final masks for the quality gate, the mesh and the missing-area cards
             fm = masks[i] if masks[i] is not None else np.ones(images[i].shape[:2], np.uint8)
             cv2.imwrite(str(out / "masks_final" / f"{Path(nm).stem}.png"), (fm > 0).astype(np.uint8) * 255)

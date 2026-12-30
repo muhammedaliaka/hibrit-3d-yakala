@@ -190,8 +190,8 @@ def run(record, tp: Path) -> None:
     ar, vm = SimpleNamespace(mode="3dgs", strategy="mcmc", opacity_reg=0.0015, aniso_mode="needle", sh_degree=3), [np.eye(4), np.eye(4) * 2]
     same = ckpt_recipe(ar, ["a", "b"], vm)
     moved = [np.eye(4) + 0.01, np.eye(4) * 2]
-    other = {ckpt_recipe(SimpleNamespace(**{**vars(ar), "opacity_reg": 0.01}), ["a", "b"], vm), ckpt_recipe(ar, ["a", "c"], vm), ckpt_recipe(ar, ["a", "b"], moved)}
-    assert same == ckpt_recipe(ar, ["a", "b"], [v.copy() for v in vm]) and same not in other and len(other) == 3
+    other = {ckpt_recipe(SimpleNamespace(**{**vars(ar), "opacity_reg": 0.01}), ["a", "b"], vm), ckpt_recipe(ar, ["a", "c"], vm), ckpt_recipe(ar, ["a", "b"], moved), ckpt_recipe(SimpleNamespace(**{**vars(ar), "mask_candidates": "x"}), ["a", "b"], vm)}
+    assert same == ckpt_recipe(ar, ["a", "b"], [v.copy() for v in vm]) and same not in other and len(other) == 4
     record("v68_old_checkpoint_not_resumed", True, "ayni tarif surer; eski opaklik ayari / baska foto / baska poz sifirdan baslar")
 
     # A made-up room package loads with all photos and nearly all points, also when every point has the same error value
