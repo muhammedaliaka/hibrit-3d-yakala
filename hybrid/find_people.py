@@ -145,7 +145,7 @@ class PersonFinder:
 
         x = self.gp(images=Image.fromarray(rgb), text=PROMPT, return_tensors="pt").to(self.dev)
         r = self.post(self.gm(**x), x.input_ids, **{self.kw: self.score}, text_threshold=0.2, target_sizes=[rgb.shape[:2]])[0]
-        return r["boxes"].cpu().numpy().reshape(-1, 4), r["scores"].cpu().numpy(), list(r.get("text_labels", r["labels"]))
+        return r["boxes"].cpu().numpy().reshape(-1, 4), r["scores"].cpu().numpy(), list(r["text_labels"] if "text_labels" in r else r["labels"])
 
     def __call__(self, bgr: np.ndarray) -> list[tuple[np.ndarray, float, str]]:
         """[(HxW bool outline, score, label)] for one photo; the lower half is searched a second time, enlarged."""
