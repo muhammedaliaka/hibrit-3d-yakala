@@ -508,7 +508,7 @@ def main() -> None:
     matcher = LightGlue(features="aliked").eval().to(device)
 
     names = [p.name for p in frames]
-    from match_guard import candidate_pairs, check_reconstruction, guard_pair, look_alike, phone_rotation, phone_up, quarter_turns, quick_links, unturn
+    from match_guard import candidate_pairs, check_reconstruction, judge_pairs, look_alike, phone_rotation, phone_up, quarter_turns, quick_links, solve, unturn
 
     rots = {n: phone_rotation(frame_meta.get(n)) for n in names}
     n_rot = sum(r is not None for r in rots.values())
@@ -585,100 +585,43 @@ def main() -> None:
     pairs = sorted(pair_set)
     print(f"      Eşleştirilecek çift: {len(pairs)}")
 
-    verified_lines = []
-    matched = 0
-    guard_stats: dict[str, int] = {}
-    weak: list[tuple[str, str, np.ndarray]] = []
-    quick_ok: list[int] = []
-    alike_np = {n: a.cpu().numpy() for n, a in alike.items()}
+    raw_pairs = []
+    skipped = 0
     t_match = time.perf_counter()
     with torch.inference_mode():
         for pi, (i, j) in enumerate(pairs):
-            ni, nj = names[i], names[j]
-            quick = quick_links(feats[ni]["descriptors"][0], feats[nj]["descriptors"][0], alike[ni], alike[nj])
-            if quick < 8:  # accepted pairs had 21 or more
-                guard_stats["on_eleme"] = guard_stats.get("on_eleme", 0) + 1
+            fi, fj, ai, aj = feats[names[i]], feats[names[j]], alike[names[i]], alike[names[j]]
+            # Accepted pairs had 17 or more; the slow matcher is not worth it below 8, except between neighbours
+            if j - i > 3 and quick_links(fi["descriptors"][0], fj["descriptors"][0], ai, aj) < 8:
+                skipped += 1
                 continue
-            out = matcher({"image0": feats[ni], "image1": feats[nj]})
-            m = out["matches"][0].detach().cpu().numpy().astype(np.uint32)
-            if len(m) < 20:
-                continue
-            mi, mj = out["matches"][0][:, 0], out["matches"][0][:, 1]
-            sim_ij = (feats[ni]["descriptors"][0][mi] * feats[nj]["descriptors"][0][mj]).sum(1).cpu().numpy()
-            ok, why = guard_pair(
-                xy_px[ni][m[:, 0]], xy_px[nj][m[:, 1]], sim_ij, np.maximum(alike_np[ni][m[:, 0]], alike_np[nj][m[:, 1]]), f_px[ni], f_px[nj],
-                np.array(sizes[ni]) / 2, np.array(sizes[nj]) / 2, rots[ni], rots[nj],
-            )
-            guard_stats[why] = guard_stats.get(why, 0) + 1
-            if ok is None:
-                continue
-            m_in = m[ok]
-            quick_ok.append(quick)
-            if why == "zayif":
-                weak.append((ni, nj, m_in))
-                continue
-            db.write_matches(name_to_id[ni], name_to_id[nj], m_in)
-            verified_lines.append(f"{ni} {nj}")
-            matched += 1
+            m = matcher({"image0": fi, "image1": fj})["matches"][0]
+            if len(m) >= 20:
+                sim_ij = (fi["descriptors"][0][m[:, 0]] * fj["descriptors"][0][m[:, 1]]).sum(1)
+                raw_pairs.append((i, j, m.cpu().numpy(), sim_ij.cpu().numpy(), torch.maximum(ai[m[:, 0]], aj[m[:, 1]]).cpu().numpy()))
             if (pi + 1) % 250 == 0:
-                print(f"      LightGlue: {pi+1}/{len(pairs)} (eşleşen: {matched})")
+                print(f"      LightGlue: {pi+1}/{len(pairs)} (eşleşen: {len(raw_pairs)})")
     db.close()
+    links, guard_stats = judge_pairs(raw_pairs, xy_px, names, f_px, {n: np.array(sizes[n]) / 2 for n in names}, rots)
+    guard_stats["on_eleme"] = skipped
+    matched = sum(len(v) for v in links.values())
 
     peak_vram = torch.cuda.max_memory_allocated() / (1024**3) if device.type == "cuda" else 0.0
-    pairs_txt = work / "pairs.txt"
-    pairs_txt.write_text("\n".join(verified_lines) + "\n", encoding="utf-8")
-    print(f"      Doğrulanan çift: {matched}/{len(pairs)} | elenen: {guard_stats} | on eleme sayisi (kabul edilenlerde en az/%5): {min(quick_ok, default=0)}/{int(np.percentile(quick_ok or [0], 5))} | {time.perf_counter() - t_match:.0f} sn | Peak VRAM: {peak_vram:.3f} GiB")
+    print(f"      Kabul edilen çift: {matched}/{len(pairs)} {guard_stats} | {time.perf_counter() - t_match:.0f} sn | Peak VRAM: {peak_vram:.3f} GiB")
 
     # 4) COLMAP TwoViewGeometry + Incremental Mapping + FUSED Stage-C BA
     print("[4/5] pycolmap verify_matches + incremental_mapping...")
-    pc.verify_matches(str(db_path), str(pairs_txt))
     inc_opts = pc.IncrementalPipelineOptions()
     inc_opts.multiple_models = True
     # Corridor forward-walk rescue: slightly lower init triangle angle (8 deg vs 16 deg) prevents splits
     inc_opts.mapper.init_min_tri_angle = 8.0
     inc_opts.mapper.max_reg_trials = 5
-    cut_links = 0
-    for attempt in range(4):
-        maps = pc.incremental_mapping(str(db_path), str(img_dir), str(sparse_raw), options=inc_opts)
-        if not maps:
-            raise RuntimeError("Kamera hizalama başarısız oldu!")
-        found = [check_reconstruction(m, rots, names) for m in maps.values()] if n_rot >= 5 else []
-        links = sorted({x for _, bad in found for x in bad})
-        if not links or attempt == 3:
-            break
-        print(f"      [Pusula] telefonla celisen {sum(len(w) for w, _ in found)} fotograf var; {len(links)} yanlis bag kesilip yeniden hizalaniyor")
-        cut_links += len(links)
-        db = pc.Database.open(str(db_path))
-        for a, b in links:
-            db.delete_matches(name_to_id[a], name_to_id[b])
-            db.delete_two_view_geometry(name_to_id[a], name_to_id[b])
-        db.close()
-        shutil.rmtree(sparse_raw)
-        sparse_raw.mkdir(parents=True)
+    maps, maps_dir, rounds = solve(db_path, img_dir, work / "_kademe", links, name_to_id, rots, names, inc_opts)
+    shutil.rmtree(sparse_raw)
+    shutil.copytree(maps_dir, sparse_raw)
+    shutil.rmtree(work / "_kademe", ignore_errors=True)
     best_id = max(maps, key=lambda k: maps[k].num_reg_images())
     rec = maps[best_id]
-    # Second chance for photos that no strong pair reached: their weak links count only against the checked model
-    lost = set(names) - {rec.image(i).name for i in rec.reg_image_ids()}
-    extra = [(a, b, m) for a, b, m in weak if a in lost or b in lost]
-    if extra and len(maps) == 1:
-        db = pc.Database.open(str(db_path))
-        for a, b, m in extra:
-            db.write_matches(name_to_id[a], name_to_id[b], m)
-        db.close()
-        weak_txt = work / "pairs_weak.txt"
-        weak_txt.write_text("\n".join(f"{a} {b}" for a, b, _ in extra) + "\n", encoding="utf-8")
-        pc.verify_matches(str(db_path), str(weak_txt))
-        more = work / "sparse_more"
-        shutil.rmtree(more, ignore_errors=True)
-        more.mkdir()
-        inc_opts.multiple_models = False
-        grown = pc.incremental_mapping(str(db_path), str(img_dir), str(more), options=inc_opts, input_path=str(sparse_raw / str(best_id)))
-        for g in grown.values():
-            bad_ph = set(check_reconstruction(g, rots, names)[0]) if n_rot >= 5 else set()
-            if not bad_ph - lost and g.num_reg_images() - len(bad_ph) > rec.num_reg_images():
-                print(f"      [Ikinci sans] {rec.num_reg_images()} -> {g.num_reg_images() - len(bad_ph)} fotograf ({len(extra)} zayif bagla)")
-                rec = g
-                rec.write(str(sparse_raw / str(best_id)))
     submap_merge_info = None
     submap_sidecar_ply: Path | None = None
     if len(maps) >= 2:
@@ -803,7 +746,7 @@ def main() -> None:
         "pair_guard": guard_stats,
         "phone_directions": n_rot,
         "turned_upright": int(turned),
-        "cut_wrong_links": cut_links,
+        "rounds": rounds,
         "removed_wrong_direction": wrong,
         "unregistered": sorted(set(names) - {rec.image(i).name for i in rec.reg_image_ids()}),
         "peak_vram_gib": round(peak_vram, 3),

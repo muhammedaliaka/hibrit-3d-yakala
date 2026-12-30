@@ -66,6 +66,13 @@ def main():
     assert why == "tamam" and len(kept) > 0.75 * len(xa) and bad[kept].mean() < 0.06, (why, None if kept is None else len(kept))
     assert mg.guard_pair(xa, xb, np.full(len(xa), 0.67), rep, *args, Ra, Rb) == (None, "desen")
     assert mg.guard_pair(xa, xb, np.full(len(xa), 0.92), own, *args, Ra, cam(105))[1] in ("yon", "donus") and mg.guard_pair(xa, xb, np.full(len(xa), 0.92), own, *args, Ra, cam(200))[1] == "yon"
+    # Photos taken seconds apart on a plain wall may lean on the pattern, but only while the phone agrees closely
+    near = lambda Rn: mg.guard_pair(xa, xb, np.full(len(xa), 0.67), rep, *args, Ra, Rn, near=True)
+    assert near(Rb)[1] == "komsu" and near(cam(80))[0] is None and mg.guard_pair(xa, xb, np.full(len(xa), 0.67), rep, *args, near=True)[1] == "komsu"
+    raw = [(0, 1, np.stack([np.arange(len(xa))] * 2, 1), np.full(len(xa), 0.92), own), (0, 5, np.stack([np.arange(len(xa))] * 2, 1), np.full(len(xa), 0.67), rep)]
+    nm = list("abcdef")
+    links, stats = mg.judge_pairs(raw, {n: xb if n != "a" else xa for n in nm}, nm, dict.fromkeys(nm, f), dict.fromkeys(nm, c), {"a": Ra, "b": Rb, "f": Rb})
+    assert stats == {"tamam": 1, "desen": 1} and links["tamam"][0][:2] == ("a", "b"), stats
     print(f"[PASS] v684_pair_guard: {len(kept)}/{len(xa)} dogru eslesme kaldi, tekrar eden desen ve ters yon elendi")
 
     # 3. 40 photos around a room with a slowly drifting compass; 7..17 were solved facing the opposite wall
@@ -84,6 +91,22 @@ def main():
     assert set(cut) == {(names[9], names[30]), (names[12], names[33])}
     good = {n: cam((i * 9) % 360, 4).T for i, n in enumerate(names)}
     assert len(mg.split_by_phone(good, rots, shared, names)[0]) == 1
+    # Ceiling photos, whose compass is 50 degrees off, are right; three photos turned by 90 that lean on them are not
+    names = [f"photo_{i:04d}.jpg" for i in range(36)]
+    rots, cams, shared = {}, {}, {}
+    for i, n in enumerate(names):
+        up, yaw = i >= 24, (i * 15) % 360
+        rots[n] = cam((yaw + (50 if up else 0)) % 360, 42 if up else 3)
+        cams[n] = cam((yaw + (90 if i in (10, 11, 12) else 0)) % 360, 42 if up else 3).T
+    for i in range(35):
+        shared[(names[i], names[i + 1])] = 0 if i in (9, 12) else 150
+    for i in range(12):
+        shared[(names[i * 2], names[24 + i])] = 120  # wall to ceiling
+    for i in (10, 11, 12):
+        shared[(names[i], names[28])] = 200
+        shared[(names[i], names[17])] = 60
+    groups, cut = mg.split_by_phone(cams, rots, shared, names)
+    assert groups[0] == set(names) - set(names[10:13]) and {x for p in cut for x in p} & set(names[10:13]), [sorted(g) for g in groups[1:]]
     print("[PASS] v684_misplaced_photos: ters duvara yerlesen 11 fotograf ve onlari tutan 2 sahte bag bulundu, dogru dizide alarm yok")
     out = ROOT / "benchmarks" / "v684_match_guard_report.json"
     if "--json" in sys.argv:
