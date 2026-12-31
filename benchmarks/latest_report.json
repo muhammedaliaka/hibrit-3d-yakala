@@ -87,7 +87,7 @@
   {
     "check": "v5_virtual_museum",
     "ok": true,
-    "detail": "5/5 snapped, 25 glossary, minimap=154 pts, offline=0.19 MB, museum JS+matte CSS OK"
+    "detail": "5/5 snapped, 25 glossary, minimap=154 pts, offline=0.2 MB, museum JS+matte CSS OK"
   },
   {
     "check": "v51_mesh_lod_and_proposer",
@@ -312,7 +312,7 @@
   {
     "check": "v68_museum_splat",
     "ok": true,
-    "detail": "ortak konum kanıtlandı (tarayıcı çözümü p95 3 mm), 18 cm kaymış ve raporsuz splat ayrı gösteriliyor, bozuk .ply sayfayı durdurmuyor"
+    "detail": "ortak konum kanıtlandı (tarayıcı çözümü p95 3 mm), 18 cm kaymış ve raporsuz splat ayrı gösteriliyor, hızlı cihaz 521 bin parçanın tamamına çıkıyor, yavaş cihaz 100 binde kalıyor"
   },
   {
     "check": "v68_sh_rotates_with_scene",

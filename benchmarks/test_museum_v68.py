@@ -255,7 +255,7 @@ def check_unseen(tp: Path, room: dict) -> str:
 
 
 def check_splat(tp: Path, room: dict) -> str:
-    from export_museum_html import build_splat_payload, export_offline_museum_html
+    from export_museum_html import MAX_SPLATS, build_splat_payload, export_offline_museum_html
 
     pay, rep = build_splat_payload(room["ply"], 100_000, room["rep"], room["glb"], room["sparse"], 2.7)
     assert pay["aligned"] and pay["n"] == 9000, rep
@@ -271,6 +271,12 @@ console.log(JSON.stringify(out));""")))
     assert np.allclose(np.linalg.norm(got[:, 6:], axis=1), 1.0, atol=1e-6)
     cam = pay["cam"]
     assert abs(cam["y"] - 1.4) < 0.1 and math.hypot(cam["x"] - want[:, 0].mean(), cam["z"] - want[:, 2].mean()) < 1.2, cam
+
+    # the page carries the whole model; it opens with a part and a quick device takes the rest, a slow one never does
+    grow = json.loads(node(tp, "buyu.js", "const SPLAT_FIRST = 100000;" + fn("nextSplatCount") + """
+const run = (msPer100k, floor) => { let n = 100000; for (let i = 0; i < 6; i++) n = nextSplatCount(Math.max(floor, msPer100k * n / 1e5), n, 521046); return n; };
+console.log(JSON.stringify([run(3, 16.7), run(12, 16.7), run(40, 16.7), nextSplatCount(200, 521046, 521046), nextSplatCount(200, 100000, 521046)]));"""))
+    assert grow == [521046, 250000, 100000, 100000, 100000] and MAX_SPLATS >= 521046, grow
 
     capped, _ = build_splat_payload(room["ply"], 2000, room["rep"], room["glb"], room["sparse"], 2.7)
     assert capped["n"] == 2000 and len(capped["b64"]) < 2000 * 17 * 4 / 3 + 8
@@ -292,7 +298,7 @@ console.log(JSON.stringify(out));""")))
     broken.write_bytes(b"ply\n")
     r4 = export_offline_museum_html(page, {"museum_title": "Oda", "exhibits": []}, glb_path=room["glb"], splat_ply=broken)
     assert r4["offline_ready"] and page.is_file()
-    return f"ortak konum kanıtlandı (tarayıcı çözümü p95 {np.percentile(d, 95) * 1000:.0f} mm), 18 cm kaymış ve raporsuz splat ayrı gösteriliyor, bozuk .ply sayfayı durdurmuyor"
+    return f"ortak konum kanıtlandı (tarayıcı çözümü p95 {np.percentile(d, 95) * 1000:.0f} mm), 18 cm kaymış ve raporsuz splat ayrı gösteriliyor, hızlı cihaz 521 bin parçanın tamamına çıkıyor, yavaş cihaz 100 binde kalıyor"
 
 
 def run(record, tp: Path) -> None:

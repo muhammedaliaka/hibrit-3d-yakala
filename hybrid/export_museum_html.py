@@ -7,7 +7,7 @@ Smartboard-fast `.glb` (~0.6 MB, ~32K tris, uint16 indices) into ONE standalone 
 Opens directly in ANY browser on old classroom smartboards, phones, or PCs (~0.9–1.3 MB total)
 without installing Python, Termux, USB drivers, or internet access.
 
-`--splat ODA_3DGS_YUP.ply` also embeds the realistic 3DGS view (17 bytes per Gaussian, 100,000 at most: +2.2 MB).
+`--splat ODA_3DGS_YUP.ply` also embeds the realistic 3DGS view (17 bytes per Gaussian, 600,000 at most: +13 MB).
 Mesh and splat are placed in one frame only when that is proven from the COLMAP cameras; otherwise the splat is
 shown alone and the pins stay in the side list. The mesh remains the fallback for slow devices.
 """
@@ -41,6 +41,9 @@ from museum_curator import (  # noqa: E402
 )
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+MAX_SPLATS = 600_000
 
 
 def _resolve_lite_glb(glb_path: Path, target_tris: int = 32000) -> tuple[Path, bool]:
@@ -177,7 +180,8 @@ def _place_splat_alone(g: dict, tr: dict | None, sparse_dir: Path | None, ceilin
 
 def pack_splat(g: dict[str, np.ndarray], max_gaussians: int) -> dict:
     """17 bytes per Gaussian, most visible first: u32 rotation (smallest three), RGBA, 3 x u16 xyz, 3 x u8 log-scale."""
-    # opacity x disk area keeps walls closed: 100k of 539k cost 0.33 dB on a real room (opacity x sqrt(size): 1.11 dB)
+    # Opacity x disk area first, so a short prefix still shows closed walls. It is only a quick start: on a patterned
+    # room 100k of 521k gave 22.2 dB, 300k 27.1 dB and all of them 30.5 dB, so the page carries the whole model.
     area = np.sort(g["lsc"], axis=1)[:, 1:].sum(axis=1)
     order = np.argsort(-(np.log(g["alpha"]) + np.minimum(area, np.percentile(area, 98))), kind="stable")
     if max_gaussians > 0:
@@ -206,7 +210,7 @@ def pack_splat(g: dict[str, np.ndarray], max_gaussians: int) -> dict:
 
 def build_splat_payload(
     ply: Path,
-    max_gaussians: int = 100_000,
+    max_gaussians: int = MAX_SPLATS,
     report: Path | None = None,
     glb_path: Path | None = None,
     sparse_dir: Path | None = None,
@@ -272,7 +276,7 @@ def export_offline_museum_html(
     include_thumbs: bool = True,
     floor_to_ceiling_m: float = 0.0,
     splat_ply: Path | None = None,
-    max_splats: int = 100_000,
+    max_splats: int = MAX_SPLATS,
     splat_report: Path | None = None,
     unseen_json: Path | None = None,
 ) -> dict:
@@ -391,7 +395,7 @@ def main() -> None:
     ap.add_argument("--no-thumbs", action="store_true")
     ap.add_argument("--floor-to-ceiling-m", type=float, default=0.0, help="Girilen tavan yuksekligi; 0 = bilinmiyor (2.70 kabul edilir)")
     ap.add_argument("--splat", type=Path, default=None, help="Y-up 3DGS .ply (ODA_3DGS_YUP.ply)")
-    ap.add_argument("--max-splats", type=int, default=100_000)
+    ap.add_argument("--max-splats", type=int, default=MAX_SPLATS)
     ap.add_argument("--splat-report", type=Path, default=None, help="Ayni .ply icin repair_ply.py --report ciktisi (varsayilan: yanindaki repair_yup_report.json)")
     ap.add_argument("--sparse", type=Path, default=None, help="Mesh'in uretildigi COLMAP sparse klasoru")
     ap.add_argument("--images", type=Path, default=None)

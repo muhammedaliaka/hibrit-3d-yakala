@@ -19,7 +19,7 @@
 | `equirect_split_360` | ✅ | indoor8 cov=100.0%, 8 views, seam_diff=1.27 |
 | `feedforward_prep` | ✅ | L4 cap=181 views, reg=2/3 (NaN dropped), fx=200px, pts=64, traversal blocked |
 | `v45_full_audit_guards` | ✅ | SVG XML esc, zero-quat guard, dashboard+viewer JS OK |
-| `v5_virtual_museum` | ✅ | 5/5 snapped, 25 glossary, minimap=154 pts, offline=0.19 MB, museum JS+matte CSS OK |
+| `v5_virtual_museum` | ✅ | 5/5 snapped, 25 glossary, minimap=154 pts, offline=0.2 MB, museum JS+matte CSS OK |
 | `v51_mesh_lod_and_proposer` | ✅ | QEM LOD 5832->1080 tris (3.49x, u16), auto-proposed 4 hotspots |
 | `v52_campus_quiz_and_2d_fallback` | ✅ | quiz=5/5 grounded, 2-room campus=0.23 MB (bidirectional portals), 2D Plan fallback + Colab synced |
 | `v53_audit_regression_guards` | ✅ | VEC4 RGBA, NaN-safe LOD, 4-wall minimap, bad quiz, BCE era, unique campus IDs |
@@ -64,7 +64,7 @@
 | `v68_museum_old_browser` | ✅ | 2017 sonrası sözdizimi/CSS yok; ana betik çalışmazsa sade sayfa eserleri ve boşlukları gösteriyor |
 | `v68_museum_no_invented_content` | ✅ | gerçek oturumda 0/5 örnek eser, 5 taslak nokta, 2 oda geçişi yalnızca listede |
 | `v68_museum_unseen_and_size` | ✅ | 1/2 boşluk 8 cm hatayla yerinde, yeri bilinmeyen yalnızca listede; SVG=harita=kitapçık 4.99x3.99 m (tahmini) |
-| `v68_museum_splat` | ✅ | ortak konum kanıtlandı (tarayıcı çözümü p95 3 mm), 18 cm kaymış ve raporsuz splat ayrı gösteriliyor, bozuk .ply sayfayı durdurmuyor |
+| `v68_museum_splat` | ✅ | ortak konum kanıtlandı (tarayıcı çözümü p95 3 mm), 18 cm kaymış ve raporsuz splat ayrı gösteriliyor, hızlı cihaz 521 bin parçanın tamamına çıkıyor, yavaş cihaz 100 binde kalıyor |
 | `v68_sh_rotates_with_scene` | ✅ | renk hatasi 1.1e-07 (dondurulmezse 5.68) |
 | `v68_quality_gate` | ✅ | zararsiz temizlik kabul, silinen duvar reddedildi (fotografla uyum 14.02 dB dustu; delik orani %8.6 artti; en kotu karede 14.1 dB kayip) |
 | `v68_audit_sees_missing_walls` | ✅ | hava=75.0 ama genel=4.7 |
