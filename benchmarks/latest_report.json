@@ -2,7 +2,7 @@
   {
     "check": "py_compile",
     "ok": true,
-    "detail": "61 Python files"
+    "detail": "63 Python files"
   },
   {
     "check": "colab_notebooks",
@@ -270,6 +270,26 @@
     "detail": "tam 52.44 dB, delik %5.67 ve sis %3.26 goruldu, 256 eksik nokta yalniz delige eklendi"
   },
   {
+    "check": "v684_phone_direction",
+    "ok": true,
+    "detail": "yatik/egik 0.00 derece hata, tarayici acilari kullanilmadi"
+  },
+  {
+    "check": "v684_pair_guard",
+    "ok": true,
+    "detail": "320/400 dogru eslesme kaldi, tekrar eden desen ve ters yon elendi"
+  },
+  {
+    "check": "v684_misplaced_photos",
+    "ok": true,
+    "detail": "ters duvara yerlesen 11 fotograf ve onlari tutan 2 sahte bag bulundu, dogru dizide alarm yok"
+  },
+  {
+    "check": "v684_dropped_photos",
+    "ok": true,
+    "detail": "cikarilan 2 fotograf kamera seciminden sonra geri gelmedi, temiz tur yanlis iceren tura tercih edildi"
+  },
+  {
     "check": "v68_museum_text",
     "ok": true,
     "detail": "3 özet cümle ortasında kesilmiyor, sözlük 6 yanlış eşleşmeyi eliyor, 7 doğruyu buluyor"
@@ -373,6 +393,11 @@
     "check": "v68_people_detector_plus_model",
     "ok": true,
     "detail": "el gizli kaldi, askidaki mont geri acildi, hic gorulmeyen yer uydurulmadi"
+  },
+  {
+    "check": "v684_carpet_is_not_a_person",
+    "ok": true,
+    "detail": "0.26 puanli hali elendi, 0.33 puanli kol kaldi"
   },
   {
     "check": "v68_fixed_details_mean_real_object",

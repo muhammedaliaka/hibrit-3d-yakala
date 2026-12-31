@@ -249,11 +249,30 @@ def judge_pairs(raw: list, xy: dict, names: list, f_px: dict, centre: dict, rots
     return out, stats
 
 
+def round_score(good: int, wrong: int) -> tuple:
+    """A misplaced photo bends the map around it, so a clean round beats one with a few more photos and as many wrong ones."""
+    return good - wrong, good
+
+
+def drop_photos(rec, names, folder):
+    """Take the named photos out and save the map to `folder`; later steps must read this copy, not the solver's own files."""
+    import shutil
+    from pathlib import Path
+
+    ids = {rec.image(i).name: rec.image(i).frame_id for i in rec.reg_image_ids()}
+    for n in names:
+        rec.deregister_frame(ids[n])
+    shutil.rmtree(folder, ignore_errors=True)
+    Path(folder).mkdir(parents=True)
+    rec.write(str(folder))
+    return rec
+
+
 def solve(db_path, img_dir, work, links: dict, ids: dict, rots: dict, names: list, options, enough: float = 0.95, log=print):
     """Incremental mapping that starts from the safest links and adds weaker ones only while photos are missing.
 
     Every round is checked against the phone; links that hold photos in the wrong place are cut and the round is repeated.
-    The round with the most photos that agree with the phone wins. Returns (maps, folder of the maps, report).
+    The best round_score wins. Returns (maps, folder of the maps, report).
     """
     import shutil
     from pathlib import Path
@@ -287,14 +306,14 @@ def solve(db_path, img_dir, work, links: dict, ids: dict, rots: dict, names: lis
             wrong = sum(len(w) for w, _ in found)
             log(f"      [Kademe {level + 1}.{attempt + 1}] {'+'.join(kinds)}: {len(use)} cift, dogru yerlesen {good}/{len(names)}, telefonla celisen {wrong}, harita {len(maps)}")
             report.append({"level": level + 1, "links": len(use), "good": good, "wrong": wrong, "maps": sorted((m.num_reg_images() for m in maps.values()), reverse=True)})
-            if maps and (best is None or (good, -wrong) > best[0]):
-                best = ((good, -wrong), maps, folder)
+            if maps and (best is None or round_score(good, wrong) > best[0]):
+                best = (round_score(good, wrong), maps, folder)
             have = {(a, b) for a, b, _ in use}
             new = {x for _, bad in found for a, b in bad for x in ((a, b), (b, a))} & have
             if not new:
                 break
             cut |= new
-        if best and best[0][0] >= enough * len(names):
+        if best and best[0][1] >= enough * len(names):
             break
     if best is None:
         raise RuntimeError("Kamera hizalama başarısız oldu!")

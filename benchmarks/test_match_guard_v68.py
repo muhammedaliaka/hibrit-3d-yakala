@@ -28,6 +28,29 @@ def camera2_meta(R, yaw):
     return {"source": "camera2", "telemetry": {"pitchDeg": float(np.degrees(np.arctan2(dev[2], dev[1]))), "tiltDeg": float(np.degrees(np.arctan2(dev[0], np.hypot(dev[1], dev[2])))), "alphaDeg": yaw}}
 
 
+def test_dropped_photos_stay_out():
+    """The camera-model step reads its map from disk; the dropped photos must be missing there and in what it writes."""
+    import tempfile
+
+    import pycolmap as pc
+    from camera_model_select import select_best_camera_model
+
+    opts = pc.SyntheticDatasetOptions()
+    opts.num_rigs, opts.num_cameras_per_rig, opts.num_frames_per_rig, opts.num_points3D = 1, 1, 12, 300
+    pc.set_random_seed(0)
+    rec = pc.synthesize_dataset(opts)
+    names = sorted(rec.image(i).name for i in rec.reg_image_ids())
+    with tempfile.TemporaryDirectory() as tmp:
+        clean, out = Path(tmp) / "temiz", Path(tmp) / "secim"
+        mg.drop_photos(rec, names[3:5], clean)
+        select_best_camera_model(clean, prune_px=2.0, refine_pp=False, out_dir=out)
+        for d in (clean, out):
+            r = pc.Reconstruction(str(d))
+            assert sorted(r.image(i).name for i in r.reg_image_ids()) == names[:3] + names[5:], d.name
+    assert mg.round_score(66, 0) > mg.round_score(67, 3) > mg.round_score(57, 0)
+    print("[PASS] v684_dropped_photos: cikarilan 2 fotograf kamera seciminden sonra geri gelmedi, temiz tur yanlis iceren tura tercih edildi")
+
+
 def main():
     rng = np.random.default_rng(3)
     # 1. The phone angles give back the camera, held upright or sideways, looking up or down; v3.6 fields say the same
@@ -108,6 +131,7 @@ def main():
     groups, cut = mg.split_by_phone(cams, rots, shared, names)
     assert groups[0] == set(names) - set(names[10:13]) and {x for p in cut for x in p} & set(names[10:13]), [sorted(g) for g in groups[1:]]
     print("[PASS] v684_misplaced_photos: ters duvara yerlesen 11 fotograf ve onlari tutan 2 sahte bag bulundu, dogru dizide alarm yok")
+    test_dropped_photos_stay_out()
     out = ROOT / "benchmarks" / "v684_match_guard_report.json"
     if "--json" in sys.argv:
         out.write_text(json.dumps({"direction_deg": worst, "kept": len(kept), "of": len(xa)}), encoding="utf-8")

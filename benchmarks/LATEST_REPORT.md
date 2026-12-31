@@ -2,7 +2,7 @@
 
 | Kontrol | Durum | Detay |
 |---|---|---|
-| `py_compile` | ✅ | 61 Python files |
+| `py_compile` | ✅ | 63 Python files |
 | `colab_notebooks` | ✅ | 4 notebooks valid JSON |
 | `js_syntax` | ✅ | 6 JS files |
 | `metric_scale_ransac` | ✅ | RMSE=0.0 cm, inliers=120 |
@@ -56,6 +56,10 @@
 | `v68_cekim Java isik kilidi, bolge ve adim` | ✅ | kilit karesi 31, bolge false false false true, adim 0 6 |
 | `v68_cekim Java canli kare, yon ve odak uzakligi` | ✅ | 200 60 100 160 / 0 0 0 0 40 / 3333 3400 3333 |
 | `v684_free_view` | ✅ | tam 52.44 dB, delik %5.67 ve sis %3.26 goruldu, 256 eksik nokta yalniz delige eklendi |
+| `v684_phone_direction` | ✅ | yatik/egik 0.00 derece hata, tarayici acilari kullanilmadi |
+| `v684_pair_guard` | ✅ | 320/400 dogru eslesme kaldi, tekrar eden desen ve ters yon elendi |
+| `v684_misplaced_photos` | ✅ | ters duvara yerlesen 11 fotograf ve onlari tutan 2 sahte bag bulundu, dogru dizide alarm yok |
+| `v684_dropped_photos` | ✅ | cikarilan 2 fotograf kamera seciminden sonra geri gelmedi, temiz tur yanlis iceren tura tercih edildi |
 | `v68_museum_text` | ✅ | 3 özet cümle ortasında kesilmiyor, sözlük 6 yanlış eşleşmeyi eliyor, 7 doğruyu buluyor |
 | `v68_museum_old_browser` | ✅ | 2017 sonrası sözdizimi/CSS yok; ana betik çalışmazsa sade sayfa eserleri ve boşlukları gösteriyor |
 | `v68_museum_no_invented_content` | ✅ | gerçek oturumda 0/5 örnek eser, 5 taslak nokta, 2 oda geçişi yalnızca listede |
@@ -77,6 +81,7 @@
 | `v68_museum_alignment_dense_model` | ✅ | dogru yer kazanc -0.101, kaymis yerler [0.024, 0.525, 0.552] |
 | `v68_warm_wall_is_not_a_finger` | ✅ | 3B noktasiz leke maskelendi (%13), noktali duvar korundu |
 | `v68_people_detector_plus_model` | ✅ | el gizli kaldi, askidaki mont geri acildi, hic gorulmeyen yer uydurulmadi |
+| `v684_carpet_is_not_a_person` | ✅ | 0.26 puanli hali elendi, 0.33 puanli kol kaldi |
 | `v68_fixed_details_mean_real_object` | ✅ | sabit desen 771 nokta, hareketli desen 0 |
 | `v68_broken_weights_purged` | ✅ | 2 bozuk silindi, 1 saglam korundu |
 

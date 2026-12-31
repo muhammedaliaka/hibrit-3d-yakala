@@ -508,7 +508,7 @@ def main() -> None:
     matcher = LightGlue(features="aliked").eval().to(device)
 
     names = [p.name for p in frames]
-    from match_guard import candidate_pairs, check_reconstruction, judge_pairs, look_alike, phone_rotation, phone_up, quarter_turns, quick_links, solve, unturn
+    from match_guard import candidate_pairs, check_reconstruction, drop_photos, judge_pairs, look_alike, phone_rotation, phone_up, quarter_turns, quick_links, solve, unturn
 
     rots = {n: phone_rotation(frame_meta.get(n)) for n in names}
     n_rot = sum(r is not None for r in rots.values())
@@ -642,8 +642,9 @@ def main() -> None:
         except Exception as exc:
             print(f"      [Sim3] alt-harita birlestirme atlandi: {exc}")
     wrong = check_reconstruction(rec, rots, names)[0] if n_rot >= 5 else []
-    for n in wrong:  # a photo in the wrong place harms the model more than a missing one
-        rec.deregister_frame(rec.image(name_to_id[n]).frame_id)
+    clean_dir = work / "_temiz"  # a photo in the wrong place harms the model more than a missing one
+    drop_photos(rec, wrong, clean_dir)
+    kept = {rec.image(i).name for i in rec.reg_image_ids()}
     if n_rot:
         print(f"      [Pusula] yanlis yone yerlesip cikarilan fotograf: {wrong or 'yok'}")
     err_before = float(rec.compute_mean_reprojection_error())
@@ -686,7 +687,7 @@ def main() -> None:
             sys.path.insert(0, str(Path(__file__).resolve().parent))
             from camera_model_select import select_best_camera_model
             tmp_sel = work / "_cam_sel"
-            sel = select_best_camera_model(Path(sparse_raw) / str(best_id), prune_px=2.0, refine_pp=False, out_dir=tmp_sel)
+            sel = select_best_camera_model(clean_dir, prune_px=2.0, refine_pp=False, out_dir=tmp_sel)
             w_name = sel["winner"]
             w_row = sel["winner_metrics"]
             base_mean = float(np.mean([p.error for p in rec.points3D.values()]))
@@ -699,6 +700,11 @@ def main() -> None:
             cam_select_info = sel
         except Exception as exc:
             print(f"      [auto-cam] atlandi: {exc}")
+
+    shutil.rmtree(clean_dir, ignore_errors=True)
+    final_names = {rec.image(i).name for i in rec.reg_image_ids()}
+    if final_names != kept:
+        raise RuntimeError(f"Cikarilan fotograflar geri geldi ya da fotograf kayboldu: {sorted(final_names ^ kept)}")
 
     errs = np.array([p.error for p in rec.points3D.values()])
     final_cam = rec.camera(rec.image(reg_ids[0]).camera_id)
