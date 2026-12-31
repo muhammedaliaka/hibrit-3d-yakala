@@ -278,6 +278,32 @@ const run = (msPer100k, floor) => { let n = 100000; for (let i = 0; i < 6; i++) 
 console.log(JSON.stringify([run(3, 16.7), run(12, 16.7), run(40, 16.7), nextSplatCount(200, 521046, 521046), nextSplatCount(200, 100000, 521046)]));"""))
     assert grow == [521046, 250000, 100000, 100000, 100000] and MAX_SPLATS >= 521046, grow
 
+    # the page's own loop, standing still: a browser busy for the first half second (seen in Brave) must not freeze the
+    # short splat on a quick device; a slow device asks a few times and then rests
+    probe = next(ln for ln in vj.splitlines() if "probeFrames--" in ln)
+    rest = json.loads(node(tp, "dinlen.js", """
+const SPLAT_FIRST = 100000, document = { visibilityState: 'visible' }, keys = new Set(), renderMode = 'splat', glide = null, meshIdxCount = 0, splatChosenByUser = true;
+let splatTotal, splatCount, splatDrawn, probeFrames, probeTries, slowFrames, drewSplat, dirty, clock, timers, drawn;
+const setTimeout = (f, ms) => timers.push([clock + ms, f]);
+function sorted() { splatDrawn = splatCount; slowFrames = []; probeFrames = 18; probeTries = 3; }
+function resizeSplat(n) { splatCount = n; setTimeout(sorted, 60); }
+""" + fn("nextSplatCount") + fn("watchSplatSpeed") + fn("probeAgain") + """
+function run(tries, frameMs) {
+  splatTotal = 493949; splatCount = 100000; timers = []; clock = drawn = 0; drewSplat = dirty = false; sorted(); probeTries = tries;
+  while (clock < 20000) {
+    const ms = drewSplat ? frameMs(clock, splatCount) : 6; clock += ms;
+    for (const t of timers.splice(0)) t[0] <= clock ? t[1]() : timers.push(t);
+    watchSplatSpeed(ms); drewSplat = false;
+""" + probe + """
+    if (dirty) { drewSplat = true; dirty = false; drawn++; }
+  }
+  return [splatCount, drawn];
+}
+const busyStart = (t) => t < 700 ? 43 : 6;
+console.log(JSON.stringify([run(3, busyStart), run(0, busyStart), run(3, () => 6), run(3, (t, n) => 43 * n / 1e5)]));"""))
+    assert rest[0][0] == 493949 and rest[1][0] == 100000, rest  # without asking again it stays blurry: the fault itself
+    assert rest[2][0] == 493949 and rest[3][0] == 100000 and rest[3][1] <= 4 * 18 + 2, rest
+
     capped, _ = build_splat_payload(room["ply"], 2000, room["rep"], room["glb"], room["sparse"], 2.7)
     assert capped["n"] == 2000 and len(capped["b64"]) < 2000 * 17 * 4 / 3 + 8
 

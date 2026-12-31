@@ -617,7 +617,7 @@
   const offlineSplat = (offlineMode && !campusObj && window.__OFFLINE_SPLAT__ && window.__OFFLINE_SPLAT__.b64) ? window.__OFFLINE_SPLAT__ : null;
   const splatAligned = Boolean(offlineSplat && offlineSplat.aligned);
   let splatPose = offlineSplat && offlineSplat.cam ? offlineSplat.cam : null; // start view in the splat's own space
-  let otherSpacePose = null, last3d = 'mesh', splatChosenByUser = false, probeFrames = 0, slowFrames = [];
+  let otherSpacePose = null, last3d = 'mesh', splatChosenByUser = false, probeFrames = 0, probeTries = 0, slowFrames = [];
   let planChosenByUser = false;
   function inRoomFrame() { return renderMode !== 'splat' || splatAligned; }
   let sortWorker = null, workerBusy = false, pendingSortView = null, lastSortKey = '';
@@ -871,7 +871,7 @@
         const sorted = new Int32Array(e.data);
         if (gl && sorted.length === splatCount) {
           splatSorted = true; splatDrawn = sorted.length;
-          if (splatProbe) { splatProbe = false; slowFrames = []; probeFrames = 18; }
+          if (splatProbe) { splatProbe = false; slowFrames = []; probeFrames = 18; probeTries = 3; }
           gl.bindBuffer(gl.ARRAY_BUFFER, idxBuf);
           gl.bufferData(gl.ARRAY_BUFFER, sorted, gl.DYNAMIC_DRAW);
           dirty = true;
@@ -2268,11 +2268,18 @@
     }
   }
 
+  // A browser is busy for a moment after opening (43 ms a frame, 6 ms soon after): one slow answer must not
+  // leave a quick device with the blurry short splat
+  function probeAgain() {
+    if (splatDrawn !== splatCount || splatCount >= splatTotal || probeTries-- <= 0) return;
+    setTimeout(() => { if (!probeFrames) { slowFrames = []; probeFrames = 18; } }, 1500);
+  }
+
   function drawFrame(now) {
     const dt = Math.min(0.05, (now - prevT) / 1000);
     watchSplatSpeed(now - prevT);
     prevT = now; drewSplat = false;
-    if (probeFrames > 0 && renderMode === 'splat') { probeFrames--; dirty = true; }
+    if (probeFrames > 0 && renderMode === 'splat') { probeFrames--; dirty = true; if (!probeFrames) probeAgain(); }
 
     if (glide) {
       const t = Math.min(1, (now - glide.startT) / glide.dur);
