@@ -241,6 +241,29 @@ public class LocalBridgeServer {
         }
     }
 
+    /**
+     * Small copy for the gallery: full-size photos by the hundred would use up the phone's memory.
+     * Returns null (send the original) when the file cannot be read or only its EXIF tag turns it upright.
+     */
+    private static byte[] thumbnail(File f) {
+        try {
+            if (new android.media.ExifInterface(f.getPath()).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 0) > 1) return null;
+            android.graphics.BitmapFactory.Options o = new android.graphics.BitmapFactory.Options();
+            o.inJustDecodeBounds = true;
+            android.graphics.BitmapFactory.decodeFile(f.getPath(), o);
+            o.inJustDecodeBounds = false;
+            o.inSampleSize = Math.max(1, Integer.highestOneBit(Math.max(1, Math.max(o.outWidth, o.outHeight) / 400)));
+            android.graphics.Bitmap b = android.graphics.BitmapFactory.decodeFile(f.getPath(), o);
+            if (b == null) return null;
+            ByteArrayOutputStream jpg = new ByteArrayOutputStream(48 * 1024);
+            b.compress(android.graphics.Bitmap.CompressFormat.JPEG, 82, jpg);
+            b.recycle();
+            return jpg.toByteArray();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     private File saveBodyToCache(BufferedInputStream in, long contentLength, String rawName) throws IOException {
         String safe = (rawName == null ? "yakala3d.zip" : rawName).replaceAll("[^A-Za-z0-9._-]", "_");
         if (!safe.endsWith(".zip")) safe += ".zip";
@@ -499,6 +522,11 @@ public class LocalBridgeServer {
             File f = new File(cam2.getMediaDir(), name);
             if (!f.exists() || !f.isFile()) {
                 sendResponse(out, 404, "Not Found", "text/plain", "404".getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+            byte[] small = "1".equals(q.get("thumb")) && name.endsWith(".jpg") ? thumbnail(f) : null;
+            if (small != null) {
+                sendResponse(out, 200, "OK", "image/jpeg", small);
                 return;
             }
             String mime = name.endsWith(".mp4") ? "video/mp4" : (name.endsWith(".csv") ? "text/csv; charset=utf-8" : "image/jpeg");

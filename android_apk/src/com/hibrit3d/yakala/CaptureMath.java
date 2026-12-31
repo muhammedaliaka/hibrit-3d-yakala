@@ -360,6 +360,15 @@ public final class CaptureMath {
         }
     }
 
+    /**
+     * Near darkness (in a pocket, face down on a table) the meter settles on sensor noise. Locked there, the wrong white
+     * balance would stay for every later photo. underEv: stops a photo falls short of the metered exposure.
+     */
+    public static boolean tooDarkToLock(double underEv, double liveLuma, boolean manual) {
+        if (!manual) return liveLuma < 35;
+        return underEv >= 1.0 || (underEv > 0.2 && liveLuma < 52);
+    }
+
     /** Step-like body motion from the accelerometer, for phones where the step detector is not permitted. */
     public static final class StepCounter {
         private double grav = 9.81;

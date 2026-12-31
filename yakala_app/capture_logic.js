@@ -278,7 +278,7 @@ window.CaptureLogic = (() => {
     if (s.feet) return { level: 'warn', text: 'Ayakların kadrajda. Telefonu biraz yukarı kaldır.' };
     if (s.faces > 0) return { level: 'warn', text: 'Kadrajda biri var. Çıkmasını bekle.' };
     if (s.rotSpeed > 35) return { level: 'warn', text: 'Biraz yavaşla.' };
-    if (v.exposureLabel === 'dark') return { level: 'warn', text: 'Çok karanlık. Işığı aç ya da aydınlık tarafa dön.' };
+    if (v.exposureLabel === 'dark' || s.dark) return { level: 'warn', text: 'Çok karanlık. Işığı aç ya da aydınlık tarafa dön.' };
     if (s.brace) return { level: 'warn', text: 'Ortam loş. Kollarını gövdene yasla, nefesini tut, çek.' };
     if (s.spin) return { level: 'warn', text: 'Yerinde dönüyorsun. Bir adım yana kay, sonra çek.' };
     if (v.exposureLabel === 'bright') return { level: 'warn', text: 'Işık patlıyor. Pencereden biraz yana dön.' };

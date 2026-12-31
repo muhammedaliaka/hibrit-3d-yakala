@@ -215,6 +215,16 @@
     "detail": "{\"calm\": null, \"all\": \"Çok hızlı dönüyorsun. Dur, yavaşla.\", \"person\": \"Kadrajda biri var. Çıkmasını bekle.\", \"spin\": \"Yerinde dönüyorsun. Bir adım yana kay, sonra çek.\", \"wall\": \""
   },
   {
+    "check": "v68_cekim silmek iki dokunus ister, titreyen parmak silmez",
+    "ok": true,
+    "detail": "{\"one\": \"0 Sil?\", \"two\": \"1 Sil?,×\", \"bounce\": \"0 Sil?,Sil?\", \"late\": \"0 Sil?,Sil?\"}"
+  },
+  {
+    "check": "v68_cekim karanlik uyarisi cekimden once gelir",
+    "ok": true,
+    "detail": "Çok karanlık. Işığı aç ya da aydınlık tarafa dön."
+  },
+  {
     "check": "v68_cekim tarayici yon acilari",
     "ok": true,
     "detail": "[0, 0, 90, 35, -40]"
@@ -233,6 +243,36 @@
     "check": "v68_cekim video isigi izler - foto kilidi kayda tasinmaz",
     "ok": true,
     "detail": "yalniz renk kilitli"
+  },
+  {
+    "check": "v68_cekim telefon puani lensle dusmez",
+    "ok": true,
+    "detail": "en iyi lensin puani kalir"
+  },
+  {
+    "check": "v68_cekim isik kilidi karanlikta kurulmaz, cekim de onu beklemez",
+    "ok": true,
+    "detail": "kilit ve bekleme ayni kosulda"
+  },
+  {
+    "check": "v68_cekim uyari cikinca dugmeler yerinden oynamaz",
+    "ok": true,
+    "detail": "sceneTypeBtn lensToggleBtn lockToggleBtn ghostToggleBtn ringToggleBtn tourToggleBtn switchCamBtn quickImportInput qualityToggleBtn"
+  },
+  {
+    "check": "v68_cekim galeri kucuk resimleri yalniz gorununce yukler, silme dugmeleri onaylidir",
+    "ok": true,
+    "detail": "4 kullanim"
+  },
+  {
+    "check": "v68_cekim galeri tam boy fotograf acmaz",
+    "ok": true,
+    "detail": "kucuk resim telefonda uretilir"
+  },
+  {
+    "check": "v68_cekim hayalet kare yalniz ayni lensten gelir",
+    "ok": true,
+    "detail": "baska lensin karesi hizalamayi yaniltir"
   },
   {
     "check": "v68_cekim Java pozlama plani",
@@ -258,6 +298,11 @@
     "check": "v68_cekim Java isik kilidi, bolge ve adim",
     "ok": true,
     "detail": "kilit karesi 31, bolge false false false true, adim 0 6"
+  },
+  {
+    "check": "v68_cekim Java karanlikta isik ve renk kilitlenmez",
+    "ok": true,
+    "detail": "true true false false true false"
   },
   {
     "check": "v68_cekim Java canli kare, yon ve odak uzakligi",

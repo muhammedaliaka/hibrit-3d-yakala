@@ -409,6 +409,27 @@
     showToast._t = setTimeout(() => shotToast.classList.add('hidden'), ms);
   }
 
+  const thumbUrl = p => (p.nativeFile ? `${p.url}?thumb=1` : p.url);
+
+  /* Deleting takes two taps: the first one asks, a trembling second tap does not count, and the question expires. */
+  function confirmTap(btn, ask, action) {
+    const plain = btn.textContent;
+    let timer = null, askedAt = 0;
+    const rest = () => { timer = null; btn.textContent = plain; btn.classList.remove('armed'); };
+    btn.onclick = () => {
+      if (timer == null) {
+        askedAt = Date.now();
+        btn.textContent = ask();
+        btn.classList.add('armed');
+        timer = setTimeout(rest, 4000);
+      } else if (Date.now() - askedAt >= 400) {
+        clearTimeout(timer);
+        rest();
+        action();
+      }
+    };
+  }
+
   function setAlert(msg, level = 'warn') {
     if (!msg) {
       alertBanner.classList.add('hidden');
@@ -687,6 +708,7 @@
     if (st.error) { showToast(st.error, 2600); return false; }
     Object.assign(cam2State, st);
     state.prevLiveVision = null;
+    renderUI();
     updateTourBar();
     return true;
   }
@@ -698,6 +720,7 @@
     $('sensorBtnLbl').textContent = '400Hz';
     state.cameraReady = true;
     state.sensorsEnabled = true;
+    renderUI();
     startLiveFrames();
 
     const setTxt = (el, v) => { if (el && el.textContent !== v) el.textContent = v; };
@@ -813,6 +836,7 @@
             distanceM: dM,
             feet: photoMode && inSpace && Logic.feetInFrame(state.aim.elev, Logic.halfFov(st.photoW, st.photoH, st.fxPx)),
             faces: photoMode ? st.faces : 0,
+            dark: photoMode && st.tooDark,
             brace: photoMode && st.planBrace,
             spin: photoMode ? inSpace && Logic.spinWarning(state.spin, st.steps || 0, state.aim)
               : state.recording && state.recSpinDeg > 90 && (st.walkSteps || 0) < 2,
@@ -1077,10 +1101,11 @@
     const totalPhotos = state.clusters.reduce((s, c) => s + c.photos.length, 0);
     totalCountBadge.textContent = String(totalPhotos + state.videos.length);
 
-    // Ghost overlay (shows last photo of active cluster)
+    // Ghost overlay: last photo of the active cluster, unless another lens took it (its size would mislead the aim)
     const lastPhoto = active.photos[active.photos.length - 1];
-    if (state.mode === 'photo' && state.ghostEnabled && lastPhoto && state.cameraReady) {
-      ghostEl.src = lastPhoto.url;
+    const ghostPhoto = lastPhoto && (!isNativeCam2 || Logic.lensOf(lastPhoto) === cam2State.lens) ? lastPhoto : null;
+    if (state.mode === 'photo' && state.ghostEnabled && ghostPhoto && state.cameraReady) {
+      ghostEl.src = ghostPhoto.url;
       ghostEl.classList.remove('hidden');
     } else {
       ghostEl.classList.add('hidden');
@@ -1088,7 +1113,7 @@
 
     // Last thumbnail button
     if (lastPhoto) {
-      lastThumbImg.src = lastPhoto.url;
+      lastThumbImg.src = thumbUrl(lastPhoto);
       lastThumbImg.classList.remove('hidden');
       lastThumbFallback.classList.add('hidden');
     } else {
@@ -1138,11 +1163,11 @@
         const item = document.createElement('div');
         item.className = 'gal-item';
         const tag = (p.warnings && p.warnings.length) ? `⚠️ ${escHtml(p.warnings[0])}` : `N:${escHtml(p.vision?.sharpness ?? '—')}`;
-        item.innerHTML = `<img src="${escHtml(p.url)}" alt="" /><span class="gal-tag">${tag}</span>`;
+        item.innerHTML = `<img src="${escHtml(thumbUrl(p))}" alt="" loading="lazy" decoding="async" /><span class="gal-tag">${tag}</span>`;
         const del = document.createElement('button');
         del.className = 'gal-del';
         del.textContent = '×';
-        del.onclick = () => {
+        confirmTap(del, () => 'Sil?', () => {
           discardPhoto(p);
           c.photos.splice(idx, 1);
           if (!c.photos.length) c.health = { level: 'warn', label: 'Boş küme — köprü kare çek!' };
@@ -1150,7 +1175,7 @@
           refreshCoverage();
           renderGalleryModal();
           renderUI();
-        };
+        });
         item.appendChild(del);
         grid.appendChild(item);
       });
@@ -1169,12 +1194,12 @@
         del.className = 'btn-secondary';
         del.style.cssText = 'padding:4px 8px;font-size:11px;';
         del.textContent = 'Sil';
-        del.onclick = () => {
+        confirmTap(del, () => 'Emin misin?', () => {
           if (isNativeCam2 && v.nativeFile) fetch(`/__cam/media/${encodeURIComponent(v.nativeFile)}`, { method: 'DELETE' }).catch(() => {});
           if (isNativeCam2 && v.imuFile) fetch(`/__cam/media/${encodeURIComponent(v.imuFile)}`, { method: 'DELETE' }).catch(() => {});
           if (v.url && v.url.startsWith('blob:')) URL.revokeObjectURL(v.url);
           state.videos.splice(idx, 1); saveSession(); renderGalleryModal(); renderUI();
-        };
+        });
         row.appendChild(del);
         vbox.appendChild(row);
       });
@@ -1705,7 +1730,7 @@
     }
   };
 
-  $('clearSessionBtn').onclick = () => {
+  confirmTap($('clearSessionBtn'), () => `${allPhotos().length} fotoğraf ve ${state.videos.length} video silinecek. Silmek için tekrar bas.`, () => {
     for (const c of state.clusters) {
       for (const p of c.photos) {
         if (p.url && p.url.startsWith('blob:')) URL.revokeObjectURL(p.url);
@@ -1732,7 +1757,7 @@
     renderUI();
     $('shareModal').classList.add('hidden');
     showToast('🗑️ Yeni oturum başlatıldı.');
-  };
+  });
 
   // Register Service Worker for offline installable PWA (skip inside native APK loopback)
   if (!isNativeApk && 'serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {

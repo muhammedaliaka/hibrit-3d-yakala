@@ -9,7 +9,7 @@
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="icon.svg" />
   <title>Hibrit 3D Yakala — Kamera, Kümeleme &amp; Aktarım</title>
-  <link rel="stylesheet" href="styles.css?v=11" />
+  <link rel="stylesheet" href="styles.css?v=12" />
 </head>
 <body>
   <!-- Üst Kontrol Çubuğu -->
@@ -90,7 +90,6 @@
     <!-- Sağ Üst Hızlı Araçlar -->
     <div class="hud-right">
       <button type="button" class="mini-tool scene-pill" id="sceneTypeBtn" title="Çekim Modu: Mekan (Oda/Koridor) veya Model (Tek Nesne/Şişe)">🏛 Mekan</button>
-      <button type="button" class="mini-tool hidden" id="qualityToggleBtn" title="Video Kalitesi: 1080p H.264 20M / 4K HEVC 40M">HD</button>
       <button type="button" class="mini-tool hidden" id="lensToggleBtn" title="Ana (1x) / Ultra-Geniş (0.6x) Lens">1x</button>
       <button type="button" class="mini-tool hidden" id="lockToggleBtn" title="Işık ve renk kilidi (odak serbest kalır)">🔓</button>
       <button type="button" class="mini-tool active" id="ghostToggleBtn" title="Hayalet Hizalama (Önceki Kare)">👻</button>
@@ -100,6 +99,8 @@
       <label class="mini-tool" title="Galeriden Ekle">
         ＋<input type="file" id="quickImportInput" accept="image/*,video/*" multiple hidden />
       </label>
+      <!-- Son sırada: lens değişince gizlenir, üsttekiler yerinden oynamaz -->
+      <button type="button" class="mini-tool hidden" id="qualityToggleBtn" title="Video Kalitesi: 1080p H.264 20M / 4K HEVC 40M">HD</button>
     </div>
 
     <!-- Kayıt Göstergesi (Video Modunda) -->

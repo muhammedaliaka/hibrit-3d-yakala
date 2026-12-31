@@ -101,7 +101,12 @@ html, body {
 }
 
 /* ALERT BANNER */
+/* Lies over the camera image: a warning that comes, goes or wraps must not move the buttons under a finger. */
 .alert-banner {
+  position: absolute;
+  top: 54px;
+  left: 0;
+  right: 0;
   padding: 11px 14px;
   font-size: 16px;
   font-weight: 700;
@@ -176,7 +181,7 @@ html.native-cam2 .camera-fallback {
 /* HUD */
 .hud-left {
   position: absolute;
-  top: 10px;
+  top: 72px;
   left: 10px;
   display: flex;
   flex-direction: column;
@@ -296,7 +301,7 @@ html.native-cam2 .camera-fallback {
 
 .hud-right {
   position: absolute;
-  top: 10px;
+  top: 72px;
   right: 10px;
   display: flex;
   flex-direction: column;
@@ -879,3 +884,5 @@ html.native-cam2 .camera-fallback {
 .gal-item img { width: 100%; height: 100%; object-fit: cover; }
 .gal-tag { position: absolute; bottom: 2px; left: 2px; right: 2px; font-size: 9px; font-weight: 800; padding: 1px 3px; border-radius: 4px; background: rgba(0,0,0,0.75); color: #fff; text-align: center; }
 .gal-del { position: absolute; top: 2px; right: 2px; width: 20px; height: 20px; border-radius: 50%; border: none; background: rgba(239,68,68,0.9); color: #fff; font-size: 11px; cursor: pointer; }
+.gal-del.armed { width: auto; height: 28px; padding: 0 10px; border-radius: 14px; font-weight: 700; }
+.btn-danger.armed { background: #a8403c; color: #fff; }

@@ -111,8 +111,19 @@ out.spin = { still: L.spinWarning(s, 5, aim(35)), stepped: L.spinWarning(s, 6, a
 const step = x => L.nextStep({ sceneType: 'space', hasUltra: true, lens: 'ultra', skeletonGrid: full.grid, startAz: 15, skeletonPhotos: 36, detailPhotos: 0, ...x });
 out.lens = { early: step({ lens: 'wide', skeletonGrid: L.emptyGrid(), skeletonPhotos: 0 }).action, detail: step({}).action, noUltra: step({ hasUltra: false, lens: 'wide' }).done, done: step({ lens: 'wide', detailPhotos: 12 }).done,
   passes: [L.passOf('space', true, 'ultra'), L.passOf('space', true, 'wide'), L.passOf('space', false, 'wide'), L.passOf('object', true, 'wide')].join() };
+const appSrc = fs.readFileSync(process.argv[2] + '/app.js', 'utf8').replace(/\r/g, ''), at = appSrc.indexOf('function confirmTap(');
+let now = 1000, timer = null;
+const confirmTap = at < 0 ? null : new Function('Date', 'setTimeout', 'clearTimeout', `${appSrc.slice(at, appSrc.indexOf('\n  }\n', at) + 5)}; return confirmTap;`)(
+  { now: () => now }, fn => { timer = fn; return 1; }, () => { timer = null; });
+const taps = waits => { // one tap after each wait; a wait over 4 s lets the question expire
+  let deleted = 0; const seen = [], b = { textContent: '×', classList: { add() {}, remove() {} } };
+  timer = null; confirmTap(b, () => 'Sil?', () => deleted++);
+  for (const w of waits) { now += w; if (w > 4000 && timer) { const f = timer; timer = null; f(); } b.onclick(); seen.push(b.textContent); }
+  return `${deleted} ${seen.join(',')}`;
+};
+out.confirm = confirmTap && { one: taps([0]), two: taps([0, 900]), bounce: taps([0, 120]), late: taps([0, 5000]) };
 const say = x => { const i = L.pickInstruction({ rotSpeed: 0, vision: img.a, ...x }); return i && i.text; };
-out.say = { calm: say({}), all: say({ rotSpeed: 90, faces: 1, feet: true, spin: true }), person: say({ faces: 1, spin: true }), spin: say({ spin: true }), wall: say({ vision: img.blank }), noVision: say({ vision: null }) };
+out.say = { calm: say({}), all: say({ rotSpeed: 90, faces: 1, feet: true, spin: true }), person: say({ faces: 1, spin: true }), spin: say({ spin: true }), wall: say({ vision: img.blank }), dark: say({ dark: true, brace: true }), noVision: say({ vision: null }) };
 const e1 = L.lookFromEuler(0, 90, 0), e2 = L.lookFromEuler(270, 125, 0), e3 = L.lookFromEuler(0, 50, 0);
 out.euler = [e1.az, e1.elev, e2.az, e2.elev, e3.elev].map(v => Math.round(v));
 console.log(JSON.stringify(out));
@@ -167,6 +178,9 @@ public class CaptureMathTest {
     boolean moving = z.feed(20, 0.8, 0, 60, 10000) || z.feed(20, 0.8, 0, 60, 12000);
     z.feed(20, 0.8, 0, 2, 13000);
     p("zone", early + " " + fine + " " + moving + " " + z.feed(20, 0.8, 0, 2, 14000));
+    // {stops missing, live luma, shutter control}: both lenses face down on a table, a dim room, a window behind, no shutter control.
+    p("tooDark", CaptureMath.tooDarkToLock(1.32, 74, true) + " " + CaptureMath.tooDarkToLock(0.32, 44, true) + " " + CaptureMath.tooDarkToLock(0.32, 80, true)
+        + " " + CaptureMath.tooDarkToLock(0, 40, true) + " " + CaptureMath.tooDarkToLock(0, 12, false) + " " + CaptureMath.tooDarkToLock(0, 90, false));
     CaptureMath.StepCounter st = new CaptureMath.StepCounter();
     for (int i = 0; i < 100; i++) st.feed(0, 9.81 + 0.3 * Math.sin(i), 0, 5, i * 20L);
     int calm = st.steps();
@@ -263,14 +277,16 @@ def run(record, tp: Path) -> None:
     s = o["say"]
     check("tek seferde tek yonerge, oncelik sirali", s["calm"] is None and s["noVision"] is None and s["all"].startswith("Çok hızlı") and "biri var" in s["person"]
           and "adım yana" in s["spin"] and "Düz duvar" in s["wall"], s)
+    check("silmek iki dokunus ister, titreyen parmak silmez", o["confirm"] == {"one": "0 Sil?", "two": "1 Sil?,×", "bounce": "0 Sil?,Sil?", "late": "0 Sil?,Sil?"}, o["confirm"])
+    check("karanlik uyarisi cekimden once gelir", s["dark"].startswith("Çok karanlık"), s["dark"])
     check("tarayici yon acilari", o["euler"] == [0, 0, 90, 35, -40], o["euler"])
 
     # release consistency and capture rules that only exist as Android calls
     ctl, man = (JAVA / "NativeCamera2Controller.java").read_text(encoding="utf-8"), (ROOT / "android_apk" / "AndroidManifest.xml").read_text(encoding="utf-8")
     sw, html = (APP / "sw.js").read_text(encoding="utf-8"), (APP / "index.html").read_text(encoding="utf-8")
     core, tags = re.findall(r"'\./([\w.]+)'", sw), re.findall(r'<script src="([\w.]+)"', html)
-    check("surum ve cevrimdisi dosya listesi tutarli", 'versionCode="25"' in man and 'versionName="3.6.0"' in man and "yakala-3d-v19" in sw
-          and "Hibrit3DYakalaAPK/3.6.0" in (JAVA / "MainActivity.java").read_text(encoding="utf-8")
+    check("surum ve cevrimdisi dosya listesi tutarli", 'versionCode="26"' in man and 'versionName="3.6.1"' in man and "yakala-3d-v20" in sw
+          and "Hibrit3DYakalaAPK/3.6.1" in (JAVA / "MainActivity.java").read_text(encoding="utf-8")
           and all((APP / f).exists() for f in core) and set(tags) <= set(core), ", ".join(tags))
     still = ctl[ctl.index("ImageFormat.JPEG, CaptureMath.burstCount") :][:1400]
     check("odak asla dondurulmuyor, seri cekimde kare dusmuyor", "CONTROL_AF_MODE_OFF" not in ctl and "acquireNextImage" in still and "acquireLatestImage" not in still
@@ -278,6 +294,18 @@ def run(record, tp: Path) -> None:
     video = ctl[ctl.index("videoBuilder = req;") :][:400]
     check("video isigi izler: foto kilidi kayda tasinmaz", "if (autoLock) aeAwLock = false;" in video.split("applyPhotogrammetryControls(req)")[0], "yalniz renk kilitli")
 
+    check("telefon puani lensle dusmez", "capScore = Math.max(capScore, computeCapabilityScore(" in ctl, "en iyi lensin puani kalir")
+    check("isik kilidi karanlikta kurulmaz, cekim de onu beklemez", re.search(r"if \(settled && !tooDark\) lockExposureNow\(\);", ctl) and "!aeAwLock && !tooDark &&" in ctl, "kilit ve bekleme ayni kosulda")
+    css, app_js = (APP / "styles.css").read_text(encoding="utf-8"), (APP / "app.js").read_text(encoding="utf-8")
+    rule = lambda sel: css[css.index("\n" + sel + " {") :].split("}", 1)[0]
+    tools = re.findall(r'id="(\w+)"', html[html.index('class="hud-right"') : html.index('id="recIndicator"')])
+    check("uyari cikinca dugmeler yerinden oynamaz", "position: absolute" in rule(".alert-banner") and all("top: 72px" in rule(x) for x in (".hud-left", ".hud-right"))
+          and tools[-1] == "qualityToggleBtn", " ".join(tools))
+    check("galeri kucuk resimleri yalniz gorununce yukler, silme dugmeleri onaylidir", 'loading="lazy"' in app_js and app_js.count("confirmTap(") == 4
+          and not re.search(r"clearSessionBtn'\)\.onclick", app_js), f"{app_js.count('confirmTap(')} kullanim")
+    srv = (JAVA / "LocalBridgeServer.java").read_text(encoding="utf-8")
+    check("galeri tam boy fotograf acmaz", app_js.count("thumbUrl(") == 2 and '"1".equals(q.get("thumb"))' in srv and "inSampleSize" in srv, "kucuk resim telefonda uretilir")
+    check("hayalet kare yalniz ayni lensten gelir", re.search(r"ghostPhoto = [^;]*lensOf\(lastPhoto\) === cam2State\.lens", app_js), "baska lensin karesi hizalamayi yaniltir")
     javac = find_javac()
     if not javac:
         check("Java pozlama/seri/jiroskop", True, "ATLANDI: javac bulunamadi, Java testleri calismadi")
@@ -298,6 +326,7 @@ def run(record, tp: Path) -> None:
     calm, walked = map(int, j["steps"].split())
     check("Java isik kilidi, bolge ve adim", 30 <= int(j["lockAt"]) <= 40 and j["zone"] == "false false false true" and calm == 0 and walked >= 5,
           f"kilit karesi {j['lockAt']}, bolge {j['zone']}, adim {j['steps']}")
+    check("Java karanlikta isik ve renk kilitlenmez", j["tooDark"] == "true true false false true false", j["tooDark"])
     top, bottom, cb, cr = map(int, j["grid"].split())
     check("Java canli kare, yon ve odak uzakligi", top > 190 and bottom < 70 and (cb, cr) == (100, 160) and j["look"] == "0 0 0 0 40" and j["focal"] == "3333 3400 3333",
           f"{j['grid']} / {j['look']} / {j['focal']}")

@@ -194,6 +194,7 @@ public class NativeCamera2Controller implements SensorEventListener {
     private final Object previewLock = new Object();
     private volatile boolean autoLock = true;
     private volatile boolean awbLock = false;
+    private volatile boolean tooDark = false;
     private volatile int exposureZone = 0;
     private volatile long lockedExpNs = 0L;
     private volatile int lockedIso = 0;
@@ -350,12 +351,13 @@ public class NativeCamera2Controller implements SensorEventListener {
     }
 
     private void refreshTierAndProfile() {
-        capScore = computeCapabilityScore(
+        // The score rates the phone: a simpler ultra-wide lens must not cost it burst frames, JPEG quality or gyro rate.
+        capScore = Math.max(capScore, computeCapabilityScore(
                 totalRamGb, cpuCores, hwLevel,
                 has4k, has4k60, has60fps,
                 ultraCamId != null, teleCamId != null, hasHardwareDepth,
                 hasOis, focusCalib,
-                hasRaw, hasManualSensor, hasHwStepDetector, hasGyro);
+                hasRaw, hasManualSensor, hasHwStepDetector, hasGyro));
         deviceTier = classifyTier(capScore);
         tierLabel = tierLabelTr(deviceTier);
         if ("ULTRA".equals(deviceTier)) {
@@ -1141,7 +1143,10 @@ public class NativeCamera2Controller implements SensorEventListener {
                         || ae == CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED ? 1 : 0);
                 int awbOk = awb == null || awbLock ? -1 : (awb == CaptureResult.CONTROL_AWB_STATE_CONVERGED ? 1 : 0);
                 double product = (double) lastExposureNs * Math.max(1, lastIso) * lastBoost;
-                if (convergence.feed(aeOk, awbOk, product, now)) lockExposureNow();
+                boolean settled = convergence.feed(aeOk, awbOk, product, now);
+                CaptureMath.ExposurePlan plan = planNow();
+                tooDark = settled && CaptureMath.tooDarkToLock(plan.underEv, liveLuma, "manual".equals(plan.mode));
+                if (settled && !tooDark) lockExposureNow();
             }
         }
     };
@@ -1260,6 +1265,7 @@ public class NativeCamera2Controller implements SensorEventListener {
             if (autoLock) {
                 aeAwLock = false;
                 awbLock = false;
+                tooDark = false;
                 convergence.reset();
             }
             if (jpegReader != null) jpegReader.close();
@@ -1396,7 +1402,7 @@ public class NativeCamera2Controller implements SensorEventListener {
     /** Waits for the automatic light lock and for calm hands, but never long enough to feel stuck. */
     private void waitUntilReady(boolean smartWait) {
         long lockDeadline = System.currentTimeMillis() + 1500L;
-        while (autoLock && !aeAwLock && System.currentTimeMillis() < lockDeadline) {
+        while (autoLock && !aeAwLock && !tooDark && System.currentTimeMillis() < lockDeadline) {
             try { Thread.sleep(25); } catch (InterruptedException e) { return; }
         }
         double calm = CaptureMath.MAX_BLUR_PX / (CaptureMath.pxPerDeg(lens.fxPx) * CaptureMath.SHUTTER_CAP_NS * 1e-9 + 1e-9);
@@ -1924,10 +1930,10 @@ public class NativeCamera2Controller implements SensorEventListener {
                 focalMm, fxPx, sensorW, sensorH, lastFocusDistance, estDistanceM, lastIso, lastSharpness, lastLuma,
                 gyroDegS, tiltDeg, pitchDeg, azimuthDeg, walkSteps, photoCount, videoCount, safeEsc(lastError))
                 + String.format(Locale.US,
-                ",\"lockState\":\"%s\",\"exposureZone\":%d,\"planExpMs\":%.1f,\"planIso\":%d,\"planBlurPx\":%.2f,\"planBrace\":%s,"
+                ",\"lockState\":\"%s\",\"tooDark\":%s,\"exposureZone\":%d,\"planExpMs\":%.1f,\"planIso\":%d,\"planBlurPx\":%.2f,\"planBrace\":%s,"
                         + "\"exposureMode\":\"%s\",\"camAzDeg\":%.1f,\"camElevDeg\":%.1f,\"camRollDeg\":%.1f,\"steps\":%d,\"liveSeq\":%d,\"liveLuma\":%.0f,"
                         + "\"faces\":%d,\"faceDetect\":%s,\"lenses\":[%s]}",
-                aeAwLock ? "locked" : (autoLock ? "searching" : "off"), exposureZone,
+                aeAwLock ? "locked" : (autoLock ? "searching" : "off"), tooDark && !aeAwLock ? "true" : "false", exposureZone,
                 plan.expNs / 1e6, plan.iso, plan.blurPx, plan.brace ? "true" : "false", plan.mode,
                 camAzDeg, camElevDeg, camRollDeg, stepCount(), liveSeq, liveLuma, faceCount,
                 lens.faceMode != CaptureRequest.STATISTICS_FACE_DETECT_MODE_OFF ? "true" : "false", lensesJson());
