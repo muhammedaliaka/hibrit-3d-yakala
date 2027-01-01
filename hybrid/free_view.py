@@ -331,12 +331,15 @@ def main() -> None:
     ap.add_argument("--ply", default="ODA_3DGS_TEMIZ.ply")
     ap.add_argument("--reach", type=float, action="append", default=None)
     ap.add_argument("--held-out", type=int, default=8, help="Yalnizca egitimde kullanilmayan her N. fotografin noktalari (0 = hepsi)")
+    ap.add_argument("--eval-names", default="", help="Egitimde kullanilmayan fotograflarin adlari, virgulle (egitimde --eval-names verildiyse ayni liste)")
     ap.add_argument("--json", type=Path, default=None)
     ap.add_argument("--sheet", type=Path, default=None, help="Yan yana: dogrulanmis noktalar | modeller")
     a = ap.parse_args()
     gts, masks, vm, Ks, names = load_photos(a.data, a.masks, a.ref / "refined_poses.json", 800)
     P, deg = load_params(a.ref / a.ply)
-    src = list(range(0, len(gts), a.held_out)) if a.held_out else list(range(len(gts)))
+    from train_3dgs import split_frames
+
+    src = split_frames(names, a.held_out, a.eval_names)[1] or list(range(len(gts)))
     cloud = build_cloud(P, gts, masks, vm, Ks, deg, sources=src)
     print(f"dogrulanmis nokta {len(cloud['pts'])}, piksellerin %{cloud['confirmed_pct']}'i, orta uzaklik {cloud['median_depth']:.2f}", flush=True)
     del P

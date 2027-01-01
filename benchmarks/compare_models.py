@@ -2,8 +2,8 @@
 
   python benchmarks/compare_models.py DATA --masks MASKS --model eski=/content/kor_v1 --model yeni=/content/oda_3dgs_out
 
-Every photo: exposure matched, masked pixels left out. Held-out photos (every 8th): their camera is refined first, as
-training did for the others. Use masks that do not come from one of the compared models.
+Every photo: exposure matched, masked pixels left out. Held-out photos (every 8th, or the --eval-names given to the
+training): their camera is refined first, as training did for the others. Use masks that do not come from one of the compared models.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ def main() -> None:
     from gsplat import rasterization
 
     from splat_render import load_splat, load_views
-    from train_3dgs import apply_pose_delta
+    from train_3dgs import apply_pose_delta, split_frames
 
     ap = argparse.ArgumentParser()
     ap.add_argument("data", type=Path)
@@ -34,6 +34,7 @@ def main() -> None:
     ap.add_argument("--ply", default="ODA_3DGS_TEMIZ.ply")
     ap.add_argument("--long-side", type=int, default=1200)
     ap.add_argument("--test-every", type=int, default=8)
+    ap.add_argument("--eval-names", default="", help="Egitimde kullanilmayan fotograflarin adlari, virgulle (egitimde --eval-names verildiyse ayni liste)")
     ap.add_argument("--sheet", type=Path, default=None, help="Test fotograflari: gercek | modeller")
     ap.add_argument("--json", type=Path, default=None)
     a = ap.parse_args()
@@ -48,6 +49,8 @@ def main() -> None:
         n = len(g["xyz"])
         cols = torch.cat([g["dc"][:, None], g["rest"].view(n, 3, -1).transpose(1, 2)], 1)
         deg = int(round(math.sqrt(cols.shape[1]))) - 1
+        names = [v["name"] for v in views]
+        tr_idx, te_idx = split_frames(names, a.test_every, a.eval_names)
         each = {}
         for i, v in enumerate(views):
             gt, keep = torch.from_numpy(v["gt"]).to(dev), torch.from_numpy(v["mask"]).to(dev)
@@ -56,7 +59,7 @@ def main() -> None:
             base[:3] = torch.tensor(v["w2c"][:3, :4], dtype=torch.float32, device=dev)
             d = torch.zeros((2, 3), device=dev, requires_grad=True)
             opt = torch.optim.Adam([d], lr=0.03)
-            best, pic, test = -1.0, None, i % a.test_every == 0
+            best, pic, test = -1.0, None, i in te_idx
             for it in range(61 if test else 1):
                 vm = apply_pose_delta(base, torch.stack([d[0], -d[0]]), torch.stack([d[1], -d[1]]), 0, size)[None]
                 r, _, _ = rasterization(means=g["xyz"], quats=g["quat"], scales=g["scale"], opacities=g["opacity"], colors=cols, viewmats=vm, Ks=K,
@@ -74,8 +77,7 @@ def main() -> None:
             each[v["name"]] = round(best, 2)
             if test and a.sheet is not None:
                 rows.setdefault(v["name"], [(v["gt"] * 255).astype(np.uint8)]).append((pic.cpu().numpy() * 255).astype(np.uint8))
-        names = [v["name"] for v in views]
-        te, tr = names[:: a.test_every], [x for i, x in enumerate(names) if i % a.test_every]
+        te, tr = [names[i] for i in te_idx], [names[i] for i in tr_idx]
         res[name] = {"splats": n, "train_db": round(float(np.mean([each[x] for x in tr])), 2), "test_db": round(float(np.mean([each[x] for x in te])), 2),
                      "worst": sorted(each.items(), key=lambda kv: kv[1])[:6], "each": each}
         print(name, {k: v for k, v in res[name].items() if k != "each"}, flush=True)
