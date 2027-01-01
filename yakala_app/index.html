@@ -110,6 +110,14 @@
     </div>
 
     <!-- İki kez reddedilen kare: tekrar çek ya da yine de sakla -->
+    <div class="retake-panel hidden" id="roomPanel" role="alertdialog" aria-labelledby="roomMsg">
+      <div class="retake-msg" id="roomMsg"></div>
+      <div class="room-note">Eski fotoğraflar silinmez, Paylaş ekranında saklanır.</div>
+      <div class="retake-actions">
+        <button type="button" class="retake-main" id="roomNewBtn"></button>
+        <button type="button" class="retake-keep" id="roomSameBtn"></button>
+      </div>
+    </div>
     <div class="retake-panel hidden" id="retakePanel" role="alertdialog" aria-labelledby="retakeMsg">
       <div class="retake-msg" id="retakeMsg"></div>
       <div class="retake-actions">
@@ -247,8 +255,14 @@
           <div class="transfer-status" id="zipStatus">Tüm fotoğraflar, kümeler, videolar ve sensör kayıtları tek ZIP’te toplanır.</div>
         </div>
 
+        <div class="transfer-card">
+          <div class="transfer-title">3. Sıradaki Oda</div>
+          <button type="button" class="btn-secondary" id="newRoomBtn">＋ Yeni oda başlat (bu çekim saklanır)</button>
+          <div id="roomList"></div>
+        </div>
+
         <div class="transfer-card danger-zone">
-          <button type="button" class="btn-danger" id="clearSessionBtn">🗑️ Yeni Oturum (Tümünü Temizle)</button>
+          <button type="button" class="btn-danger" id="clearSessionBtn">🗑️ Bu çekimi sil</button>
         </div>
       </div>
     </div>

@@ -46,6 +46,7 @@
 | `v68_cekim lens sirasi - once genis, sonra ana lens` | ✅ | {"early": "ultra", "detail": "wide", "noUltra": true, "done": true, "passes": "skeleton,detail,skeleton,object"} |
 | `v68_cekim oda hedefi 120 kare - iki genis tur, sonra yakin cekim` | ✅ | {"two": ["0>ultra", "0|1. tur, göğüs hizası: her adımda dur, çek", "40|2. tur, baş hizası: telefonu kaldır, aynı yolu yürü", "80>wide", "80|Ayrıntı: duvar, kapı ve tabloları 1-2 m' |
 | `v68_cekim sayac her turda 40'a sayar, eksik yon varken tur bitmez` | ✅ | {"two": ["0>ultra", "0|1. tur, göğüs hizası: her adımda dur, çek", "40|2. tur, baş hizası: telefonu kaldır, aynı yolu yürü", "80>wide", "80|Ayrıntı: duvar, kapı ve tabloları 1-2 m' |
+| `v68_cekim eski cekim duruyorsa sorar, cekim surerken ya da cevaptan sonra sormaz` | ✅ | {"yesterday": true, "stillShooting": false, "answered": false, "askedLongAgo": true, "empty": false, "noTime": false, "clockBack": false, "next": "room", "object": ""} |
 | `v68_cekim tek seferde tek yonerge, oncelik sirali` | ✅ | {"calm": null, "all": "Çok hızlı dönüyorsun. Dur, yavaşla.", "person": "Kadrajda biri var. Çıkmasını bekle.", "spin": "Yerinde dönüyorsun. Bir adım yana kay, sonra çek.", "wall": " |
 | `v68_cekim silmek iki dokunus ister, titreyen parmak silmez` | ✅ | {"one": "0 Sil?", "two": "1 Sil?,×", "bounce": "0 Sil?,Sil?", "late": "0 Sil?,Sil?"} |
 | `v68_cekim karanlik uyarisi cekimden once gelir` | ✅ | Çok karanlık. Işığı aç ya da aydınlık tarafa dön. |
@@ -56,7 +57,8 @@
 | `v68_cekim telefon puani lensle dusmez` | ✅ | en iyi lensin puani kalir |
 | `v68_cekim isik kilidi karanlikta kurulmaz, cekim de onu beklemez` | ✅ | kilit ve bekleme ayni kosulda |
 | `v68_cekim uyari cikinca dugmeler yerinden oynamaz` | ✅ | sceneTypeBtn lensToggleBtn lockToggleBtn ghostToggleBtn ringToggleBtn tourToggleBtn switchCamBtn quickImportInput qualityToggleBtn |
-| `v68_cekim galeri kucuk resimleri yalniz gorununce yukler, silme dugmeleri onaylidir` | ✅ | 4 kullanim |
+| `v68_cekim galeri kucuk resimleri yalniz gorununce yukler, silme dugmeleri onaylidir` | ✅ | 5 kullanim |
+| `v68_cekim yeni oda eskisini silmez - saklama ve bosaltma tek islemde` | ✅ | once sakla, sonra bosalt |
 | `v68_cekim galeri tam boy fotograf acmaz` | ✅ | kucuk resim telefonda uretilir |
 | `v68_cekim hayalet kare yalniz ayni lensten gelir` | ✅ | baska lensin karesi hizalamayi yaniltir |
 | `v68_cekim Java pozlama plani` | ✅ | {"dim": "10.00 1200 0.77 false 0.00 manual", "bright": "2.00 100 0.15 false 0.00 manual", "fast": "4.88 2458 1.50 false 0.00 manual", "tele": "4.77 2513 1.50 false 0.00 manual", "d |

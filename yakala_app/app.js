@@ -37,6 +37,7 @@
     busy: false, // a photo is being taken or checked
     tries: null, // consecutive rejected photos at one spot
     pending: null, // rejected photo waiting for "keep" or "retake"
+    asking: false, // "new room or same room?" is on screen
     spin: null, // rotation without stepping aside
     holdAlertUntil: 0,
     startAzimuthDeg: null,
@@ -160,7 +161,7 @@
     if (tb.textContent !== step.text) tb.textContent = step.text;
     tb.dataset.action = step.action || '';
     tb.classList.toggle('tappable', Boolean(step.action));
-    tb.classList.toggle('hidden', !state.tourEnabled || !state.cameraReady || Boolean(state.pending)
+    tb.classList.toggle('hidden', !state.tourEnabled || !state.cameraReady || Boolean(state.pending) || state.asking
       || !alertBanner.classList.contains('hidden'));
   }
 
@@ -351,16 +352,19 @@
     });
   }
 
+  function sessionRecord() {
+    return {
+      clusters: state.clusters.map(c => ({ ...c, photos: c.photos.map(({ url, ...rest }) => rest) })),
+      activeClusterId: state.activeClusterId, nextClusterNum: state.nextClusterNum,
+      videos: state.videos.map(({ url, ...rest }) => rest), sweepGrid: state.sweepGrid
+    };
+  }
+
   async function saveSession() {
     try {
       const db = await openDB();
       const tx = db.transaction(STORE, 'readwrite');
-      const cleanClusters = state.clusters.map(c => ({
-        ...c,
-        photos: c.photos.map(({ url, ...rest }) => rest)
-      }));
-      const cleanVideos = state.videos.map(({ url, ...rest }) => rest);
-      tx.objectStore(STORE).put({ clusters: cleanClusters, activeClusterId: state.activeClusterId, nextClusterNum: state.nextClusterNum, videos: cleanVideos, sweepGrid: state.sweepGrid }, 'current');
+      tx.objectStore(STORE).put(sessionRecord(), 'current');
       tx.oncomplete = () => db.close();
       tx.onerror = () => db.close();
       tx.onabort = () => db.close();
@@ -378,24 +382,166 @@
         req.onsuccess = () => res(req.result);
         req.onerror = () => rej(req.error);
       });
-      if (!data || !data.clusters?.length) return;
-      state.clusters = data.clusters.map(c => ({
-        ...c,
-        photos: c.photos.map(p => ({
-          ...p,
-          url: p.nativeFile ? `/__cam/media/${p.nativeFile}` : (p.blob ? URL.createObjectURL(p.blob) : '')
-        }))
-      }));
-      state.videos = (data.videos || []).map(v => ({
-        ...v,
-        url: v.nativeFile ? `/__cam/media/${v.nativeFile}` : (v.blob ? URL.createObjectURL(v.blob) : '')
-      }));
-      state.activeClusterId = data.activeClusterId || state.clusters[0].id;
-      state.nextClusterNum = data.nextClusterNum || (state.clusters.length + 1);
-      if (data.sweepGrid) state.sweepGrid = data.sweepGrid;
+      if (data && data.clusters?.length) adoptRecord(data);
     } catch (e) {
       console.warn('Oturum okuma uyarısı:', e);
     }
+  }
+
+  function adoptRecord(data) {
+    const mediaUrl = m => (m.nativeFile ? `/__cam/media/${m.nativeFile}` : (m.blob ? URL.createObjectURL(m.blob) : ''));
+    state.clusters = data.clusters.map(c => ({ ...c, photos: c.photos.map(p => ({ ...p, url: mediaUrl(p) })) }));
+    state.videos = (data.videos || []).map(v => ({ ...v, url: mediaUrl(v) }));
+    state.activeClusterId = data.activeClusterId || state.clusters[0].id;
+    state.nextClusterNum = data.nextClusterNum || (state.clusters.length + 1);
+    if (data.sweepGrid) state.sweepGrid = data.sweepGrid;
+  }
+
+  const emptyRecord = () => ({
+    clusters: [{ id: 'c1', name: 'Küme 1: Ana Açı', photos: [], health: { level: 'root', label: 'İlk fotoğraf (Kök)' } }],
+    activeClusterId: 'c1', nextClusterNum: 2, videos: [], sweepGrid: Logic.emptyGrid()
+  });
+
+  /* Shows another session on screen: an empty one or a stored room. */
+  function useRecord(data) {
+    for (const m of [...allPhotos(), ...state.videos]) if (m.url && m.url.startsWith('blob:')) URL.revokeObjectURL(m.url);
+    state.loopClosed = false;
+    state.startAzimuthDeg = null;
+    state.recSpinDeg = 0;
+    state.whipPanCount = 0;
+    state.maxRecSpeed = 0;
+    resetCaptureState();
+    adoptRecord(data);
+    setSceneNotes(data.scene || {});
+    refreshCoverage();
+    saveSession();
+    renderUI();
+    meterAfresh();
+  }
+
+  /* Another room has its own light and colour, and an empty one starts on the widest lens again. */
+  function meterAfresh() {
+    if (!isNativeCam2) return;
+    state.autoLensDone = false;
+    const lock = on => fetch(`/__cam/lock?on=${on}`, { method: 'POST' });
+    // Off then on: "on" alone meters brightness again but keeps the white balance of the last room.
+    if (cam2State.lockState !== 'off') lock(0).then(() => lock(1)).catch(() => {});
+  }
+
+  // Ceiling height, notes and mirrors describe one room, so they are stored with it and never carried to the next.
+  const SCENE_FIELDS = [
+    ['referenceScaleM', 'yakala_ref_scale_m', 'refScaleInput'], ['maxWallSpanM', 'yakala_wall_span_m', 'wallSpanInput'],
+    ['sceneNote', 'yakala_scene_note', 'sceneNoteInput'], ['hasMirror', 'yakala_has_mirror', 'hasMirrorChk']
+  ];
+  const sceneNotes = () => Object.fromEntries(SCENE_FIELDS.map(([k]) => [k, state[k]]));
+
+  function setSceneNotes(scene) {
+    for (const [k, key, id] of SCENE_FIELDS) {
+      const flag = k === 'hasMirror';
+      state[k] = flag ? Boolean(scene[k]) : scene[k] || '';
+      localStorage.setItem(key, flag ? (state[k] ? '1' : '0') : state[k]);
+      if (flag) $(id).checked = state[k]; else $(id).value = state[k];
+    }
+  }
+
+  /* Starts an empty room, or opens a stored one. The room on screen is stored in the same transaction that replaces it:
+   * if the app is closed half way, either both happened or neither. Photo files are not touched. */
+  async function switchRoom(openKey) {
+    if (state.busy || state.recording) return false;
+    state.busy = true;
+    try {
+      if (state.pending) discardPhoto(closeRetakePanel());
+      const db = await openDB();
+      const next = await new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE, 'readwrite'), store = tx.objectStore(STORE);
+        let data = emptyRecord();
+        if (allPhotos().length || state.videos.length) store.put({ ...sessionRecord(), scene: sceneNotes() }, `room:${Date.now()}`);
+        if (openKey) {
+          store.get(openKey).onsuccess = e => {
+            data = e.target.result;
+            if (!data) { tx.abort(); return; }
+            store.put(data, 'current');
+            store.delete(openKey);
+          };
+        } else {
+          store.put(data, 'current');
+        }
+        tx.oncomplete = () => resolve(data);
+        tx.onerror = tx.onabort = () => reject(tx.error || new Error('oda bulunamadı'));
+      }).finally(() => db.close());
+      useRecord(next);
+      return true;
+    } catch (e) {
+      showToast(`Oda değiştirilemedi, çekimin yerinde: ${e.message || e}`, 3500);
+      return false;
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  async function storedRooms() {
+    const db = await openDB();
+    return new Promise((resolve, reject) => {
+      const rooms = [], req = db.transaction(STORE, 'readonly').objectStore(STORE).openCursor(IDBKeyRange.bound('room:', 'room;'), 'prev');
+      req.onsuccess = () => {
+        const c = req.result;
+        if (!c) { resolve(rooms); return; }
+        rooms.push({ key: c.key, photos: c.value.clusters.flatMap(x => x.photos), videos: c.value.videos || [] });
+        c.continue();
+      };
+      req.onerror = () => reject(req.error);
+    }).finally(() => db.close());
+  }
+
+  async function deleteRoom(room) {
+    const db = await openDB();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE, 'readwrite');
+      tx.objectStore(STORE).delete(room.key);
+      tx.oncomplete = resolve;
+      tx.onerror = tx.onabort = () => reject(tx.error);
+    }).finally(() => db.close());
+    deleteMedia([...room.photos, ...room.videos]);
+  }
+
+  function deleteMedia(items) {
+    if (!isNativeCam2) return;
+    for (const f of items.flatMap(m => [m.nativeFile, m.imuFile]).filter(Boolean)) {
+      fetch(`/__cam/media/${encodeURIComponent(f)}`, { method: 'DELETE' }).catch(() => {});
+    }
+  }
+
+  function describeShots(photos, videos) {
+    const last = Math.max(0, ...[...photos, ...videos].map(s => Date.parse(s.ts) || 0));
+    const when = last ? new Date(last).toLocaleString('tr-TR', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) : '';
+    return [`${photos.length} fotoğraf`, videos.length && `${videos.length} video`, when].filter(Boolean).join(', ');
+  }
+
+  function askRoom(lead) {
+    const thing = state.sceneType === 'object' ? ['nesne', 'nesneye'] : ['oda', 'odaya'];
+    $('roomMsg').textContent = `${lead}: ${describeShots(allPhotos(), state.videos)}. Yeni ${thing[0]} mı çekeceksin?`.replace('nesne mı', 'nesne mi');
+    $('roomNewBtn').textContent = `Yeni ${thing[0]}`;
+    $('roomSameBtn').textContent = `Aynı ${thing[1]} devam`;
+    state.asking = true;
+    $('roomPanel').classList.remove('hidden');
+    updateTourBar();
+  }
+
+  function closeRoomPanel() {
+    state.asking = false;
+    $('roomPanel').classList.add('hidden');
+    updateTourBar();
+  }
+
+  /* On start and on return to the app: photos of an earlier room must not mix with the next one. */
+  function askIfOldRoom() {
+    if (state.asking || state.pending || state.busy || state.recording || document.querySelector('.modal:not(.hidden)')) return;
+    if (Logic.isOldRoom([...allPhotos(), ...state.videos], Number(localStorage.getItem('yakala_same_room_at')), Date.now())) askRoom('Önceki çekim duruyor');
+  }
+
+  function roomUndecided() {
+    if (state.asking) showToast('Önce yukarıdan seç: yeni mi, aynı mı?', 2200);
+    return state.asking;
   }
 
   function getActiveCluster() {
@@ -1207,7 +1353,28 @@
     }
   }
 
+  async function renderRoomList() {
+    const list = $('roomList');
+    const rooms = await storedRooms().catch(() => []);
+    list.innerHTML = '';
+    for (const room of rooms) {
+      const row = document.createElement('div'), name = document.createElement('span'), open = document.createElement('button'), del = document.createElement('button');
+      row.className = 'room-row';
+      name.textContent = describeShots(room.photos, room.videos);
+      open.type = del.type = 'button';
+      open.className = 'btn-secondary';
+      open.textContent = 'Aç';
+      open.onclick = async () => { if (await switchRoom(room.key)) { renderShareModal(); showToast('Oda açıldı. Şimdi gönderebilirsin.', 2400); } };
+      del.className = 'btn-secondary';
+      del.textContent = 'Sil';
+      confirmTap(del, () => 'Emin misin?', () => deleteRoom(room).then(renderRoomList, () => showToast('Silinemedi.')));
+      row.append(name, open, del);
+      list.appendChild(row);
+    }
+  }
+
   function renderShareModal() {
+    renderRoomList();
     const totalPhotos = state.clusters.reduce((s, c) => s + c.photos.length, 0);
     const blurry = state.clusters.reduce((s, c) => s + c.photos.filter(p => p.warnings.includes('bulanık')).length, 0);
     const weakClusters = state.clusters.filter(c => c.photos.length && (c.health?.level === 'danger' || c.health?.level === 'warn'));
@@ -1421,7 +1588,22 @@
 
   $('startCameraBtn').onclick = startCamera;
   $('sensorPermBtn').onclick = enableSensors;
-  $('shutterBtn').onclick = () => (state.mode === 'photo' ? takePhoto() : toggleVideoRecord());
+  $('shutterBtn').onclick = () => {
+    if (roomUndecided()) return;
+    if (state.mode === 'photo') takePhoto(); else toggleVideoRecord();
+  };
+  $('roomNewBtn').onclick = async () => {
+    if (await switchRoom()) { closeRoomPanel(); showToast('Yeni oda başladı. Eskisi Paylaş ekranında duruyor.', 3000); }
+  };
+  $('roomSameBtn').onclick = () => {
+    localStorage.setItem('yakala_same_room_at', String(Date.now()));
+    closeRoomPanel();
+  };
+  $('newRoomBtn').onclick = async () => {
+    if (!allPhotos().length && !state.videos.length) { showToast('Bu oda zaten boş, çekmeye başlayabilirsin.'); return; }
+    if (await switchRoom()) { $('shareModal').classList.add('hidden'); showToast('Yeni oda başladı. Eskisi Paylaş ekranında duruyor.', 3000); }
+  };
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) askIfOldRoom(); });
 
   $('ghostToggleBtn').onclick = () => {
     state.ghostEnabled = !state.ghostEnabled;
@@ -1457,8 +1639,9 @@
     };
   }
   $('tourBar').onclick = () => {
-    const lens = $('tourBar').dataset.action;
-    if (lens && isNativeCam2 && !state.busy) setLens(lens).catch(() => {});
+    const action = $('tourBar').dataset.action;
+    if (action === 'room') askRoom('Bu oda tamam');
+    else if (action && isNativeCam2 && !state.busy) setLens(action).catch(() => {});
   };
   $('retakeBtn').onclick = () => takePhoto();
   $('retakeKeepBtn').onclick = () => {
@@ -1537,8 +1720,10 @@
     if (state.cameraReady) startCamera();
   };
 
-  $('fallbackFileInput').onchange = e => { handleFileImport([...e.target.files]); e.target.value = ''; };
-  $('quickImportInput').onchange = e => { handleFileImport([...e.target.files]); e.target.value = ''; };
+  $('fallbackFileInput').onchange = $('quickImportInput').onchange = e => {
+    if (!roomUndecided()) handleFileImport([...e.target.files]);
+    e.target.value = '';
+  };
 
   $('addClusterBtn').onclick = () => {
     const num = state.nextClusterNum++;
@@ -1735,32 +1920,11 @@
   };
 
   confirmTap($('clearSessionBtn'), () => `${allPhotos().length} fotoğraf ve ${state.videos.length} video silinecek. Silmek için tekrar bas.`, () => {
-    for (const c of state.clusters) {
-      for (const p of c.photos) {
-        if (p.url && p.url.startsWith('blob:')) URL.revokeObjectURL(p.url);
-        if (isNativeCam2 && p.nativeFile) fetch(`/__cam/media/${encodeURIComponent(p.nativeFile)}`, { method: 'DELETE' }).catch(() => {});
-      }
-    }
-    for (const v of state.videos) {
-      if (v.url && v.url.startsWith('blob:')) URL.revokeObjectURL(v.url);
-      if (isNativeCam2 && v.nativeFile) fetch(`/__cam/media/${encodeURIComponent(v.nativeFile)}`, { method: 'DELETE' }).catch(() => {});
-      if (isNativeCam2 && v.imuFile) fetch(`/__cam/media/${encodeURIComponent(v.imuFile)}`, { method: 'DELETE' }).catch(() => {});
-    }
-    state.clusters = [{ id: 'c1', name: 'Küme 1: Ana Açı', photos: [], health: { level: 'root', label: 'İlk fotoğraf (Kök)' } }];
-    state.activeClusterId = 'c1';
-    state.videos = [];
-    state.nextClusterNum = 2;
-    state.loopClosed = false;
-    state.startAzimuthDeg = null;
-    state.recSpinDeg = 0;
-    state.whipPanCount = 0;
-    state.maxRecSpeed = 0;
     if (state.pending) discardPhoto(closeRetakePanel());
-    resetCaptureState();
-    saveSession();
-    renderUI();
+    deleteMedia([...allPhotos(), ...state.videos]);
+    useRecord(emptyRecord());
     $('shareModal').classList.add('hidden');
-    showToast('🗑️ Yeni oturum başlatıldı.');
+    showToast('🗑️ Bu çekim silindi.');
   });
 
   // Register Service Worker for offline installable PWA (skip inside native APK loopback)
@@ -1775,5 +1939,6 @@
     renderUI();
     if (isNativeCam2) startNativeCam2Loop();
     else updateDeviceTierPill(getActiveDeviceProfile());
+    askIfOldRoom();
   });
 })();

@@ -116,7 +116,7 @@ const walk = hasUltra => {
   const log = []; let lens = 'wide', wide = 0, near = 0;
   for (let n = 0; n <= 130; n++) {
     let i = step({ hasUltra, lens, skeletonPhotos: wide, detailPhotos: near });
-    if (i.action) { log.push(`${n}>${i.action}`); lens = i.action; i = step({ hasUltra, lens, skeletonPhotos: wide, detailPhotos: near }); }
+    if (i.action && !i.done) { log.push(`${n}>${i.action}`); lens = i.action; i = step({ hasUltra, lens, skeletonPhotos: wide, detailPhotos: near }); }
     const text = i.text.replace(/ \(.*/, '');
     if (!log.length || log[log.length - 1].split('|')[1] !== text) log.push(`${n}|${text}`);
     if (i.done) break;
@@ -126,6 +126,10 @@ const walk = hasUltra => {
 };
 out.walk = { two: walk(true), one: walk(false), count: [step({ skeletonPhotos: 12 }).text, step({ skeletonPhotos: 52 }).text, step({ lens: 'wide', detailPhotos: 7 }).text],
   sideMissing: step({ skeletonPhotos: 60, skeletonGrid: part.grid }), video: step({ recording: true, skeletonPhotos: 0, loopClosed: true, detailPhotos: 40 }).done, goal: L.ROOM_GOAL };
+const noon = Date.parse('2027-01-01T12:00:00Z'), shot = min => ({ ts: new Date(noon - min * 60000).toISOString() });
+out.room = { yesterday: L.isOldRoom([shot(4000), shot(3990)], 0, noon), stillShooting: L.isOldRoom([shot(50), shot(2)], 0, noon), answered: L.isOldRoom([shot(4000)], noon - 60000, noon),
+  askedLongAgo: L.isOldRoom([shot(4000)], noon - 3600000, noon), empty: L.isOldRoom([], 0, noon), noTime: L.isOldRoom([{}], 0, noon), clockBack: L.isOldRoom([shot(-600)], 0, noon),
+  next: step({ lens: 'wide', detailPhotos: 40 }).action, object: step({ sceneType: 'object' }).action || '' };
 const appSrc = fs.readFileSync(process.argv[2] + '/app.js', 'utf8').replace(/\r/g, ''), at = appSrc.indexOf('function confirmTap(');
 let now = 1000, timer = null;
 const confirmTap = at < 0 ? null : new Function('Date', 'setTimeout', 'clearTimeout', `${appSrc.slice(at, appSrc.indexOf('\n  }\n', at) + 5)}; return confirmTap;`)(
@@ -291,10 +295,12 @@ def run(record, tp: Path) -> None:
     check("lens sirasi: once genis, sonra ana lens", o["lens"] == {"early": "ultra", "detail": "wide", "noUltra": True, "done": True, "passes": "skeleton,detail,skeleton,object"}, o["lens"])
     w = o["walk"]
     at = lambda log: [(x.split("|")[0], x.split("|")[1].split(":")[0]) if "|" in x else x for x in log]
-    check("oda hedefi 120 kare: iki genis tur, sonra yakin cekim", at(w["two"]) == ["0>ultra", ("0", "1. tur, göğüs hizası"), ("40", "2. tur, baş hizası"), "80>wide", ("80", "Ayrıntı"), ("120", "Çekim tamam. Bitirebilirsin.")]
-          and at(w["one"]) == [("0", "1. tur, göğüs hizası"), ("40", "2. tur, baş hizası"), ("80", "Ayrıntı"), ("120", "Çekim tamam. Bitirebilirsin.")] and w["goal"] == 120, w)
+    check("oda hedefi 120 kare: iki genis tur, sonra yakin cekim", at(w["two"]) == ["0>ultra", ("0", "1. tur, göğüs hizası"), ("40", "2. tur, baş hizası"), "80>wide", ("80", "Ayrıntı"), ("120", "Çekim tamam. Yeni oda için dokun.")]
+          and at(w["one"]) == [("0", "1. tur, göğüs hizası"), ("40", "2. tur, baş hizası"), ("80", "Ayrıntı"), ("120", "Çekim tamam. Yeni oda için dokun.")] and w["goal"] == 120, w)
     check("sayac her turda 40'a sayar, eksik yon varken tur bitmez", [x[x.rindex("("):] for x in w["count"]] == ["(12/40)", "(12/40)", "(7/40)"]
           and "done" not in w["sideMissing"] and "tavan" in w["sideMissing"]["text"] and w["video"] is True, w)
+    check("eski cekim duruyorsa sorar, cekim surerken ya da cevaptan sonra sormaz", o["room"] == {"yesterday": True, "stillShooting": False, "answered": False, "askedLongAgo": True,
+          "empty": False, "noTime": False, "clockBack": False, "next": "room", "object": ""}, o["room"])
     s = o["say"]
     check("tek seferde tek yonerge, oncelik sirali", s["calm"] is None and s["noVision"] is None and s["all"].startswith("Çok hızlı") and "biri var" in s["person"]
           and "adım yana" in s["spin"] and "Düz duvar" in s["wall"], s)
@@ -306,8 +312,8 @@ def run(record, tp: Path) -> None:
     ctl, man = (JAVA / "NativeCamera2Controller.java").read_text(encoding="utf-8"), (ROOT / "android_apk" / "AndroidManifest.xml").read_text(encoding="utf-8")
     sw, html = (APP / "sw.js").read_text(encoding="utf-8"), (APP / "index.html").read_text(encoding="utf-8")
     core, tags = re.findall(r"'\./([\w.]+)'", sw), re.findall(r'<script src="([\w.]+)"', html)
-    check("surum ve cevrimdisi dosya listesi tutarli", 'versionCode="27"' in man and 'versionName="3.6.2"' in man and "yakala-3d-v21" in sw
-          and "Hibrit3DYakalaAPK/3.6.2" in (JAVA / "MainActivity.java").read_text(encoding="utf-8")
+    check("surum ve cevrimdisi dosya listesi tutarli", 'versionCode="28"' in man and 'versionName="3.7.0"' in man and "yakala-3d-v22" in sw
+          and "Hibrit3DYakalaAPK/3.7.0" in (JAVA / "MainActivity.java").read_text(encoding="utf-8")
           and all((APP / f).exists() for f in core) and set(tags) <= set(core), ", ".join(tags))
     still = ctl[ctl.index("ImageFormat.JPEG, CaptureMath.burstCount") :][:1400]
     check("odak asla dondurulmuyor, seri cekimde kare dusmuyor", "CONTROL_AF_MODE_OFF" not in ctl and "acquireNextImage" in still and "acquireLatestImage" not in still
@@ -322,8 +328,11 @@ def run(record, tp: Path) -> None:
     tools = re.findall(r'id="(\w+)"', html[html.index('class="hud-right"') : html.index('id="recIndicator"')])
     check("uyari cikinca dugmeler yerinden oynamaz", "position: absolute" in rule(".alert-banner") and all("top: 72px" in rule(x) for x in (".hud-left", ".hud-right"))
           and tools[-1] == "qualityToggleBtn", " ".join(tools))
-    check("galeri kucuk resimleri yalniz gorununce yukler, silme dugmeleri onaylidir", 'loading="lazy"' in app_js and app_js.count("confirmTap(") == 4
+    check("galeri kucuk resimleri yalniz gorununce yukler, silme dugmeleri onaylidir", 'loading="lazy"' in app_js and app_js.count("confirmTap(") == 5
           and not re.search(r"clearSessionBtn'\)\.onclick", app_js), f"{app_js.count('confirmTap(')} kullanim")
+    switch = app_js[app_js.index("async function switchRoom(") :].split("\n  }\n", 1)[0]
+    check("yeni oda eskisini silmez: saklama ve bosaltma tek islemde", switch.count("db.transaction(") == 1 and switch.index("`room:") < switch.index("'current'")
+          and "DELETE" not in switch and "deleteMedia" not in switch and re.search(r"shutterBtn'\)\.onclick = \(\) => \{\s+if \(roomUndecided\(\)\) return;", app_js), "once sakla, sonra bosalt")
     srv = (JAVA / "LocalBridgeServer.java").read_text(encoding="utf-8")
     check("galeri tam boy fotograf acmaz", app_js.count("thumbUrl(") == 2 and '"1".equals(q.get("thumb"))' in srv and "inSampleSize" in srv, "kucuk resim telefonda uretilir")
     check("hayalet kare yalniz ayni lensten gelir", re.search(r"ghostPhoto = [^;]*lensOf\(lastPhoto\) === cam2State\.lens", app_js), "baska lensin karesi hizalamayi yaniltir")

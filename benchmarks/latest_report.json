@@ -220,6 +220,11 @@
     "detail": "{\"two\": [\"0>ultra\", \"0|1. tur, göğüs hizası: her adımda dur, çek\", \"40|2. tur, baş hizası: telefonu kaldır, aynı yolu yürü\", \"80>wide\", \"80|Ayrıntı: duvar, kapı ve tabloları 1-2 m'"
   },
   {
+    "check": "v68_cekim eski cekim duruyorsa sorar, cekim surerken ya da cevaptan sonra sormaz",
+    "ok": true,
+    "detail": "{\"yesterday\": true, \"stillShooting\": false, \"answered\": false, \"askedLongAgo\": true, \"empty\": false, \"noTime\": false, \"clockBack\": false, \"next\": \"room\", \"object\": \"\"}"
+  },
+  {
     "check": "v68_cekim tek seferde tek yonerge, oncelik sirali",
     "ok": true,
     "detail": "{\"calm\": null, \"all\": \"Çok hızlı dönüyorsun. Dur, yavaşla.\", \"person\": \"Kadrajda biri var. Çıkmasını bekle.\", \"spin\": \"Yerinde dönüyorsun. Bir adım yana kay, sonra çek.\", \"wall\": \""
@@ -272,7 +277,12 @@
   {
     "check": "v68_cekim galeri kucuk resimleri yalniz gorununce yukler, silme dugmeleri onaylidir",
     "ok": true,
-    "detail": "4 kullanim"
+    "detail": "5 kullanim"
+  },
+  {
+    "check": "v68_cekim yeni oda eskisini silmez - saklama ve bosaltma tek islemde",
+    "ok": true,
+    "detail": "once sakla, sonra bosalt"
   },
   {
     "check": "v68_cekim galeri tam boy fotograf acmaz",

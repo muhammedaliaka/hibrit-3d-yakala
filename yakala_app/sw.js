@@ -1,4 +1,4 @@
-const CACHE = 'yakala-3d-v21';
+const CACHE = 'yakala-3d-v22';
 const CORE = ['./', './index.html', './styles.css', './vision.js', './matcher.js', './capture_logic.js', './zip.js', './app.js', './manifest.webmanifest', './icon.svg'];
 
 self.addEventListener('install', e => {

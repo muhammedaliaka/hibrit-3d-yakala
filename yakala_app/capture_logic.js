@@ -12,7 +12,9 @@ window.CaptureLogic = (() => {
     minLinks: 8, goodLinks: 30, neighbourDeg: 60, maxNeighbours: 12,
     // Frame edge this far below the horizon always contains the photographer's own feet.
     feetDeg: 99,
-    maxTries: 2, rowDeg: 18, spinDeg: 30, spinPhotos: 2
+    maxTries: 2, rowDeg: 18, spinDeg: 30, spinPhotos: 2,
+    // One room takes about a quarter of an hour; photos this much older belong to a room that was left.
+    roomGapMs: 30 * 60 * 1000
   };
 
   // Photos for one room: two walks with the wide lens (chest, then head height), then one close walk with the main lens.
@@ -246,7 +248,13 @@ window.CaptureLogic = (() => {
     return !hasUltra || lens === 'ultra' ? 'skeleton' : 'detail';
   }
 
-  /* What to shoot next, and which lens it needs. action is a lens id when a tap should switch to it. */
+  /* True when the stored photos are from an earlier visit. keptAt: when the user last said "same room". */
+  function isOldRoom(shots, keptAt, now) {
+    const last = Math.max(0, ...shots.map(s => Date.parse(s.ts) || 0));
+    return last > 0 && now - Math.max(last, keptAt || 0) > LIMITS.roomGapMs;
+  }
+
+  /* What to shoot next, and which lens it needs. action: what a tap on the instruction does, a lens id or 'room'. */
   function nextStep({ sceneType, hasUltra, lens, skeletonGrid, startAz, skeletonPhotos, detailPhotos, recording, loopClosed }) {
     const { rows } = countGrid(skeletonGrid);
     if (sceneType === 'object') {
@@ -275,7 +283,7 @@ window.CaptureLogic = (() => {
       if (hasUltra && lens === 'ultra') return { text: 'Geniş çekim tamam: dokun, 1x lensle ayrıntıya geç', action: 'wide' };
       return { text: `Ayrıntı: duvar, kapı ve tabloları 1-2 m'den dik çek (${near}/${GOALS.detail})` };
     }
-    return { text: 'Çekim tamam. Bitirebilirsin.', done: true };
+    return { text: 'Çekim tamam. Yeni oda için dokun.', done: true, action: 'room' };
   }
 
   /* One instruction at a time: the first problem that applies wins. */
@@ -301,6 +309,6 @@ window.CaptureLogic = (() => {
   return {
     LIMITS, ROOM_GOAL, MESSAGES, angleBetween, lookFromEuler, aimOf, lensOf, bestOverlap, overlapHealth, relink, blurVerdict, feetInFrame,
     halfFov, gatePhoto, nextTry, emptyGrid, rowOf, coverageFromPhotos, mergeGrids, countGrid, coverageGaps, spinState,
-    spinWarning, passOf, nextStep, pickInstruction
+    spinWarning, passOf, isOldRoom, nextStep, pickInstruction
   };
 })();

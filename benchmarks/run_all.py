@@ -612,7 +612,7 @@ def main() -> None:
         pr_src = (ROOT / "hybrid" / "prune_ply.py").read_text(encoding="utf-8")
         nc_src = (ROOT / "android_apk" / "src" / "com" / "hibrit3d" / "yakala" / "NativeCamera2Controller.java").read_text(encoding="utf-8")
         assert "const W = 160;" in vis_src and "motionBlur" in vis_src and "ch: 5" in vis_src and "earlier.length / 16" in vis_src
-        assert "yakala-3d-v21" in sw_src
+        assert "yakala-3d-v22" in sw_src
         assert "CONTROL_AE_ANTIBANDING_MODE_50HZ" in nc_src
         assert "init_min_tri_angle = 8.0" in rvl_src and "Visual-Loop" in rvl_src
         assert "aspect > 2.2" in tsdf_src and "vox_size * 2.6" in tsdf_src

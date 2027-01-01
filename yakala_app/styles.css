@@ -502,6 +502,9 @@ html.native-cam2 .camera-fallback {
   z-index: 24;
 }
 .retake-msg { font-size: 17px; font-weight: 700; line-height: 1.35; margin-bottom: 14px; }
+.room-note { margin: -8px 0 14px; font-size: 14px; line-height: 1.35; color: var(--muted); }
+.room-row { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-top: 1px solid rgba(255,255,255,0.08); font-size: 13.5px; }
+.room-row span { flex: 1; min-width: 0; }
 .retake-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .retake-actions button {
   min-height: 58px;
