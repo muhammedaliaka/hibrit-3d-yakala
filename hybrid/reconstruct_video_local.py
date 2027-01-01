@@ -318,6 +318,41 @@ draw();
     out_html.write_text(html, encoding="utf-8")
 
 
+def dense_second_look(rec, frames: list[Path], names: list[str], rots: dict, frame_meta: dict, camera_of: dict, mode: str):
+    """(map, report): follow plain walls too and re-place loosely tied photos; the old map stays unless independent points prefer the new one."""
+    if mode == "off" or len(names) > 240:
+        return rec, {"used": False, "reason": "kapali" if mode == "off" else "kare sayisi fazla"}
+    import dense_align as da
+    from match_guard import candidate_pairs, check_reconstruction, phone_up, quarter_turns
+
+    t0 = time.perf_counter()
+    try:
+        model, why = da.load_matcher(allow_download=mode == "on")
+        if model is None:
+            print(f"[4b/5] Sik hizalama atlandi: {why}")
+            return rec, {"used": False, "reason": why}
+        look = [rots.get(n) for n in names]
+        pairs = candidate_pairs(look, seq=4, max_look=60.0) if sum(r is not None for r in look) >= 0.8 * len(names) else [(i, j) for i in range(len(names)) for j in range(i + 1, min(len(names), i + 13))]
+        print(f"[4b/5] Sik hizalama (RoMa v2): {len(pairs)} cift...")
+        m = da.match_photos(model, frames, [quarter_turns(phone_up(frame_meta.get(n))) for n in names], pairs)
+        del model
+        torch.cuda.empty_cache()
+        new, report = da.refine(rec, m, names, rots, camera_of)
+        if new is rec:
+            return rec, {"used": False, "reason": report["skipped"]}
+        judge = da.sift_pairs(frames, pairs)
+        ok, verdict = da.better(da.independent_error(rec, names, judge), da.independent_error(new, names, judge), rec.num_reg_images(), new.num_reg_images())
+        wrong = check_reconstruction(new, rots, names)[0] if sum(r is not None for r in look) >= 5 else []
+        ok = ok and not wrong
+        print(f"      [Sik] bagimsiz SIFT hakemi: {verdict} | telefonla celisen {wrong or 'yok'} -> {'yeni harita' if ok else 'eski harita kaldi'} ({time.perf_counter() - t0:.0f} sn)")
+        if ok:
+            new.extract_colors_for_all_images(str(frames[0].parent))
+        return (new if ok else rec), {"used": ok, "judge": verdict, "wrong_direction": wrong, "seconds": round(time.perf_counter() - t0, 1), **report}
+    except Exception as exc:  # the first map is complete; a failing extra step must not cost the whole run
+        print(f"      [Sik] atlandi: {exc}")
+        return rec, {"used": False, "reason": str(exc)}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("session_dir", type=Path)
@@ -328,6 +363,7 @@ def main() -> None:
     parser.add_argument("--fresh", action="store_true", help="Mevcut kareleri yoksay ve videodan yeniden cikar")
     parser.add_argument("--floor-to-ceiling-m", type=float, default=0.0, help="Gercek oda yuksekligi (m) ile otomatik metrik olcekleme")
     parser.add_argument("--no-auto-cam", action="store_true", help="Otomatik BIC kamera bozulma modeli secimini kapat")
+    parser.add_argument("--dense-match", choices=("auto", "on", "off"), default="auto", help="RoMa v2 ile ikinci, sik hizalama: auto=model bilgisayarda varsa, on=yoksa indir (~1.1 GB, DINOv3 lisansi), off=kapali")
     parser.add_argument("--include-stale-videos", action="store_true", help="Fotograflardan >6 saat uzak videolarin da karistirilmasina izin ver")
     args = parser.parse_args()
 
@@ -706,7 +742,10 @@ def main() -> None:
     if final_names != kept:
         raise RuntimeError(f"Cikarilan fotograflar geri geldi ya da fotograf kayboldu: {sorted(final_names ^ kept)}")
 
+    rec, dense_info = dense_second_look(rec, frames, names, rots, frame_meta, {n: cam_of[n] for n in names}, args.dense_match)
+
     errs = np.array([p.error for p in rec.points3D.values()])
+    reg_ids = sorted(rec.reg_image_ids())
     final_cam = rec.camera(rec.image(reg_ids[0]).camera_id)
 
     if args.photo_side > args.max_side and photo_src:
@@ -756,6 +795,7 @@ def main() -> None:
         "removed_wrong_direction": wrong,
         "unregistered": sorted(set(names) - {rec.image(i).name for i in rec.reg_image_ids()}),
         "peak_vram_gib": round(peak_vram, 3),
+        "dense_match": dense_info,
         "points3d_before_prune": pts_before,
         "dropped_gt_2px": len(dropped),
         "final_points3d": int(rec.num_points3D()),

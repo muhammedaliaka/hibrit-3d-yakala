@@ -126,6 +126,10 @@ Tek repoda toplanmış, **Python 3.12 / PyTorch 2.6–2.11 / torchvision 0.18–
     - **Onaysız silme:** Fotoğraf, video ve "Tümünü Temizle" tek dokunuşla siliyordu; artık ikinci dokunuş ister, soru `4` saniyede kalkar.
     - **Galeri belleği:** Küçük resimler tam boy fotoğraftan açılıyordu; `72` fotoğraflık galeri baştan sona gezilince bellek artışı `575 → 68 MB`.
     - **Hayalet kare:** Yalnız aynı lensle çekilmiş son kare bindirilir; başka lensin karesi hizalamayı yanıltıyordu.
+  - **v6.8.7 — düz duvarlı, zayıf bağlı fotoğraflar yerine oturuyor (`hybrid/dense_align.py`):** Köşe noktası arayan eşleştirici düz duvarda bir şey bulamaz; böyle bir fotoğraf birkaç noktaya asılı kalıp santimetrelerce kayabiliyor, hata da görünmüyordu. Hizalamadan sonra **RoMa v2** her fotoğrafın düzenli noktalarını aynı yöne bakan fotoğraflarda izler; pusula denetiminden geçen izlerle her fotoğraf, *diğer* fotoğrafların söylediğine göre yeniden yerleştirilir.
+    - **Bağımsız hakem:** Yeni harita, işe hiç karışmamış SIFT noktalarında eskisinden kötüyse, fotoğraf kaybettiriyorsa ya da telefonun yönüyle çelişiyorsa kullanılmaz; eski harita kalır.
+    - **Sonuç (`v6.8.4` haritası → yeni, baştan sona gerçek komutla):** Koridorda en az `30` ortak noktalı komşu sayısı ortanca `11 → 21`, en az `2 → 4`; hiç ortak nokta olmayan fotoğraf alanı ortanca `%50 → %17`; en kötü fotoğrafın bağımsız hatası `4.4 → 0.7 px`, ortanca hata neredeyse aynı (`0.52 → 0.51 px`). Mavi odada yerleşen fotoğraf `69 → 71` / `72`; komşu ortanca `23 → 25`, en az `0 → 8`; boş alan `%38 → %12`; bağımsız hata ortanca `0.88 → 0.72 px`. Bu haritalarla yeni model henüz eğitilmedi, görüntü kalitesine etkisi ölçülmedi.
+    - **Kullanım:** `--dense-match auto` (varsayılan: model bilgisayarda varsa), `on` (yoksa indirir, `~1.1 GB`), `off`. Kurulum: `pip install --no-deps romav2==2.0.1`. Tek Tık defterinde `SIK_HIZALAMA` kutusu, varsayılan kapalı. RTX 3070 Ti dizüstünde (`2.2 GB` bellek) `70` fotoğraflık çekime `2–2.5` dakika ekler; ekran kartı meşgulse daha uzun sürer.
   - **Açık kalan:** `gsplat` ilk kurulumda `T4` üzerinde yaklaşık `15` dakika derlenir.
 - **v5.5 360° Kutup/Halka Derinlik Hizalama & Çevrimdışı Kitapçık Tam Eşliği (`23/23 PASS`):**
   - **`hybrid/pano_depth_align.py` (saf NumPy):** `equirect_split.py` (`indoor8` / `indoor7` / `cube6`) ile bölünen 360° karelerin bağımsız monoküler derinlik haritalarını küresel yarıçap (`r = ||P||`) uzayında **halka dikişi + MAD-filtreli tavan/zemin kutup oylaması** ile hizalar; sentetik 4.5× ölçek-bozuk oda testinde dikiş/kutup hatasını **`>0.40 → <0.03`** seviyesine indirir (yüzen tavan/zemin plakalarını önler!). `FEEDFORWARD_360_L4.ipynb` içine bağlandı.
@@ -248,3 +252,5 @@ Tek repoda toplanmış, **Python 3.12 / PyTorch 2.6–2.11 / torchvision 0.18–
 
 ## Lisans Notları
 Bu repodaki `vendor/` altındaki üçüncü taraf projeler kendi orijinal lisanslarıyla (`NAFNet/LICENSE`, `Real-ESRGAN/LICENSE`, `Restormer/LICENSE.md`) yer almaktadır.
+
+`--dense-match` isteğe bağlıdır ve repoya dahil değildir: **RoMa v2** kodu ve ağırlıkları MIT; omurgası **DINOv3**, [Meta'nın DINOv3 lisansına](https://github.com/facebookresearch/dinov3/blob/main/LICENSE.md) tabidir (sonuç yayımlanırsa DINOv3 belirtilmelidir).

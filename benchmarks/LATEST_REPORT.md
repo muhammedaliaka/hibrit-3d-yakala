@@ -2,7 +2,7 @@
 
 | Kontrol | Durum | Detay |
 |---|---|---|
-| `py_compile` | ✅ | 63 Python files |
+| `py_compile` | ✅ | 65 Python files |
 | `colab_notebooks` | ✅ | 4 notebooks valid JSON |
 | `js_syntax` | ✅ | 6 JS files |
 | `metric_scale_ransac` | ✅ | RMSE=0.0 cm, inliers=120 |
@@ -64,6 +64,9 @@
 | `v68_cekim Java isik kilidi, bolge ve adim` | ✅ | kilit karesi 31, bolge false false false true, adim 0 6 |
 | `v68_cekim Java karanlikta isik ve renk kilitlenmez` | ✅ | true true false false true false |
 | `v68_cekim Java canli kare, yon ve odak uzakligi` | ✅ | 200 60 100 160 / 0 0 0 0 40 / 3333 3400 3333 |
+| `v687_dense_replace` | ✅ | 16 cm / 2.7 derece kayik foto 0.08 cm'ye indi, kayip foto 0.15 cm ile yerlesti, digerleri yerinde |
+| `v687_independent_judge` | ✅ | 50 ciftte 3 px'ten uzak olan 7 -> 0; ters yon reddedildi |
+| `v687_no_silent_download` | ✅ | model yoksa indirmeden atlandi (model dosyalari bilgisayarda yok) |
 | `v684_free_view` | ✅ | tam 52.44 dB, delik %5.67 ve sis %3.26 goruldu, 256 eksik nokta yalniz delige eklendi |
 | `v684_phone_direction` | ✅ | yatik/egik 0.00 derece hata, tarayici acilari kullanilmadi |
 | `v684_pair_guard` | ✅ | 320/400 dogru eslesme kaldi, tekrar eden desen ve ters yon elendi |

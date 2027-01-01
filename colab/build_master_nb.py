@@ -133,21 +133,26 @@ print("📦 Algılanan mod:", "HAZIR COLMAP (Hızlı 3DGS ~3 dk!)" if HAS_SPARSE
     code(
         """#@title 3) Kamera Hizalama (Hazır COLMAP varsa otomatik atlar!)
 RECON_DIR = RAW
+#@markdown Düz duvarlı, zayıf bağlanan fotoğrafları ikinci kez ve daha sık noktayla hizalar (yalnız ham çekimde). ~1.1 GB RoMa v2 modeli iner; içindeki DINOv3, Meta'nın DINOv3 lisansına tabidir — kabul ediyorsan aç.
+SIK_HIZALAMA = False #@param {type:"boolean"}
 if HAS_SPARSE:
     n_imgs = len([p for p in (RAW / 'images').iterdir() if p.suffix.lower() in {'.jpg', '.jpeg', '.png'}])
     print(f"⏩ Hazır sparse/0 + {n_imgs} görsel bulundu — COLMAP atlandı!")
 else:
     print("🔧 Ham çekim algılandı: LightGlue kuruluyor ve GPU 3D hizalama başlıyor...")
     !pip install -q --no-warn-conflicts git+https://github.com/cvg/LightGlue.git
+    SIK = "on" if SIK_HIZALAMA else "off"
+    if SIK_HIZALAMA:
+        !pip install -q --no-deps "romav2==2.0.1" && pip install -q einops rich
     # Hizalama 1600 px'te en doğru; eğitim fotoğrafları 2400 px saklanır (Hücre 5'teki MAX_SIDE seçimi gerçekten işe yarasın)
     vids = sorted(p for p in (RAW / 'videos').iterdir() if p.suffix.lower() in {'.mp4', '.mov', '.webm', '.mkv'}) if (RAW / 'videos').exists() else []
     if vids:
         # Doğrudan kendi doğruladığımız reconstruct_video_local.py hattımız (video + varsa clusters/ fotoğraflarını birleştirir!)
-        !python -u /content/hibrit/hybrid/reconstruct_video_local.py "{RAW}" --frames 96 --max-side 1600 --photo-side 2400
+        !python -u /content/hibrit/hybrid/reconstruct_video_local.py "{RAW}" --frames 96 --max-side 1600 --photo-side 2400 --dense-match {SIK}
         RECON_DIR = RAW / 'recon_3d'
     else:
         # Tek kaynak kuralı: Fotoğraf kümeleri de aynı Visual-Loop + FULL_OPENCV BIC + Sim3 + stale-guard hattını kullanır!
-        !python -u /content/hibrit/hybrid/reconstruct_video_local.py "{RAW}" --max-side 1600 --photo-side 2400
+        !python -u /content/hibrit/hybrid/reconstruct_video_local.py "{RAW}" --max-side 1600 --photo-side 2400 --dense-match {SIK}
         RECON_DIR = RAW / 'recon_3d'
         if not ((RECON_DIR / 'sparse' / '0' / 'cameras.bin').exists() or (RECON_DIR / 'sparse' / '0' / 'cameras.txt').exists()):
             raise RuntimeError("COLMAP harita çıkaramadı. Daha örtüşmeli ve ışıklı çekim gerekli.")

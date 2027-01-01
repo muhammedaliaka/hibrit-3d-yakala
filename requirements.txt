@@ -13,3 +13,5 @@ plyfile>=1.0
 cryptography>=42.0
 # Optional GPU matcher (install from git in Colab / venv):
 # git+https://github.com/cvg/LightGlue.git
+# Optional second, dense alignment (hybrid/dense_align.py; weights ~1.1 GB, DINOv3 licence):
+# pip install --no-deps romav2==2.0.1

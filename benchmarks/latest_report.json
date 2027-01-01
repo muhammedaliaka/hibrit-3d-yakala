@@ -2,7 +2,7 @@
   {
     "check": "py_compile",
     "ok": true,
-    "detail": "63 Python files"
+    "detail": "65 Python files"
   },
   {
     "check": "colab_notebooks",
@@ -308,6 +308,21 @@
     "check": "v68_cekim Java canli kare, yon ve odak uzakligi",
     "ok": true,
     "detail": "200 60 100 160 / 0 0 0 0 40 / 3333 3400 3333"
+  },
+  {
+    "check": "v687_dense_replace",
+    "ok": true,
+    "detail": "16 cm / 2.7 derece kayik foto 0.08 cm'ye indi, kayip foto 0.15 cm ile yerlesti, digerleri yerinde"
+  },
+  {
+    "check": "v687_independent_judge",
+    "ok": true,
+    "detail": "50 ciftte 3 px'ten uzak olan 7 -> 0; ters yon reddedildi"
+  },
+  {
+    "check": "v687_no_silent_download",
+    "ok": true,
+    "detail": "model yoksa indirmeden atlandi (model dosyalari bilgisayarda yok)"
   },
   {
     "check": "v684_free_view",
