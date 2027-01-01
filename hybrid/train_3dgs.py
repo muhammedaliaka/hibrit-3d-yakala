@@ -579,8 +579,28 @@ def ckpt_recipe(args, names: list[str], viewmats) -> str:
     what = {k: getattr(args, k, None) for k in keys}
     if getattr(args, "mask_candidates", ""):
         what["people_hidden"] = True  # a model that already learned the hands cannot judge them any more
+    if getattr(args, "eval_names", ""):
+        what["held_out"] = args.eval_names  # a model that already learned a photo cannot be tested on it
     head = json.dumps([what, list(names)], sort_keys=True)
     return hashlib.sha1(head.encode() + poses.tobytes()).hexdigest()[:12]
+
+
+def split_frames(names: list[str], every: int, fixed: str = "") -> tuple[list[int], list[int]]:
+    """(training, held-out) frame numbers. `fixed` names the held-out photos ("photo_0008.jpg,photo_0016.jpg"), so
+    two maps of the same scan are scored on the same photos even when one map holds more photos than the other."""
+    want = {w.strip() for w in fixed.split(",") if w.strip()}
+    if want:
+        held = [i for i, nm in enumerate(names) if nm in want]
+        missing = sorted(want - set(names))
+        if missing:
+            raise ValueError(f"--eval-names: haritada olmayan fotograf: {', '.join(missing)}")
+        if len(held) == len(names):
+            raise ValueError("--eval-names: egitime fotograf kalmadi")
+    elif every > 1 and len(names) >= every * 2:
+        held = list(range(0, len(names), every))
+    else:
+        held = []
+    return [i for i in range(len(names)) if i not in set(held)], held
 
 
 def train(args) -> None:
@@ -805,12 +825,7 @@ def train(args) -> None:
                 frame_weights[i] = float(np.clip(wmap.get(nm, wmap.get(Path(nm).stem, 1.0)), 0.25, 1.0))
 
     # Honest held-out evaluation split: every Nth frame is strictly unseen during training!
-    if args.eval_every > 1 and n_img >= args.eval_every * 2:
-        eval_idx = [i for i in range(n_img) if i % args.eval_every == 0]
-        train_idx = [i for i in range(n_img) if i % args.eval_every != 0]
-    else:
-        eval_idx = []
-        train_idx = list(range(n_img))
+    train_idx, eval_idx = split_frames(names, args.eval_every, args.eval_names)
     print(f"[split] train={len(train_idx)} | held-out test={len(eval_idx)} | eval_every={args.eval_every} | aniso_reg={args.aniso_reg}")
 
     # Coarse-to-fine progressive stages (0.5x -> 0.75x -> 1.0x): ~2.3x faster with FULL final sharpness!
@@ -1541,6 +1556,7 @@ def main() -> None:
     ap.add_argument("--free-space-ratio", type=float, default=0.06, help="Kamera etrafinda bos hava koruma yaricapi (scene_scale orani)")
     ap.add_argument("--opacity-entropy", type=float, default=0.0015, help="Yari-seffaf hava sisi oldurucu entropi cezasi")
     ap.add_argument("--eval-every", type=int, default=8, help="Her N. kare egitim disi birakilir (durust test PSNR/SSIM!)")
+    ap.add_argument("--eval-names", default="", help="Egitim disi birakilacak fotograflarin adlari, virgulle (iki hizalamayi ayni fotograflarla karsilastirmak icin; --eval-every yerine gecer)")
     ap.add_argument("--weights-json", default="", help="SmartEnhance kare kalite agirliklari JSON yolu")
     ap.add_argument("--seed-ply", default="", help="Opsiyonel seed_densify.py yogun duvar/tavan baslangic .ply dosyasi")
     ap.add_argument("--no-prune", action="store_true", help="Otomatik hayalet Gaussian temizligini kapat")

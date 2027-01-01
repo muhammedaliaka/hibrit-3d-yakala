@@ -343,6 +343,29 @@ def run(record, tp: Path) -> None:
     assert gone == ["cut.safetensors", "junk.safetensors"] and (snap / "ok.safetensors").is_file(), gone
     record("v68_broken_weights_purged", True, "2 bozuk silindi, 1 saglam korundu")
 
+    # 10) Two maps of one scan can be scored on the same held-out photos
+    from train_3dgs import split_frames
+    old = [f"p{i:02d}" for i in range(20) if i != 9]
+    new = [f"p{i:02d}" for i in range(20)]
+    tr, ev = split_frames(old, 8)
+    assert ev == [0, 8, 16] and len(tr) == 16 and not set(tr) & set(ev), (tr, ev)
+    fixed = [old[i] for i in ev]
+    assert [new[i] for i in split_frames(new, 8)[1]] != fixed, "the added photo must shift the plain split"
+    tr2, ev2 = split_frames(new, 8, ", ".join(fixed))
+    assert [new[i] for i in ev2] == fixed and len(tr2) == 17, (tr2, ev2)
+    assert split_frames(new[:10], 8) == (list(range(10)), [])
+    for bad in ("p00,yok", ",".join(new)):
+        try:
+            split_frames(new, 8, bad)
+        except ValueError:
+            continue
+        raise AssertionError(f"accepted {bad}")
+    from types import SimpleNamespace as NS
+    eye = [np.eye(4)] * 20
+    recipe = [ckpt_recipe(NS(mode="3dgs", eval_names=e), new, eye) for e in ("", "p00", "p08")] + [ckpt_recipe(NS(mode="3dgs"), new, eye)]
+    assert len(set(recipe[:3])) == 3 and recipe[0] == recipe[3], recipe
+    record("v68_same_holdout_for_two_maps", True, f"ayni sinav fotograflari: {', '.join(fixed)}")
+
 
 if __name__ == "__main__":
     out: list[dict] = []

@@ -96,6 +96,7 @@
 | `v684_carpet_is_not_a_person` | ✅ | 0.26 puanli hali elendi, 0.33 puanli kol kaldi |
 | `v68_fixed_details_mean_real_object` | ✅ | sabit desen 771 nokta, hareketli desen 0 |
 | `v68_broken_weights_purged` | ✅ | 2 bozuk silindi, 1 saglam korundu |
+| `v68_same_holdout_for_two_maps` | ✅ | ayni sinav fotograflari: p00, p08, p17 |
 
 ## Yerel Gerçek Veri Sonuçları
 

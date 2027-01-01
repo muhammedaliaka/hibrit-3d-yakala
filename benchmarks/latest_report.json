@@ -468,5 +468,10 @@
     "check": "v68_broken_weights_purged",
     "ok": true,
     "detail": "2 bozuk silindi, 1 saglam korundu"
+  },
+  {
+    "check": "v68_same_holdout_for_two_maps",
+    "ok": true,
+    "detail": "ayni sinav fotograflari: p00, p08, p17"
   }
 ]
