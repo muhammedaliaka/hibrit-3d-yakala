@@ -108,9 +108,24 @@ out.coverage = { leaning: row(old(0, 90, 80)), up: row(old(0, -40, 0)), down: ro
 
 let s = L.spinState(null, aim(0), 5); s = L.spinState(s, aim(35), 5);
 out.spin = { still: L.spinWarning(s, 5, aim(35)), stepped: L.spinWarning(s, 6, aim(35)), small: L.spinWarning(L.spinState(L.spinState(null, aim(0), 5), aim(8), 5), 5, aim(8)) };
-const step = x => L.nextStep({ sceneType: 'space', hasUltra: true, lens: 'ultra', skeletonGrid: full.grid, startAz: 15, skeletonPhotos: 36, detailPhotos: 0, ...x });
-out.lens = { early: step({ lens: 'wide', skeletonGrid: L.emptyGrid(), skeletonPhotos: 0 }).action, detail: step({}).action, noUltra: step({ hasUltra: false, lens: 'wide' }).done, done: step({ lens: 'wide', detailPhotos: 12 }).done,
+const step = x => L.nextStep({ sceneType: 'space', hasUltra: true, lens: 'ultra', skeletonGrid: full.grid, startAz: 15, skeletonPhotos: 80, detailPhotos: 0, ...x });
+out.lens = { early: step({ lens: 'wide', skeletonGrid: L.emptyGrid(), skeletonPhotos: 0 }).action, detail: step({}).action, noUltra: step({ hasUltra: false, lens: 'wide', skeletonPhotos: 120 }).done, done: step({ lens: 'wide', detailPhotos: 40 }).done,
   passes: [L.passOf('space', true, 'ultra'), L.passOf('space', true, 'wide'), L.passOf('space', false, 'wide'), L.passOf('object', true, 'wide')].join() };
+// A whole room, one photo at a time, doing what the bar says: when does each instruction start?
+const walk = hasUltra => {
+  const log = []; let lens = 'wide', wide = 0, near = 0;
+  for (let n = 0; n <= 130; n++) {
+    let i = step({ hasUltra, lens, skeletonPhotos: wide, detailPhotos: near });
+    if (i.action) { log.push(`${n}>${i.action}`); lens = i.action; i = step({ hasUltra, lens, skeletonPhotos: wide, detailPhotos: near }); }
+    const text = i.text.replace(/ \(.*/, '');
+    if (!log.length || log[log.length - 1].split('|')[1] !== text) log.push(`${n}|${text}`);
+    if (i.done) break;
+    if (hasUltra && lens === 'wide') near++; else wide++;
+  }
+  return log;
+};
+out.walk = { two: walk(true), one: walk(false), count: [step({ skeletonPhotos: 12 }).text, step({ skeletonPhotos: 52 }).text, step({ lens: 'wide', detailPhotos: 7 }).text],
+  sideMissing: step({ skeletonPhotos: 60, skeletonGrid: part.grid }), video: step({ recording: true, skeletonPhotos: 0, loopClosed: true, detailPhotos: 40 }).done, goal: L.ROOM_GOAL };
 const appSrc = fs.readFileSync(process.argv[2] + '/app.js', 'utf8').replace(/\r/g, ''), at = appSrc.indexOf('function confirmTap(');
 let now = 1000, timer = null;
 const confirmTap = at < 0 ? null : new Function('Date', 'setTimeout', 'clearTimeout', `${appSrc.slice(at, appSrc.indexOf('\n  }\n', at) + 5)}; return confirmTap;`)(
@@ -274,6 +289,12 @@ def run(record, tp: Path) -> None:
           and c["forced"]["strong"] == 0 and c["forced"]["weak"] == 12 and c["zenith"] == 12, c)
     check("yerinde donus uyarisi", o["spin"] == {"still": True, "stepped": False, "small": False}, o["spin"])
     check("lens sirasi: once genis, sonra ana lens", o["lens"] == {"early": "ultra", "detail": "wide", "noUltra": True, "done": True, "passes": "skeleton,detail,skeleton,object"}, o["lens"])
+    w = o["walk"]
+    at = lambda log: [(x.split("|")[0], x.split("|")[1].split(":")[0]) if "|" in x else x for x in log]
+    check("oda hedefi 120 kare: iki genis tur, sonra yakin cekim", at(w["two"]) == ["0>ultra", ("0", "1. tur, göğüs hizası"), ("40", "2. tur, baş hizası"), "80>wide", ("80", "Ayrıntı"), ("120", "Çekim tamam. Bitirebilirsin.")]
+          and at(w["one"]) == [("0", "1. tur, göğüs hizası"), ("40", "2. tur, baş hizası"), ("80", "Ayrıntı"), ("120", "Çekim tamam. Bitirebilirsin.")] and w["goal"] == 120, w)
+    check("sayac her turda 40'a sayar, eksik yon varken tur bitmez", [x[x.rindex("("):] for x in w["count"]] == ["(12/40)", "(12/40)", "(7/40)"]
+          and "done" not in w["sideMissing"] and "tavan" in w["sideMissing"]["text"] and w["video"] is True, w)
     s = o["say"]
     check("tek seferde tek yonerge, oncelik sirali", s["calm"] is None and s["noVision"] is None and s["all"].startswith("Çok hızlı") and "biri var" in s["person"]
           and "adım yana" in s["spin"] and "Düz duvar" in s["wall"], s)
@@ -285,8 +306,8 @@ def run(record, tp: Path) -> None:
     ctl, man = (JAVA / "NativeCamera2Controller.java").read_text(encoding="utf-8"), (ROOT / "android_apk" / "AndroidManifest.xml").read_text(encoding="utf-8")
     sw, html = (APP / "sw.js").read_text(encoding="utf-8"), (APP / "index.html").read_text(encoding="utf-8")
     core, tags = re.findall(r"'\./([\w.]+)'", sw), re.findall(r'<script src="([\w.]+)"', html)
-    check("surum ve cevrimdisi dosya listesi tutarli", 'versionCode="26"' in man and 'versionName="3.6.1"' in man and "yakala-3d-v20" in sw
-          and "Hibrit3DYakalaAPK/3.6.1" in (JAVA / "MainActivity.java").read_text(encoding="utf-8")
+    check("surum ve cevrimdisi dosya listesi tutarli", 'versionCode="27"' in man and 'versionName="3.6.2"' in man and "yakala-3d-v21" in sw
+          and "Hibrit3DYakalaAPK/3.6.2" in (JAVA / "MainActivity.java").read_text(encoding="utf-8")
           and all((APP / f).exists() for f in core) and set(tags) <= set(core), ", ".join(tags))
     still = ctl[ctl.index("ImageFormat.JPEG, CaptureMath.burstCount") :][:1400]
     check("odak asla dondurulmuyor, seri cekimde kare dusmuyor", "CONTROL_AF_MODE_OFF" not in ctl and "acquireNextImage" in still and "acquireLatestImage" not in still

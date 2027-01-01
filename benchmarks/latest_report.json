@@ -210,6 +210,16 @@
     "detail": "{\"early\": \"ultra\", \"detail\": \"wide\", \"noUltra\": true, \"done\": true, \"passes\": \"skeleton,detail,skeleton,object\"}"
   },
   {
+    "check": "v68_cekim oda hedefi 120 kare - iki genis tur, sonra yakin cekim",
+    "ok": true,
+    "detail": "{\"two\": [\"0>ultra\", \"0|1. tur, göğüs hizası: her adımda dur, çek\", \"40|2. tur, baş hizası: telefonu kaldır, aynı yolu yürü\", \"80>wide\", \"80|Ayrıntı: duvar, kapı ve tabloları 1-2 m'"
+  },
+  {
+    "check": "v68_cekim sayac her turda 40'a sayar, eksik yon varken tur bitmez",
+    "ok": true,
+    "detail": "{\"two\": [\"0>ultra\", \"0|1. tur, göğüs hizası: her adımda dur, çek\", \"40|2. tur, baş hizası: telefonu kaldır, aynı yolu yürü\", \"80>wide\", \"80|Ayrıntı: duvar, kapı ve tabloları 1-2 m'"
+  },
+  {
     "check": "v68_cekim tek seferde tek yonerge, oncelik sirali",
     "ok": true,
     "detail": "{\"calm\": null, \"all\": \"Çok hızlı dönüyorsun. Dur, yavaşla.\", \"person\": \"Kadrajda biri var. Çıkmasını bekle.\", \"spin\": \"Yerinde dönüyorsun. Bir adım yana kay, sonra çek.\", \"wall\": \""

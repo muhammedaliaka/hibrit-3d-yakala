@@ -1223,8 +1223,12 @@
     const msgs = [];
     const { skippedStale } = getActiveVideosForExport();
     const gaps = totalPhotos || state.videos.length ? Logic.coverageGaps(state.coverage.grid, state.coverage.startAz) : [];
-    if (gaps.length) {
-      msgs.push(`<strong>Göndermeden önce eksikleri çek:</strong><br/>${gaps.map(g => `• ${escHtml(g.text)}`).join('<br/>')}`);
+    const todo = gaps.map(g => g.text);
+    if (state.sceneType === 'space' && !state.videos.length && totalPhotos && totalPhotos < Logic.ROOM_GOAL) {
+      todo.unshift(`Oda için ${Logic.ROOM_GOAL} kare hedefle: şu an ${totalPhotos}`);
+    }
+    if (todo.length) {
+      msgs.push(`<strong>Göndermeden önce eksikleri çek:</strong><br/>${todo.map(x => `• ${escHtml(x)}`).join('<br/>')}`);
     }
     msgs.push(state.sceneType === 'object'
       ? '🍾 Mod: <strong>MODEL (Tek Nesne / Şişe)</strong> — Colab arka planı otomatik silip nesneyi 3D çıkarır.'

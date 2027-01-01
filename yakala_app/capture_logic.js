@@ -15,6 +15,10 @@ window.CaptureLogic = (() => {
     maxTries: 2, rowDeg: 18, spinDeg: 30, spinPhotos: 2
   };
 
+  // Photos for one room: two walks with the wide lens (chest, then head height), then one close walk with the main lens.
+  const GOALS = { round: 40, detail: 40 };
+  const ROOM_GOAL = GOALS.round * 2 + GOALS.detail;
+
   const MESSAGES = {
     hand: 'Elin kadrajda. Parmağını alt kenardan çek, tekrar çek.',
     feet: 'Ayakların kadrajda. Telefonu biraz yukarı kaldır, tekrar çek.',
@@ -251,20 +255,26 @@ window.CaptureLogic = (() => {
       if (rows[0] < 6) return { text: `Alçaktan bakarak çevresini dön (${rows[0]}/12)` };
       return { text: 'Nesne tamam. Bitirebilirsin.', done: true };
     }
-    const skeletonDone = rows[1] >= 10 && rows[0] >= 6 && rows[2] >= 6 && (recording || skeletonPhotos >= 20);
-    if (!skeletonDone) {
+    const covered = rows[1] >= 10 && rows[0] >= 6 && rows[2] >= 6;
+    const wide = GOALS.round * 2, more = n => (n < GOALS.round ? ` (${n}/${GOALS.round})` : '');
+    if (!covered || (!recording && skeletonPhotos < wide)) {
       if (hasUltra && lens !== 'ultra' && !recording) return { text: 'Önce geniş çekim: dokun, 0.6x lense geç', action: 'ultra' };
-      if (rows[1] < 10) return { text: `1/3 Duvar boyunca ${recording ? 'yavaş yürü' : 'yürü, her adımda çek'} (${rows[1]}/12)` };
-      if (rows[0] < 6) return { text: `2/3 Telefonu 35° yukarı kaldır, tavanı çek (${rows[0]}/12)` };
-      if (rows[2] < 6) return { text: `3/3 Telefonu 35° aşağı eğ, zemini çek (${rows[2]}/12)` };
+      const n = recording ? '' : more(skeletonPhotos);
+      if (rows[1] < 10) return { text: recording ? `1/3 Duvar boyunca yavaş yürü (${rows[1]}/12)` : `1. tur, göğüs hizası: duvar boyunca her adımda dur, çek${n}` };
+      if (rows[0] < 6) return { text: `Telefonu 35° yukarı kaldır, tavanı çek${n}` };
+      if (rows[2] < 6) return { text: `Telefonu 35° aşağı eğ, zemini çek${n}` };
       const gap = coverageGaps(skeletonGrid, startAz)[0];
-      return { text: gap ? gap.text : `Her adımda bir kare daha çek (${skeletonPhotos}/20)` };
+      if (gap) return { text: gap.text };
+      if (n) return { text: `1. tur, göğüs hizası: her adımda dur, çek${n}` };
+      return { text: `2. tur, baş hizası: telefonu kaldır, aynı yolu yürü${more(skeletonPhotos - GOALS.round)}` };
     }
     if (recording && !loopClosed) return { text: 'Başladığın köşeye yürü, turu kapat' };
-    if (hasUltra && lens === 'ultra' && !recording && detailPhotos < 12) {
-      return { text: 'Geniş çekim tamam: dokun, 1x lensle ayrıntıya geç', action: 'wide' };
+    // Without a second lens the close photos are counted with the wide ones.
+    const near = hasUltra ? detailPhotos : skeletonPhotos - wide;
+    if (!recording && near < GOALS.detail) {
+      if (hasUltra && lens === 'ultra') return { text: 'Geniş çekim tamam: dokun, 1x lensle ayrıntıya geç', action: 'wide' };
+      return { text: `Ayrıntı: duvar, kapı ve tabloları 1-2 m'den dik çek (${near}/${GOALS.detail})` };
     }
-    if (hasUltra && detailPhotos < 12) return { text: `Ayrıntı: duvar, kapı ve tabloları 1-2 m'den dik çek (${detailPhotos}/12)` };
     return { text: 'Çekim tamam. Bitirebilirsin.', done: true };
   }
 
@@ -289,7 +299,7 @@ window.CaptureLogic = (() => {
   }
 
   return {
-    LIMITS, MESSAGES, angleBetween, lookFromEuler, aimOf, lensOf, bestOverlap, overlapHealth, relink, blurVerdict, feetInFrame,
+    LIMITS, ROOM_GOAL, MESSAGES, angleBetween, lookFromEuler, aimOf, lensOf, bestOverlap, overlapHealth, relink, blurVerdict, feetInFrame,
     halfFov, gatePhoto, nextTry, emptyGrid, rowOf, coverageFromPhotos, mergeGrids, countGrid, coverageGaps, spinState,
     spinWarning, passOf, nextStep, pickInstruction
   };

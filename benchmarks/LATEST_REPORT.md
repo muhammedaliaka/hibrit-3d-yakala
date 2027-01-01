@@ -44,6 +44,8 @@
 | `v68_cekim kapsama egime gore duzeltilir ve eksikleri soyler` | ✅ | {"leaning": 1, "up": 0, "down": 2, "full": 36, "fullGaps": 0, "part": ["Tavan hiç çekilmedi", "Zemin: arka, sol taraf eksik"], "forced": {"rows": [0, 0, 0], "strong": 0, "weak": 12 |
 | `v68_cekim yerinde donus uyarisi` | ✅ | {"still": true, "stepped": false, "small": false} |
 | `v68_cekim lens sirasi - once genis, sonra ana lens` | ✅ | {"early": "ultra", "detail": "wide", "noUltra": true, "done": true, "passes": "skeleton,detail,skeleton,object"} |
+| `v68_cekim oda hedefi 120 kare - iki genis tur, sonra yakin cekim` | ✅ | {"two": ["0>ultra", "0|1. tur, göğüs hizası: her adımda dur, çek", "40|2. tur, baş hizası: telefonu kaldır, aynı yolu yürü", "80>wide", "80|Ayrıntı: duvar, kapı ve tabloları 1-2 m' |
+| `v68_cekim sayac her turda 40'a sayar, eksik yon varken tur bitmez` | ✅ | {"two": ["0>ultra", "0|1. tur, göğüs hizası: her adımda dur, çek", "40|2. tur, baş hizası: telefonu kaldır, aynı yolu yürü", "80>wide", "80|Ayrıntı: duvar, kapı ve tabloları 1-2 m' |
 | `v68_cekim tek seferde tek yonerge, oncelik sirali` | ✅ | {"calm": null, "all": "Çok hızlı dönüyorsun. Dur, yavaşla.", "person": "Kadrajda biri var. Çıkmasını bekle.", "spin": "Yerinde dönüyorsun. Bir adım yana kay, sonra çek.", "wall": " |
 | `v68_cekim silmek iki dokunus ister, titreyen parmak silmez` | ✅ | {"one": "0 Sil?", "two": "1 Sil?,×", "bounce": "0 Sil?,Sil?", "late": "0 Sil?,Sil?"} |
 | `v68_cekim karanlik uyarisi cekimden once gelir` | ✅ | Çok karanlık. Işığı aç ya da aydınlık tarafa dön. |
